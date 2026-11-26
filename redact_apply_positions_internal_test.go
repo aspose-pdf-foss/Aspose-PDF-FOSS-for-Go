@@ -81,3 +81,22 @@ func TestPointInAnyQuadRotated(t *testing.T) {
 		t.Error("a point beyond an upright quad counted as inside")
 	}
 }
+
+// Quad points as ISO 32000-1 Table 179's text gives them — counter-
+// clockwise, LL LR UR UL — and as Acrobat writes them — UL UR LL LR — are
+// the same region.
+func TestPointInAnyQuadVertexOrder(t *testing.T) {
+	ccw := []QuadPoint{{X1: 0, Y1: 0, X2: 10, Y2: 0, X3: 10, Y3: 10, X4: 0, Y4: 10}}
+	z := []QuadPoint{{X1: 0, Y1: 10, X2: 10, Y2: 10, X3: 0, Y3: 0, X4: 10, Y4: 0}}
+	for _, p := range [][2]float64{{5, 2.5}, {5, 7.5}, {1, 1}, {9, 9}} {
+		if !pointInAnyQuad(p[0], p[1], ccw) {
+			t.Errorf("(%v, %v) not in a counter-clockwise quad", p[0], p[1])
+		}
+		if !pointInAnyQuad(p[0], p[1], z) {
+			t.Errorf("(%v, %v) not in a Z-ordered quad", p[0], p[1])
+		}
+	}
+	if pointInAnyQuad(11, 5, ccw) {
+		t.Error("a point outside counted as inside")
+	}
+}

@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"math"
 	"unicode"
 )
 
@@ -1396,26 +1397,58 @@ func pointInAnyQuad(x, y float64, regions []QuadPoint) bool {
 	return false
 }
 
-// pointInQuad reports whether (x, y) lies inside q: on the same side of
-// every edge of the polygon UL, UR, LR, LL (or on one).
+// pointInQuad reports whether (x, y) lies inside q, boundary included.
+// Producers write the four points in more than one order — Acrobat's
+// UL, UR, LL, LR, and the counter-clockwise order ISO 32000-1 Table 179's
+// text gives — so the polygon is whichever cyclic order of them is convex;
+// four points with none (collinear, or one inside the others) fall back to
+// their bounding box, the test this replaced.
 func pointInQuad(x, y float64, q QuadPoint) bool {
-	const eps = 1e-9
-	xs := [4]float64{q.X1, q.X2, q.X4, q.X3}
-	ys := [4]float64{q.Y1, q.Y2, q.Y4, q.Y3}
-	pos, neg := false, false
-	for i := 0; i < 4; i++ {
-		j := (i + 1) % 4
-		c := (xs[j]-xs[i])*(y-ys[i]) - (ys[j]-ys[i])*(x-xs[i])
-		if c > eps {
-			pos = true
-		} else if c < -eps {
-			neg = true
+	pts := [4][2]float64{{q.X1, q.Y1}, {q.X2, q.Y2}, {q.X3, q.Y3}, {q.X4, q.Y4}}
+	for _, ord := range [3][4]int{{0, 1, 3, 2}, {0, 1, 2, 3}, {0, 2, 1, 3}} {
+		var poly [4][2]float64
+		for k, i := range ord {
+			poly[k] = pts[i]
 		}
-		if pos && neg {
-			return false
+		if inside, convex := pointInConvex(x, y, poly); convex {
+			return inside
 		}
 	}
-	return true
+	minX := minF(minF(q.X1, q.X2), minF(q.X3, q.X4))
+	maxX := maxF(maxF(q.X1, q.X2), maxF(q.X3, q.X4))
+	minY := minF(minF(q.Y1, q.Y2), minF(q.Y3, q.Y4))
+	maxY := maxF(maxF(q.Y1, q.Y2), maxF(q.Y3, q.Y4))
+	return x >= minX && x <= maxX && y >= minY && y <= maxY
+}
+
+// pointInConvex reports whether poly, in this order, is a convex polygon
+// with area (every turn the same way) and, when it is, whether (x, y) lies
+// on the inner side of every edge or on one.
+func pointInConvex(x, y float64, poly [4][2]float64) (inside, convex bool) {
+	const eps = 1e-9
+	turn := 0.0
+	for i := 0; i < 4; i++ {
+		a, b, c := poly[i], poly[(i+1)%4], poly[(i+2)%4]
+		cr := (b[0]-a[0])*(c[1]-b[1]) - (b[1]-a[1])*(c[0]-b[0])
+		if math.Abs(cr) <= eps {
+			continue
+		}
+		if turn != 0 && (cr > 0) != (turn > 0) {
+			return false, false
+		}
+		turn = cr
+	}
+	if turn == 0 {
+		return false, false
+	}
+	for i := 0; i < 4; i++ {
+		a, b := poly[i], poly[(i+1)%4]
+		c := (b[0]-a[0])*(y-a[1]) - (b[1]-a[1])*(x-a[0])
+		if (turn > 0 && c < -eps) || (turn < 0 && c > eps) {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 func minF(a, b float64) float64 {
