@@ -17,7 +17,7 @@ const textBackgroundTag = "/AsposeTextBackground"
 
 // drawTextBackground fills box with c inside its own marked-content section
 // and returns the section's id.
-func (p *Page) drawTextBackground(box Rectangle, c *Color) (int, error) {
+func (p *Page) drawTextBackground(q QuadPoint, c *Color) (int, error) {
 	if err := p.checkCanvasNotFrozen(); err != nil {
 		return 0, err
 	}
@@ -29,7 +29,12 @@ func (p *Page) drawTextBackground(box Rectangle, c *Color) (int, error) {
 		return 0, err
 	}
 	buf.WriteString(gsOp)
-	emitRectangleToBuf(&buf, p, box, ShapeStyle{FillColor: c})
+	if q == rectAsQuadPoint(quadBounds(q)) {
+		emitRectangleToBuf(&buf, p, quadBounds(q), ShapeStyle{FillColor: c})
+	} else {
+		// A box turned with its text (pdf-go-0g79).
+		emitPolygonToBuf(&buf, p, []Point{{q.X1, q.Y1}, {q.X2, q.Y2}, {q.X4, q.Y4}, {q.X3, q.Y3}}, ShapeStyle{FillColor: c})
+	}
 	buf.WriteString("Q\nEMC\n")
 	return id, p.appendToContentStream(buf.Bytes())
 }

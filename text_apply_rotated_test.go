@@ -103,7 +103,6 @@ func TestEditRotatedText(t *testing.T) {
 
 // A background behind rotated text is turned with it.
 func TestEditRotatedBackground(t *testing.T) {
-	t.Skip("Task 4")
 	d := rotatedDoc(t, 90)
 	f := absorbOne(t, d, "words")
 	f.TextState.BackgroundColor = &Color{G: 1, A: 1}
@@ -124,12 +123,17 @@ func TestEditRotatedBackground(t *testing.T) {
 		r, g, b, _ := c.RGBA()
 		return r >> 8, g >> 8, b >> 8
 	}
-	cx, cy := (r.LLX+r.URX)/2, (r.LLY+r.URY)/2
-	if rr, gg, _ := at(cx-1, cy); gg < 200 || rr > 80 {
-		t.Errorf("no green behind the text at its centre: %d %d", rr, gg)
+	// At 90 degrees the descender side of the baseline is +x: just past
+	// the baseline, between the glyphs' feet, the box shows.
+	cy := (r.LLY + r.URY) / 2
+	if rr, gg, _ := at(g.Position.XIndent+1.5, cy); gg < 200 || rr > 80 {
+		t.Errorf("no green behind the text below its baseline: %d %d", rr, gg)
 	}
-	if rr, gg, _ := at(r.LLX-3, cy); gg > 200 && rr < 80 {
+	if rr, gg, _ := at(r.URX+3, cy); gg > 200 && rr < 80 {
 		t.Errorf("green beyond the text box: %d %d", rr, gg)
+	}
+	if rr, gg, _ := at(g.Position.XIndent+1.5, r.URY+3); gg > 200 && rr < 80 {
+		t.Errorf("green beyond the text box along the baseline: %d %d", rr, gg)
 	}
 }
 

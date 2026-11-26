@@ -413,8 +413,8 @@ func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, 
 		quad = rotateQuad(quad, x, y, st.Rotation)
 		box = quadBounds(quad)
 	}
-	if st.BackgroundColor != nil && text != "" && st.Rotation == 0 {
-		id, err := p.drawTextBackground(box, st.BackgroundColor)
+	if st.BackgroundColor != nil && text != "" {
+		id, err := p.drawTextBackground(quad, st.BackgroundColor)
 		if err != nil {
 			return box, quad, band, own, err
 		}
