@@ -691,7 +691,7 @@ func applyReflowToPage(p *Page, matches []replaceMatch, replacement string, lay 
 			}
 		}
 	}
-	data, err := stripTextInRegions(p, regions, nil)
+	data, err := stripTextInRegions(p, regions, nil, nil)
 	if err != nil {
 		return 0, err
 	}

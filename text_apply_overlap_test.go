@@ -137,3 +137,81 @@ func TestEditTouchingMatches(t *testing.T) {
 		t.Errorf("aabb found %d times", n)
 	}
 }
+
+// Words of an OCR layer overlap at their ends: the space closing "of " is
+// set over the first glyph of "these". Editing "these" leaves that space,
+// which is its neighbour's, so the line still reads "of these".
+func TestEditKeepsNeighbourSpace(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	f, err := p.ensureStandardFontResource("/Helvetica")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "of" is 8.56pt wide at 11pt and the space 3.06pt: "these" starts
+	// 1pt into the space, so the space's centre lies over its "t".
+	content := "BT " + f + " 11 Tf 100 600 Td (of ) Tj 9.56 0 Td (these ) Tj 30 0 Td (words) Tj ET"
+	if err := replacePageContents(p, []byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	absorbOne(t, d, "these").TextState.ForegroundColor = &Color{R: 1, A: 1}
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+	txt, err := mustPage(t, reopenDoc(t, d)).ExtractText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(txt, "of these") {
+		t.Errorf("page reads %q, want \"of these\"", txt)
+	}
+}
+
+// Small print set just under a large letter's baseline lies in the band
+// that letter's glyphs are removed by: editing the letter is refused rather
+// than removing the small print with it, and the page is left as it was.
+func TestEditRefusedWhenBandReachesOtherText(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	if err := p.AddTextAt("S", TextStyle{Font: FontHelvetica, Size: 73}, 100, 600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddTextAt("50", TextStyle{Font: FontHelvetica, Size: 9}, 110, 594); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	f := absorbOne(t, d, "S")
+	f.TextState.ForegroundColor = &Color{R: 1, A: 1}
+	if err := d.ApplyTextChanges(); err == nil || !strings.Contains(err.Error(), "other text") {
+		t.Fatalf("got %v, want a refusal naming other text", err)
+	}
+	f.TextState.ForegroundColor = copyColor(f.bind.snap.state.ForegroundColor)
+	if n := absorbCount(t, reopenDoc(t, d), "50"); n != 1 {
+		t.Errorf("\"50\" found %d times, want 1", n)
+	}
+}
+
+// A word drawn twice over itself (bold faked by overprinting) is the same
+// glyphs, not other text: editing it is not refused.
+func TestEditOverprintedWord(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	for _, dx := range []float64{0, 0.3} {
+		if err := p.AddTextAt("Heavy", TextStyle{Font: FontHelvetica, Size: 12}, 100+dx, 600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.AddTextAt("tail", TextStyle{Font: FontHelvetica, Size: 12}, 200, 600); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	a := NewTextFragmentAbsorber("Heavy")
+	if err := a.VisitDocument(d); err != nil || len(a.TextFragments()) == 0 {
+		t.Fatalf("visit: %d, %v", len(a.TextFragments()), err)
+	}
+	a.TextFragments()[0].TextState.ForegroundColor = &Color{G: 1, A: 1}
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+}

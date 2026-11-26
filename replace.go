@@ -407,7 +407,7 @@ func applyReplaceToPage(p *Page, re *regexp.Regexp, replacement string, adj Repl
 			regions = append(regions, rectAsQuadPoint(r))
 		}
 	}
-	data, err := stripTextInRegions(p, regions, hidden)
+	data, err := stripTextInRegions(p, regions, hidden, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -490,7 +490,7 @@ func applyReplaceToPage(p *Page, re *regexp.Regexp, replacement string, adj Repl
 // redirects that one placement to the clone. That adds resource names, so
 // the page gets its own copy of /Resources first, as ApplyRedactions does
 // (another page may share them). The caller installs the content.
-func stripTextInRegions(p *Page, regions, hiddenOnly []QuadPoint) ([]byte, error) {
+func stripTextInRegions(p *Page, regions, hiddenOnly, keepSpace []QuadPoint) ([]byte, error) {
 	data, err := p.contentStreams()
 	if err != nil {
 		return nil, err
@@ -501,13 +501,14 @@ func stripTextInRegions(p *Page, regions, hiddenOnly []QuadPoint) ([]byte, error
 	resources := privateXObjectResources(p.doc.objects, p.pageResources())
 	p.pageDict()["/Resources"] = resources
 	fontMap := resolveFontResources(p.doc.objects, resources)
-	data, err = rewriteTextOperatorsHidden(data, regions, hiddenOnly, fontMap, p.doc.objects, resources, nil)
+	data, err = rewriteTextOperatorsHidden(data, regions, hiddenOnly, keepSpace, fontMap, p.doc.objects, resources, nil)
 	if err != nil {
 		return nil, fmt.Errorf("remove matched text: %w", err)
 	}
 	budget := &formRedactBudget{textOnly: true}
 	preserve := pagePreservedXObjectNames(p, p.doc.objects, resources, budget)
-	data, err = rewriteXObjectDoOperatorsInStream(data, regions, p.doc, resources, 0, budget, preserve, nil)
+	formRegions := append(append([]QuadPoint(nil), regions...), keepSpace...)
+	data, err = rewriteXObjectDoOperatorsInStream(data, formRegions, p.doc, resources, 0, budget, preserve, nil)
 	if err != nil {
 		return nil, fmt.Errorf("remove matched text in form: %w", err)
 	}

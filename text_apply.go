@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode"
 )
 
 // ApplyTextChanges draws the edits made to text fragments onto their pages:
@@ -122,6 +123,28 @@ func (d *Document) ApplyTextChanges() error {
 			}
 		}
 	}
+	// Removal goes by glyph band: a glyph of text left as it was (small
+	// print set under a drop cap's baseline) can lie in a changed
+	// fragment's band and would go with it. Such an edit is refused.
+	for _, idx := range order {
+		p, err := d.Page(idx + 1)
+		if err != nil {
+			return refuse(fmt.Errorf("apply text changes: page %d: %w", idx+1, err))
+		}
+		frs, err := p.extractFragments()
+		if err != nil {
+			return refuse(fmt.Errorf("apply text changes: page %d: %w", idx+1, err))
+		}
+		glyphs := editGlyphs(frs)
+		for _, pl := range byPage[idx] {
+			if pl.boxRegions || pl.group != nil {
+				continue
+			}
+			if n := glyphsIn(glyphs, pl.regions); n > pl.ownGlyphs() {
+				return refuse(pl.errorf("cannot be edited: removing it would also remove other text on the page, set over or under it"))
+			}
+		}
+	}
 	pageNames := func(idx int) string {
 		names := make([]string, len(byPage[idx]))
 		for i, pl := range byPage[idx] {
@@ -135,10 +158,14 @@ func (d *Document) ApplyTextChanges() error {
 	// rewrite is run on the page's content without keeping the result.
 	pageRegions := map[int][]QuadPoint{}
 	pageHidden := map[int][]QuadPoint{}
+	pageKeep := map[int][]QuadPoint{}
 	for _, idx := range order {
 		var regions []QuadPoint
 		for _, pl := range byPage[idx] {
 			regions = append(regions, pl.regions...)
+			if pl.keepSpace {
+				pageKeep[idx] = append(pageKeep[idx], pl.regions...)
+			}
 			pageHidden[idx] = append(pageHidden[idx], pl.hiddenOnly...)
 		}
 		pageRegions[idx] = regions
@@ -175,7 +202,7 @@ func (d *Document) ApplyTextChanges() error {
 		old = append(old, formGraphRefs(d.objects, p.pageResources())...)
 		// Every region on the page is stripped before anything is drawn,
 		// so one fragment's new text is not removed with another's old.
-		data, err := stripTextInRegions(p, pageRegions[idx], pageHidden[idx])
+		data, err := stripTextInRegions(p, removeQuads(pageRegions[idx], pageKeep[idx]), pageHidden[idx], pageKeep[idx])
 		if err == nil {
 			data, err = removeTextBackgrounds(data, bgs)
 		}
@@ -393,6 +420,10 @@ type textEditPlan struct {
 	// boxRegions marks regions that are text boxes, not glyph bands (a
 	// binding recorded without bands).
 	boxRegions bool
+	// keepSpace: the fragment's old text has no white space, so the white
+	// space its regions reach is a neighbour's (OCR words overlap at their
+	// ends, a space set over the next word's first glyph) and stays.
+	keepSpace bool
 	// hiddenOnly are boxes whose glyphs go only where the clip hides them
 	// (fragmentBinding.full).
 	hiddenOnly []QuadPoint
@@ -522,6 +553,7 @@ func (d *Document) planTextEdit(f *TextFragment, fonts *replaceFonts) (*textEdit
 	owned := len(b.owned) == len(b.drawn)
 	pl.snap = snap
 	pl.boxRegions = len(b.bands) != len(b.drawn) || b.bands == nil
+	pl.keepSpace = !strings.ContainsFunc(snap.text, unicode.IsSpace)
 	if pl.whole && textChanged {
 		adj, lay, err := replaceAdjustment([]ReplaceOptions{f.ReplaceOptions})
 		if err != nil {
@@ -999,4 +1031,103 @@ func adjustmentName(adj ReplaceAdjustment) string {
 		return "ShiftRestOfLine"
 	}
 	return "a paragraph layout"
+}
+
+// removeQuads returns qs without the quads in drop (by value).
+func removeQuads(qs, drop []QuadPoint) []QuadPoint {
+	if len(drop) == 0 {
+		return qs
+	}
+	skip := map[QuadPoint]int{}
+	for _, q := range drop {
+		skip[q]++
+	}
+	var out []QuadPoint
+	for _, q := range qs {
+		if skip[q] > 0 {
+			skip[q]--
+			continue
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
+// editGlyph is where the content rewriter tests a glyph: the middle of
+// its advance on the baseline, with its character.
+type editGlyph struct {
+	x, y float64
+	r    rune
+}
+
+// editGlyphs lists the glyphs of frs, white space and glyphs hidden by a
+// clip left out.
+func editGlyphs(frs []textFragment) []editGlyph {
+	var out []editGlyph
+	for i := range frs {
+		f := &frs[i]
+		runes := []rune(f.text.String())
+		if len(f.runeX) != len(runes) || len(f.runeY) != len(runes) {
+			continue
+		}
+		for k, r := range runes {
+			if unicode.IsSpace(r) || (f.runeHidden != nil && k < len(f.runeHidden) && f.runeHidden[k]) {
+				continue
+			}
+			ex, ey := f.endX, f.endY
+			if k+1 < len(runes) {
+				ex, ey = f.runeX[k+1], f.runeY[k+1]
+			}
+			out = append(out, editGlyph{(f.runeX[k] + ex) / 2, (f.runeY[k] + ey) / 2, r})
+		}
+	}
+	return out
+}
+
+// glyphsIn counts the glyphs whose centre lies in regions, a glyph drawn
+// again over itself (the same character within half a point: a faked bold,
+// a shadow) counted once.
+func glyphsIn(glyphs []editGlyph, regions []QuadPoint) int {
+	var seen []editGlyph
+	for _, g := range glyphs {
+		if !pointInAnyQuad(g.x, g.y, regions) {
+			continue
+		}
+		dup := false
+		for _, s := range seen {
+			if s.r == g.r && math.Abs(s.x-g.x) <= 0.5 && math.Abs(s.y-g.y) <= 0.5 {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			seen = append(seen, g)
+		}
+	}
+	return len(seen)
+}
+
+// ownGlyphs is how many glyphs, white space aside, the text the plan
+// removes had: the fragment's old text, or the old text of the segments it
+// redraws.
+func (pl *textEditPlan) ownGlyphs() int {
+	count := func(s string) int {
+		n := 0
+		for _, r := range s {
+			if !unicode.IsSpace(r) {
+				n++
+			}
+		}
+		return n
+	}
+	if pl.whole {
+		return count(pl.snap.text)
+	}
+	n := 0
+	for _, i := range pl.segs {
+		if i < len(pl.snap.segments) {
+			n += count(pl.snap.segments[i].text)
+		}
+	}
+	return n
 }
