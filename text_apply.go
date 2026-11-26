@@ -116,7 +116,7 @@ func (d *Document) ApplyTextChanges() error {
 		pls := byPage[idx]
 		for i := range pls {
 			for j := i + 1; j < len(pls); j++ {
-				if quadsOverlap(pls[i].regions, pls[j].regions) {
+				if bandsConflict(pls[i].regions, pls[j].regions) {
 					return refuse(fmt.Errorf("apply text changes: page %d: %s and %s: cannot both be edited: their text overlaps", idx+1, pls[i].name, pls[j].name))
 				}
 			}
@@ -211,16 +211,34 @@ func (d *Document) ApplyTextChanges() error {
 	for _, pl := range plans {
 		edited[pl.f] = true
 	}
-	strippedOn := map[*pdfObject][]QuadPoint{}
+	// touched holds the glyph bands of what was removed and drawn, whose
+	// baselines are checked against a binding's band as well; boxes holds
+	// regions with no baseline (moved lines, paragraph layouts), checked
+	// against a binding's baselines only.
+	type touchedRegions struct{ bands, boxes []QuadPoint }
+	strippedOn := map[*pdfObject]touchedRegions{}
 	for _, idx := range order {
-		touched := append(append([]QuadPoint(nil), pageRegions[idx]...), shiftedOn[idx]...)
+		tr := touchedRegions{boxes: append([]QuadPoint(nil), shiftedOn[idx]...)}
 		for _, pl := range byPage[idx] {
-			touched = append(touched, pl.drawnWhole...)
-			for _, q := range pl.drawnSeg {
-				touched = append(touched, q...)
+			if pl.boxRegions {
+				tr.boxes = append(tr.boxes, pl.regions...)
+			} else {
+				tr.bands = append(tr.bands, pl.regions...)
+			}
+			if pl.bandsWhole != nil {
+				tr.bands = append(tr.bands, pl.bandsWhole...)
+			} else {
+				tr.boxes = append(tr.boxes, pl.drawnWhole...)
+			}
+			for k, q := range pl.drawnSeg {
+				if k < len(pl.bandsSeg) && pl.bandsSeg[k] != nil {
+					tr.bands = append(tr.bands, pl.bandsSeg[k]...)
+				} else {
+					tr.boxes = append(tr.boxes, q...)
+				}
 			}
 		}
-		strippedOn[d.pages[idx]] = touched
+		strippedOn[d.pages[idx]] = tr
 	}
 	for _, s := range tx.pages {
 		now := s.obj.contentGen
@@ -230,7 +248,8 @@ func (d *Document) ApplyTextChanges() error {
 			if b == nil || b.obj != s.obj || b.gen != s.gen {
 				continue
 			}
-			if edited[f] || !quadsOverlap(b.drawn, stripped) {
+			own := b.removal()
+			if edited[f] || !(bandsConflict(own, stripped.bands) || baselinesIn(own, stripped.boxes)) {
 				b.gen = now
 			}
 		}
@@ -364,6 +383,9 @@ type textEditPlan struct {
 	page    int    // index in d.pages
 	name    string // `page N: fragment "old" (new text "new")`, for errors
 	regions []QuadPoint
+	// boxRegions marks regions that are text boxes, not glyph bands (a
+	// binding recorded without bands).
+	boxRegions bool
 	// hiddenOnly are boxes whose glyphs go only where the clip hides them
 	// (fragmentBinding.full).
 	hiddenOnly []QuadPoint
@@ -378,6 +400,10 @@ type textEditPlan struct {
 
 	drawnWhole []QuadPoint
 	drawnSeg   [][]QuadPoint
+	// bandsWhole and bandsSeg are the glyph bands of what was drawn
+	// (nil for a paragraph layout, which records boxes only).
+	bandsWhole []QuadPoint
+	bandsSeg   [][]QuadPoint
 	ownWhole   []ownedPiece
 	ownSeg     [][]ownedPiece
 
@@ -488,6 +514,7 @@ func (d *Document) planTextEdit(f *TextFragment, fonts *replaceFonts) (*textEdit
 
 	owned := len(b.owned) == len(b.drawn)
 	pl.snap = snap
+	pl.boxRegions = len(b.bands) != len(b.drawn) || b.bands == nil
 	if pl.whole && textChanged {
 		adj, lay, err := replaceAdjustment([]ReplaceOptions{f.ReplaceOptions})
 		if err != nil {
@@ -496,7 +523,7 @@ func (d *Document) planTextEdit(f *TextFragment, fonts *replaceFonts) (*textEdit
 		pl.adj, pl.lay = adj, lay
 	}
 	if pl.whole {
-		pl.regions = append(pl.regions, b.drawn...)
+		pl.regions = append(pl.regions, b.removal()...)
 		pl.hiddenOnly = append(pl.hiddenOnly, b.full...)
 		if owned {
 			pl.removed = append(pl.removed, b.owned...)
@@ -583,7 +610,7 @@ func (d *Document) planTextEdit(f *TextFragment, fonts *replaceFonts) (*textEdit
 		if s.Position != pos {
 			pos = s.Position // the segment was moved
 		}
-		pl.regions = append(pl.regions, b.drawn[i])
+		pl.regions = append(pl.regions, b.removal()[i])
 		if b.full != nil {
 			pl.hiddenOnly = append(pl.hiddenOnly, b.full[i])
 		}
@@ -803,32 +830,34 @@ func (pl *textEditPlan) draw(p *Page) error {
 		if pl.lay != nil {
 			return pl.drawParagraph(p)
 		}
-		var drawn []QuadPoint
+		var drawn, bands []QuadPoint
 		var owned []ownedPiece
 		clip, err := pl.cellClip(p)
 		if err != nil {
 			return err
 		}
 		if err := p.clipped(clip, func() (err error) {
-			drawn, owned, err = drawFragment(p, pl.tmp, pl.place)
+			drawn, bands, owned, err = drawFragment(p, pl.tmp, pl.place)
 			return err
 		}); err != nil {
 			return err
 		}
-		pl.drawnWhole, pl.ownWhole = drawn, owned
+		pl.drawnWhole, pl.bandsWhole, pl.ownWhole = drawn, bands, owned
 		return nil
 	}
 	for _, one := range pl.one {
 		if one.Segments[0].Text == "" {
 			pl.drawnSeg = append(pl.drawnSeg, nil)
+			pl.bandsSeg = append(pl.bandsSeg, nil)
 			pl.ownSeg = append(pl.ownSeg, nil)
 			continue
 		}
-		drawn, owned, err := drawFragment(p, one, nil)
+		drawn, bands, owned, err := drawFragment(p, one, nil)
 		if err != nil {
 			return err
 		}
 		pl.drawnSeg = append(pl.drawnSeg, drawn)
+		pl.bandsSeg = append(pl.bandsSeg, bands)
 		pl.ownSeg = append(pl.ownSeg, owned)
 	}
 	return nil
@@ -875,7 +904,7 @@ func (pl *textEditPlan) commit() {
 			f.Text = pl.tmp.Text
 			f.Position = pl.tmp.Position
 		}
-		b.drawn, b.full = pl.drawnWhole, nil
+		b.drawn, b.bands, b.full = pl.drawnWhole, pl.bandsWhole, nil
 		b.placed = placedFlags(pl.place)
 		if pl.lay != nil {
 			// Laid out as a paragraph: its lines are not this fragment's
@@ -896,6 +925,9 @@ func (pl *textEditPlan) commit() {
 			s.Position, s.Rectangle = one.Position, one.Rectangle
 			if q := pl.drawnSeg[k]; len(q) == 1 {
 				b.drawn[i] = q[0]
+				if len(b.bands) == len(b.drawn) && k < len(pl.bandsSeg) && len(pl.bandsSeg[k]) == 1 {
+					b.bands[i] = pl.bandsSeg[k][0]
+				}
 				if b.full != nil {
 					b.full[i] = q[0]
 				}

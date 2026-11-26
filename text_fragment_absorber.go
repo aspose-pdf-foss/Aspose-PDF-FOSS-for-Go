@@ -274,7 +274,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 		return nil
 	}
 	f := &TextFragment{Text: sm.text}
-	var drawn []QuadPoint
+	var drawn, bands []QuadPoint
 	noEdit := ""
 	var union Rectangle
 	haveUnion := false
@@ -376,6 +376,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			f.Segments = append(f.Segments, seg)
 			drawn = append(drawn, QuadPoint{X1: rect.LLX, Y1: rect.URY, X2: rect.URX, Y2: rect.URY,
 				X3: rect.LLX, Y3: rect.LLY, X4: rect.URX, Y4: rect.LLY})
+			bands = append(bands, glyphBand(rect.LLX, g.src.Y, rect.URX-rect.LLX, g.src.FontSize, 0))
 			if !haveUnion {
 				union, haveUnion = rect, true
 			} else {
@@ -403,7 +404,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			noEdit = "match spans several pages"
 		}
 	}
-	f.bind = &fragmentBinding{page: pg, drawn: drawn, noEdit: noEdit, found: true, noChar: a.TextEditOptions.NoCharacterAction}
+	f.bind = &fragmentBinding{page: pg, drawn: drawn, bands: bands, noEdit: noEdit, found: true, noChar: a.TextEditOptions.NoCharacterAction}
 	f.ReplaceOptions = a.TextReplaceOptions
 	f.bind.rtlLine = bidiBaseLevel(sm.spans[0].line.Text, false) == 1
 	// The cell of a ruled table the fragment is in bounds its line
@@ -436,6 +437,8 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 					b.full = append([]QuadPoint(nil), b.drawn...)
 				}
 				b.drawn[i] = rectAsQuadPoint(c)
+				bq := &b.bands[i]
+				bq.X1, bq.X3, bq.X2, bq.X4 = c.LLX, c.LLX, c.URX, c.URX
 			}
 		}
 	}
