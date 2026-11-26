@@ -1369,20 +1369,38 @@ func advanceOnlyTJ(advance float64, state glyphFilterState) []contentOp {
 	return []contentOp{{Operator: "TJ", Operands: []pdfValue{pdfArray{-advance * 1000 / unit}}}}
 }
 
-// pointInAnyQuad reports whether (x, y) lies inside the axis-aligned
-// bounding box of any quad in regions. Acceptable for the MVP since
-// redact quads are typically rectangular.
+// pointInAnyQuad reports whether (x, y) lies inside any quad in regions
+// (boundary included). A quad is the convex polygon UL, UR, LR, LL; a
+// removal region on a rotated baseline is not its bounding box.
 func pointInAnyQuad(x, y float64, regions []QuadPoint) bool {
 	for _, q := range regions {
-		minX := minF(minF(q.X1, q.X2), minF(q.X3, q.X4))
-		maxX := maxF(maxF(q.X1, q.X2), maxF(q.X3, q.X4))
-		minY := minF(minF(q.Y1, q.Y2), minF(q.Y3, q.Y4))
-		maxY := maxF(maxF(q.Y1, q.Y2), maxF(q.Y3, q.Y4))
-		if x >= minX && x <= maxX && y >= minY && y <= maxY {
+		if pointInQuad(x, y, q) {
 			return true
 		}
 	}
 	return false
+}
+
+// pointInQuad reports whether (x, y) lies inside q: on the same side of
+// every edge of the polygon UL, UR, LR, LL (or on one).
+func pointInQuad(x, y float64, q QuadPoint) bool {
+	const eps = 1e-9
+	xs := [4]float64{q.X1, q.X2, q.X4, q.X3}
+	ys := [4]float64{q.Y1, q.Y2, q.Y4, q.Y3}
+	pos, neg := false, false
+	for i := 0; i < 4; i++ {
+		j := (i + 1) % 4
+		c := (xs[j]-xs[i])*(y-ys[i]) - (ys[j]-ys[i])*(x-xs[i])
+		if c > eps {
+			pos = true
+		} else if c < -eps {
+			neg = true
+		}
+		if pos && neg {
+			return false
+		}
+	}
+	return true
 }
 
 func minF(a, b float64) float64 {

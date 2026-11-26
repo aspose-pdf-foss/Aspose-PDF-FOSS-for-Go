@@ -59,3 +59,25 @@ func TestRedactionKeepsFollowingTextInPlace(t *testing.T) {
 		})
 	}
 }
+
+// A removal region is the quad itself: a point in the corner of a rotated
+// quad's bounding box but outside the quad is not in it (pdf-go-0g79).
+func TestPointInAnyQuadRotated(t *testing.T) {
+	sq := QuadPoint{X1: 45, Y1: 55, X2: 55, Y2: 55, X3: 45, Y3: 45, X4: 55, Y4: 45}
+	rot := []QuadPoint{rotateQuad(sq, 50, 50, 45)}
+	if !pointInAnyQuad(50, 50, rot) {
+		t.Error("centre of a rotated quad not inside")
+	}
+	if pointInAnyQuad(50+4.9, 50+4.9, rot) {
+		t.Error("a corner of the rotated quad's bounding box counted as inside")
+	}
+	up := []QuadPoint{sq}
+	for _, p := range [][2]float64{{45, 55}, {55, 55}, {45, 45}, {55, 45}, {50, 50}} {
+		if !pointInAnyQuad(p[0], p[1], up) {
+			t.Errorf("(%v, %v) of an upright quad not inside", p[0], p[1])
+		}
+	}
+	if pointInAnyQuad(55.01, 50, up) {
+		t.Error("a point beyond an upright quad counted as inside")
+	}
+}
