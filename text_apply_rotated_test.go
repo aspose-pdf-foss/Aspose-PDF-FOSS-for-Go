@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MIT
+
+package asposepdf
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+)
+
+// rotatedDoc draws "Rotated words here" at (300, 200) on a baseline turned
+// deg degrees; at 90 the page is turned too (/Rotate 90), the usual shape
+// of a landscape page.
+func rotatedDoc(t *testing.T, deg float64) *Document {
+	t.Helper()
+	d := NewDocumentFromFormat(PageFormatA4)
+	if deg == 90 {
+		if err := d.SetRotation(Rotate90, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mustPage(t, d).AddTextAt("Rotated words here", TextStyle{Font: FontHelvetica, Size: 12, Rotation: deg}, 300, 200); err != nil {
+		t.Fatal(err)
+	}
+	return reopenDoc(t, d)
+}
+
+func pageTextNoSpace(t *testing.T, d *Document) string {
+	t.Helper()
+	txt, err := mustPage(t, d).ExtractText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(strings.Fields(txt), "")
+}
+
+func searchRect(t *testing.T, d *Document, w string) Rectangle {
+	t.Helper()
+	ms, err := mustPage(t, d).SearchText(w)
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("%q: %d matches, %v", w, len(ms), err)
+	}
+	return ms[0].Rect
+}
+
+func nearRect(a, b Rectangle, tol float64) bool {
+	return math.Abs(a.LLX-b.LLX) <= tol && math.Abs(a.LLY-b.LLY) <= tol &&
+		math.Abs(a.URX-b.URX) <= tol && math.Abs(a.URY-b.URY) <= tol
+}
+
+// A colour edit of rotated text redraws its glyphs where they were.
+func TestEditRotatedColour(t *testing.T) {
+	for _, deg := range []float64{90, -90, -0.6} {
+		t.Run(fmt.Sprint(deg), func(t *testing.T) {
+			d := rotatedDoc(t, deg)
+			before := searchRect(t, d, "words")
+			f := absorbOne(t, d, "words")
+			f.TextState.ForegroundColor = &Color{R: 1, A: 1}
+			if err := d.ApplyTextChanges(); err != nil {
+				t.Fatal(err)
+			}
+			out := reopenDoc(t, d)
+			if got := pageTextNoSpace(t, out); !strings.Contains(got, "Rotatedwordshere") {
+				t.Errorf("page reads %q", got)
+			}
+			if r := searchRect(t, out, "words"); !nearRect(r, before, 0.5) {
+				t.Errorf("words at %+v, was %+v", r, before)
+			}
+			g := absorbOne(t, out, "words")
+			if c := g.Segments[0].TextState.ForegroundColor; c == nil || c.R < 0.99 || c.G > 0.01 {
+				t.Errorf("colour %+v, want red", c)
+			}
+		})
+	}
+}
+
+// A text change of rotated text draws the new text on the same baseline.
+func TestEditRotatedText(t *testing.T) {
+	for _, deg := range []float64{90, -90} {
+		t.Run(fmt.Sprint(deg), func(t *testing.T) {
+			d := rotatedDoc(t, deg)
+			f := absorbOne(t, d, "words")
+			pos := f.Position
+			f.Text = "WORDS"
+			if err := d.ApplyTextChanges(); err != nil {
+				t.Fatal(err)
+			}
+			out := reopenDoc(t, d)
+			if got := pageTextNoSpace(t, out); !strings.Contains(got, "RotatedWORDShere") {
+				t.Errorf("page reads %q", got)
+			}
+			g := absorbOne(t, out, "WORDS")
+			if math.Abs(g.Rotation-deg) > 0.5 {
+				t.Errorf("rotation %.2f, want %.0f", g.Rotation, deg)
+			}
+			if math.Abs(g.Position.XIndent-pos.XIndent) > 0.5 || math.Abs(g.Position.YIndent-pos.YIndent) > 0.5 {
+				t.Errorf("position %+v, was %+v", g.Position, pos)
+			}
+		})
+	}
+}
+
+// A background behind rotated text is turned with it.
+func TestEditRotatedBackground(t *testing.T) {
+	t.Skip("Task 4")
+	d := rotatedDoc(t, 90)
+	f := absorbOne(t, d, "words")
+	f.TextState.BackgroundColor = &Color{G: 1, A: 1}
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+	out := reopenDoc(t, d)
+	g := absorbOne(t, out, "words")
+	r := g.Rectangle()
+	img, err := mustPage(t, out).RenderImage(RenderOptions{DPI: 72})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Page space to the rendered (rotated) image: /Rotate 90 turns the
+	// page clockwise, so page (x, y) lands at (y, x) in the image.
+	at := func(x, y float64) (uint32, uint32, uint32) {
+		c := img.At(int(y), int(x))
+		r, g, b, _ := c.RGBA()
+		return r >> 8, g >> 8, b >> 8
+	}
+	cx, cy := (r.LLX+r.URX)/2, (r.LLY+r.URY)/2
+	if rr, gg, _ := at(cx-1, cy); gg < 200 || rr > 80 {
+		t.Errorf("no green behind the text at its centre: %d %d", rr, gg)
+	}
+	if rr, gg, _ := at(r.LLX-3, cy); gg > 200 && rr < 80 {
+		t.Errorf("green beyond the text box: %d %d", rr, gg)
+	}
+}
+
+// ShiftRestOfLine on rotated text is refused, naming the rotation.
+func TestEditRotatedAdjustmentRefused(t *testing.T) {
+	d := rotatedDoc(t, 90)
+	f := absorbOne(t, d, "words")
+	f.ReplaceOptions.Adjustment = ReplaceAdjustmentShiftRestOfLine
+	f.Text = "WORDS"
+	if err := d.ApplyTextChanges(); err == nil || !strings.Contains(err.Error(), "rotated baseline") {
+		t.Errorf("got %v, want a rotated-baseline refusal", err)
+	}
+}
+
+// A colour edit of rotated text set with TJ kerning puts every glyph back
+// where it was, along the turned baseline.
+func TestEditRotatedKernedColour(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	f, err := p.ensureStandardFontResource("/Helvetica")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "BT " + f + " 12 Tf 0 1 -1 0 300 200 Tm [(Kerned ) (wo) -900 (rds) ( here)] TJ ET"
+	if err := replacePageContents(p, []byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	before := searchRect(t, d, "rds")
+	g := absorbOne(t, d, "wo rds")
+	g.TextState.ForegroundColor = &Color{B: 1, A: 1}
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+	out := reopenDoc(t, d)
+	if r := searchRect(t, out, "rds"); !nearRect(r, before, 0.5) {
+		t.Errorf("rds at %+v, was %+v", r, before)
+	}
+}

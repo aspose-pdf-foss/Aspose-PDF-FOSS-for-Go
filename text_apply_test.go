@@ -338,22 +338,20 @@ func rotatedDocBytes(t *testing.T) []byte {
 func TestApplyNoEditRefused(t *testing.T) {
 	src := rotatedDocBytes(t)
 	d := openBytes(t, src)
-	tilt := absorbOne(t, d, "tilted")
+	absorbOne(t, d, "tilted")
 	level := absorbOne(t, d, "level")
-	if tilt.bind.noEdit == "" {
-		t.Fatal("rotated fragment editable")
-	}
-	// Untouched, the rotated fragment is no obstacle.
+	// Untouched, a fragment whose edit is refused is no obstacle.
 	level.Text = "flat"
 	if err := d.ApplyTextChanges(); err != nil {
 		t.Fatal(err)
 	}
 
 	d = openBytes(t, src)
-	tilt = absorbOne(t, d, "tilted")
+	tilt := absorbOne(t, d, "tilted")
 	level = absorbOne(t, d, "level")
 	before := writeBytes(t, openBytes(t, src))
 	level.Text = "flat" // a valid edit, which the refusal must not apply either
+	tilt.ReplaceOptions.Adjustment = ReplaceAdjustmentShiftRestOfLine
 	tilt.Text = "upright"
 	err := d.ApplyTextChanges()
 	if err == nil || !strings.Contains(err.Error(), "tilted") || !strings.Contains(err.Error(), "rotated") {

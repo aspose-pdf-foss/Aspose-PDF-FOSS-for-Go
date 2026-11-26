@@ -31,6 +31,9 @@ type TextFragment struct {
 	// count of Text). Unexported: used by SearchText for precise sub-fragment
 	// match rectangles. Empty when positions were not recorded.
 	runeX []float64
+	// runeY holds each rune's start Y alongside runeX: on a rotated
+	// baseline a glyph's start is (runeX, runeY).
+	runeY []float64
 	// runeColor holds each rune's fill colour when it changes inside the
 	// fragment (nil otherwise: every rune has Color). Unexported: the
 	// TextFragmentAbsorber splits segments by it.
@@ -219,7 +222,96 @@ func chainRotatedFragments(frags []textFragment) (chains [][]textFragment, rest 
 		cur = append(cur, f)
 	}
 	flush()
-	return chains, rest
+	return joinRotatedRuns(chains, rest)
+}
+
+// joinRotatedRuns joins the rotated runs (chains, and single rotated
+// fragments in rest) that lie on one baseline into lines read along it:
+// drawing order is not reading order once text was redrawn (an edit draws
+// its new text last), as upright fragments on one baseline are one line
+// whatever their order. Runs join when turned alike (within a degree), set
+// within half an em across the baseline and sized within a fifth, and each
+// starts at most an em past where the ones before it end (as chaining in
+// drawing order asks; a longer replacement may overlap what follows). A run
+// starting within half an em of the one before it (overprinted text, a
+// shadow) starts a line of its own.
+func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFragment, []textFragment) {
+	type run struct {
+		frags         []textFragment
+		rot, em       float64
+		along, across float64
+	}
+	var runs []run
+	kept := rest[:0:0]
+	add := func(fs []textFragment) {
+		f := fs[0]
+		sin, cos := math.Sincos(f.rotation * math.Pi / 180)
+		runs = append(runs, run{frags: fs, rot: f.rotation, em: f.fontSize,
+			along: f.x*cos + f.y*sin, across: f.y*cos - f.x*sin})
+	}
+	for _, c := range chains {
+		add(c)
+	}
+	for _, f := range rest {
+		if f.text.Len() > 0 && math.Abs(f.rotation) > 1 && f.fontSize > 0 {
+			add([]textFragment{f})
+		} else {
+			kept = append(kept, f)
+		}
+	}
+	if len(runs) < 2 {
+		return chains, rest
+	}
+	used := make([]bool, len(runs))
+	var out [][]textFragment
+	for i := range runs {
+		if used[i] {
+			continue
+		}
+		used[i] = true
+		group := []int{i}
+		base := runs[i]
+		sin, cos := math.Sincos(base.rot * math.Pi / 180)
+		for j := i + 1; j < len(runs); j++ {
+			r := runs[j]
+			if used[j] || math.Abs(math.Mod(r.rot-base.rot+540, 360)-180) > 1 || math.Abs(r.em-base.em) > 0.2*base.em {
+				continue
+			}
+			f := r.frags[0]
+			if math.Abs((f.y*cos-f.x*sin)-base.across) > 0.5*base.em {
+				continue
+			}
+			used[j] = true
+			group = append(group, j)
+		}
+		along := func(k int) float64 {
+			f := runs[k].frags[0]
+			return f.x*cos + f.y*sin
+		}
+		sort.SliceStable(group, func(a, b int) bool { return along(group[a]) < along(group[b]) })
+		var line []textFragment
+		prev, end := math.Inf(-1), math.Inf(-1)
+		for _, k := range group {
+			if len(line) > 0 && (along(k) < prev+0.5*base.em || along(k) > end+base.em) {
+				out = append(out, line)
+				line, end = nil, math.Inf(-1)
+			}
+			line = append(line, runs[k].frags...)
+			prev = along(k)
+			last := runs[k].frags[len(runs[k].frags)-1]
+			end = math.Max(end, last.endX*cos+last.endY*sin)
+		}
+		out = append(out, line)
+	}
+	var chainsOut [][]textFragment
+	for _, l := range out {
+		if len(l) > 1 {
+			chainsOut = append(chainsOut, l)
+		} else {
+			kept = append(kept, l...)
+		}
+	}
+	return chainsOut, kept
 }
 
 // baselineGap splits the step from a fragment's end point to the next
@@ -345,6 +437,7 @@ func lineFromOrdered(frags []textFragment) TextLine {
 			Color:       Color{R: f.colorR, G: f.colorG, B: f.colorB, A: 1},
 			Rotation:    f.rotation,
 			runeX:       f.runeX,
+			runeY:       f.runeY,
 			runeColor:   f.runeColor,
 			runeHidden:  f.runeHidden,
 			runeRef:     f.runeRef,

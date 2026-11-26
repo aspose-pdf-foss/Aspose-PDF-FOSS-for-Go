@@ -250,7 +250,7 @@ func (p *Page) AddTextAt(text string, style TextStyle, x, y float64) error {
 		buf.WriteString(fmt.Sprintf("%s %s Td\n", formatFloat(drawX), formatFloat(drawY)))
 	}
 
-	if shape.shaper == nil && style.Rotation == 0 && style.HAlign == HAlignLeft &&
+	if shape.shaper == nil && style.HAlign == HAlignLeft &&
 		shape.line == text && len(style.glyphX) == utf8.RuneCountInString(text) {
 		tj, w := placedTJ(text, encode, width, fontSize, drawX, embedded, style)
 		buf.WriteString(tj)

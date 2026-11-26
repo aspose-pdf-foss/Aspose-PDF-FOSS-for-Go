@@ -513,13 +513,6 @@ func placedFlags(place []Position) []bool {
 // does not bind f (ApplyTextChanges redraws through it).
 func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []QuadPoint, owned []ownedPiece, err error) {
 	segs := f.segmentsToDraw()
-	if len(segs) > 1 {
-		for _, s := range segs {
-			if s.TextState.Rotation != 0 {
-				return nil, nil, nil, errors.New("text builder: rotated multi-segment fragments are not supported")
-			}
-		}
-	}
 
 	rs := make([]resolvedSegment, len(segs))
 	maxAsc := 0.0
@@ -550,6 +543,9 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 			w = s.glyphX[last] - s.glyphX[first] + tail
 			style.glyphX = s.glyphX
 		}
+		if i > 0 && math.Abs(st.Rotation-rs[0].st.Rotation) > 0.01 {
+			return nil, nil, nil, errors.New("text builder: segments with different rotations")
+		}
 		rs[i] = resolvedSegment{st, style, asc, desc, w}
 		if asc > maxAsc {
 			maxAsc = asc
@@ -565,6 +561,12 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 		x, y = crop.LLX+72, crop.URY-72-maxAsc
 	}
 	startX, startY := x, y
+	// Segments follow one another along the baseline, turned by the
+	// first segment's rotation.
+	var sin, cos float64 = 0, 1
+	if len(rs) > 0 && rs[0].st.Rotation != 0 {
+		sin, cos = math.Sincos(rs[0].st.Rotation * math.Pi / 180)
+	}
 
 	var all strings.Builder
 	for i, s := range segs {
@@ -573,7 +575,20 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 			x, y = place[i].XIndent, place[i].YIndent
 		}
 		if first, _, ok := glyphSpan(s.glyphX, s.Text); ok {
-			x = s.glyphX[first]
+			if r.st.Rotation == 0 {
+				x = s.glyphX[first]
+			} else {
+				// A found glyph position on a rotated baseline is the
+				// segment start's X plus its distance along the baseline
+				// from that start (segmentGlyphX); (x, y) is that start,
+				// the first glyph's, and the glyphs are placed in the
+				// turned frame, whose origin it is.
+				shifted := make([]float64, len(s.glyphX))
+				for k, g := range s.glyphX {
+					shifted[k] = g - s.glyphX[first]
+				}
+				r.style.glyphX = shifted
+			}
 		}
 		box, quad, band, own, err := drawTextPiece(p, r.st, r.style, s.Hyperlink, s.Text, x, y, r.width, r.asc, r.desc)
 		if err != nil {
@@ -587,7 +602,8 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 		}
 		drawn = append(drawn, quad)
 		all.WriteString(s.Text)
-		x += r.width
+		x += r.width * cos
+		y += r.width * sin
 	}
 
 	f.Text = all.String()

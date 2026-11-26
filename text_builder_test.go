@@ -202,9 +202,11 @@ func TestAppendTextRotation(t *testing.T) {
 	p := mustPage(t, d)
 	f := NewTextFragment("a")
 	f.TextState.Rotation = 90
-	f.Segments = append(f.Segments, NewTextSegment("b"))
-	if err := NewTextBuilder(p).AppendText(f); err == nil {
-		t.Fatal("rotated multi-segment accepted")
+	b := NewTextSegment("b")
+	b.TextState.Rotation = 45
+	f.Segments = append(f.Segments, b)
+	if err := NewTextBuilder(p).AppendText(f); err == nil || !strings.Contains(err.Error(), "different rotations") {
+		t.Fatalf("segments turned differently: %v, want a refusal", err)
 	}
 	g := NewTextFragment("rot")
 	g.TextState.Rotation = 90

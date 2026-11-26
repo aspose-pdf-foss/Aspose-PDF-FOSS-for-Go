@@ -521,6 +521,9 @@ func (d *Document) planTextEdit(f *TextFragment, fonts *replaceFonts) (*textEdit
 			return nil, pl.errorf("%w", err)
 		}
 		pl.adj, pl.lay = adj, lay
+		if rot := snap.state.Rotation; math.Abs(rot) > 1 && (adj != ReplaceAdjustmentNone || lay != nil) {
+			return nil, pl.errorf("cannot be edited with %s: text on a rotated baseline (%.0f degrees)", adjustmentName(adj), rot)
+		}
 	}
 	if pl.whole {
 		pl.regions = append(pl.regions, b.removal()...)
@@ -643,7 +646,7 @@ func keptGlyphs(s *TextSegment, st TextState, was segmentSnapshot) []float64 {
 	o := was.state
 	if s.Text != was.text || s.Position != was.pos || st.Font != o.Font || st.FontSize != o.FontSize ||
 		st.CharacterSpacing != o.CharacterSpacing || st.WordSpacing != o.WordSpacing ||
-		st.HorizontalScaling != o.HorizontalScaling || st.Rotation != 0 || o.Rotation != 0 {
+		st.HorizontalScaling != o.HorizontalScaling || st.Rotation != o.Rotation {
 		return nil
 	}
 	if _, _, ok := glyphSpan(s.glyphX, s.Text); !ok {
@@ -981,4 +984,12 @@ func refreshValueFields(f *TextFragment) {
 		left, right = math.Min(left, s.Rectangle.LLX), math.Max(right, s.Rectangle.URX)
 	}
 	f.X, f.Width = left, right-left
+}
+
+// adjustmentName names a ReplaceOptions adjustment in errors.
+func adjustmentName(adj ReplaceAdjustment) string {
+	if adj == ReplaceAdjustmentShiftRestOfLine {
+		return "ShiftRestOfLine"
+	}
+	return "a paragraph layout"
 }

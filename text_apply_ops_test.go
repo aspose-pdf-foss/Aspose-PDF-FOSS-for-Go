@@ -326,7 +326,9 @@ func TestApplyRollbackAfterStripFailure(t *testing.T) {
 // Every refusal names the page and the fragment's text.
 func TestApplyErrorsNamePageAndText(t *testing.T) {
 	d := openBytes(t, rotatedDocBytes(t))
-	absorbOne(t, d, "tilted").Text = "upright"
+	tilt := absorbOne(t, d, "tilted")
+	tilt.ReplaceOptions.Adjustment = ReplaceAdjustmentShiftRestOfLine
+	tilt.Text = "upright"
 	err := d.ApplyTextChanges()
 	if err == nil || !strings.Contains(err.Error(), "page 1") || !strings.Contains(err.Error(), `"tilted"`) ||
 		!strings.Contains(err.Error(), `"upright"`) {

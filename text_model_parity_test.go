@@ -358,22 +358,22 @@ func TestTextHyperlinkEditsAfterApply(t *testing.T) {
 	})
 }
 
-// Remove refuses a fragment that cannot be edited, leaving the document
-// savable.
-func TestTextFragmentAbsorberRemoveReadOnly(t *testing.T) {
+// Remove deletes text on a rotated baseline too (pdf-go-0g79).
+func TestTextFragmentAbsorberRemoveRotated(t *testing.T) {
 	d := openBytes(t, rotatedDocBytes(t))
 	a := NewTextFragmentAbsorber("tilted")
 	if err := a.VisitDocument(d); err != nil || len(a.TextFragments()) != 1 {
 		t.Fatalf("visit: %d, %v", len(a.TextFragments()), err)
 	}
-	if err := a.Remove(a.TextFragments()[0]); err == nil || !strings.Contains(err.Error(), "rotated") {
-		t.Errorf("Remove on rotated text: %v, want a refusal", err)
+	if err := a.Remove(a.TextFragments()[0]); err != nil {
+		t.Fatal(err)
 	}
-	if n := len(a.TextFragments()); n != 1 {
-		t.Errorf("%d fragments after the refused Remove, want 1", n)
+	out := reopenDoc(t, d)
+	if n := absorbCount(t, out, "tilted"); n != 0 {
+		t.Errorf("rotated text found %d times after save, want 0", n)
 	}
-	if n := absorbCount(t, reopenDoc(t, d), "tilted"); n != 1 {
-		t.Errorf("rotated text found %d times after save, want 1", n)
+	if n := absorbCount(t, out, "level"); n != 1 {
+		t.Errorf("other text found %d times, want 1", n)
 	}
 }
 
