@@ -225,29 +225,34 @@ func chainRotatedFragments(frags []textFragment) (chains [][]textFragment, rest 
 	return joinRotatedRuns(chains, rest)
 }
 
-// joinRotatedRuns joins the rotated runs (chains, and single rotated
-// fragments in rest) that lie on one baseline into lines read along it:
-// drawing order is not reading order once text was redrawn (an edit draws
-// its new text last), as upright fragments on one baseline are one line
-// whatever their order. Runs join when turned alike (within a degree), set
-// within half an em across the baseline and sized within a fifth, and each
-// starts at most an em past where the ones before it end (as chaining in
-// drawing order asks; a longer replacement may overlap what follows). A run
-// starting within half an em of the one before it (overprinted text, a
-// shadow) starts a line of its own.
+// joinRotatedRuns joins a rotated run an edit drew (a fragment in a
+// /AsposeTextEdit section, textEditTag) into the line it continues on its
+// baseline: chaining goes by drawing order, and an edit draws its new text
+// after the page's own, so the edited line read backwards. Runs join in
+// order along the baseline when turned alike (within a degree), set within
+// half an em across it, sized within a fifth, each starting at most an em
+// past where those before it end (a longer replacement may overlap what
+// follows), and one of each joined pair drawn by an edit; a run starting
+// within half an em of the one before it (overprinted text) starts a line
+// of its own. Pages no edit drew on are left as chaining made them.
 func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFragment, []textFragment) {
 	type run struct {
 		frags         []textFragment
 		rot, em       float64
 		along, across float64
+		edited        bool
 	}
 	var runs []run
 	kept := rest[:0:0]
 	add := func(fs []textFragment) {
 		f := fs[0]
 		sin, cos := math.Sincos(f.rotation * math.Pi / 180)
-		runs = append(runs, run{frags: fs, rot: f.rotation, em: f.fontSize,
-			along: f.x*cos + f.y*sin, across: f.y*cos - f.x*sin})
+		r := run{frags: fs, rot: f.rotation, em: f.fontSize,
+			along: f.x*cos + f.y*sin, across: f.y*cos - f.x*sin}
+		for i := range fs {
+			r.edited = r.edited || fs[i].edited
+		}
+		runs = append(runs, r)
 	}
 	for _, c := range chains {
 		add(c)
@@ -259,7 +264,11 @@ func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFrag
 			kept = append(kept, f)
 		}
 	}
-	if len(runs) < 2 {
+	anyEdited := false
+	for _, r := range runs {
+		anyEdited = anyEdited || r.edited
+	}
+	if len(runs) < 2 || !anyEdited {
 		return chains, rest
 	}
 	used := make([]bool, len(runs))
@@ -291,13 +300,15 @@ func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFrag
 		sort.SliceStable(group, func(a, b int) bool { return along(group[a]) < along(group[b]) })
 		var line []textFragment
 		prev, end := math.Inf(-1), math.Inf(-1)
+		lastEdited := false
 		for _, k := range group {
-			if len(line) > 0 && (along(k) < prev+0.5*base.em || along(k) > end+base.em) {
+			if len(line) > 0 && (along(k) < prev+0.5*base.em || along(k) > end+base.em ||
+				!(runs[k].edited || lastEdited)) {
 				out = append(out, line)
 				line, end = nil, math.Inf(-1)
 			}
 			line = append(line, runs[k].frags...)
-			prev = along(k)
+			prev, lastEdited = along(k), runs[k].edited
 			last := runs[k].frags[len(runs[k].frags)-1]
 			end = math.Max(end, last.endX*cos+last.endY*sin)
 		}

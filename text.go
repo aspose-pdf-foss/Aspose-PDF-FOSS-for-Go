@@ -154,6 +154,8 @@ type textFragment struct {
 	// when unknown or when the runes come from several font objects.
 	fontRef     int
 	fontMixed   bool
+	// edited marks text an edit drew (inside a /AsposeTextEdit section).
+	edited bool
 	// runeRef is each rune's font object, nil while every rune has
 	// fontRef: two font objects of one name (subsets) do not start a
 	// fragment, but the absorber splits segments there (pdf-go-1vv8).
@@ -243,6 +245,8 @@ type textExtractor struct {
 	// actualTexts counts the entries of mcStack with /ActualText, so a
 	// glyph need not search the stack (GHSA-rfwg-hxcj-7pp5 point 8).
 	actualTexts int
+	// edits counts the /AsposeTextEdit sections open (textEditTag).
+	edits int
 
 	// Output: collected text fragments.
 	fragments []textFragment
@@ -286,6 +290,7 @@ type extractorGState struct {
 // string is emitted instead when the matching EMC is encountered.
 type markedContentEntry struct {
 	actualText *string // nil means no /ActualText replacement
+	edit       bool    // a /AsposeTextEdit section: text an edit drew
 }
 
 func newTextExtractor(objects map[int]*pdfObject, fonts map[string]fontInfo) *textExtractor {
@@ -532,7 +537,12 @@ func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
 			}
 
 		case "BMC":
-			e.mcStack = append(e.mcStack, markedContentEntry{})
+			entry := markedContentEntry{}
+			if len(op.Operands) >= 1 && op.Operands[0] == pdfName(textEditTag) {
+				entry.edit = true
+				e.edits++
+			}
+			e.mcStack = append(e.mcStack, entry)
 
 		case "BDC":
 			entry := markedContentEntry{}
@@ -550,6 +560,9 @@ func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
 				e.mcStack = e.mcStack[:len(e.mcStack)-1]
 				if top.actualText != nil {
 					e.actualTexts--
+				}
+				if top.edit {
+					e.edits--
 				}
 				if top.actualText != nil {
 					e.emitCluster(*top.actualText)
@@ -916,7 +929,8 @@ func (e *textExtractor) emitRune(r rune) {
 		bold != e.curFrag.bold ||
 		italic != e.curFrag.italic ||
 		math.Abs(effectiveFontSize-e.curFrag.fontSize) > 0.01 ||
-		math.Abs(rotation-e.curFrag.rotation) > 0.5
+		math.Abs(rotation-e.curFrag.rotation) > 0.5 ||
+		(e.edits > 0) != e.curFrag.edited
 
 	if !needNew && e.hasPos {
 		dy := e.lastY - y
@@ -959,6 +973,7 @@ func (e *textExtractor) emitRune(r rune) {
 			colorB:      e.fillB,
 			rotation:    rotation,
 			run:         run,
+			edited:      e.edits > 0,
 		}
 		e.fragments = append(e.fragments, frag)
 		e.curFrag = &e.fragments[len(e.fragments)-1]

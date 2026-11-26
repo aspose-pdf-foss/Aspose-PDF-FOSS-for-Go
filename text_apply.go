@@ -192,7 +192,14 @@ func (d *Document) ApplyTextChanges() error {
 			return fmt.Errorf("apply text changes: page %d: %s: remove the old text: %w", idx+1, pageNames(idx), err)
 		}
 		for _, pl := range byPage[idx] {
-			if err := pl.draw(p); err != nil {
+			err := p.appendToContentStream([]byte(textEditTag + " BMC\n"))
+			if err == nil {
+				err = pl.draw(p)
+			}
+			if err == nil {
+				err = p.appendToContentStream([]byte("EMC\n"))
+			}
+			if err != nil {
 				tx.rollback()
 				return pl.errorf("draw: %w", err)
 			}

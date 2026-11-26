@@ -331,6 +331,16 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			length, rot := rect.URX-rect.LLX, 0.0
 			quad := QuadPoint{X1: rect.LLX, Y1: rect.URY, X2: rect.URX, Y2: rect.URY,
 				X3: rect.LLX, Y3: rect.LLY, X4: rect.URX, Y4: rect.LLY}
+			// Upright text may lean by less than the half degree extraction
+			// rounds away; its baseline is where the glyphs are, which on a
+			// long line can be points from the fragment's Y (pdf-go-0g79).
+			yR := y
+			if g.src.Rotation == 0 {
+				if _, st, en, ok := matchQuad(frags, sp.m.owner, sp.m.local, sp.m.runeCounts, g.a, g.b); ok && en[0] != st[0] {
+					slope := (en[1] - st[1]) / (en[0] - st[0])
+					y, yR = st[1]+slope*(rect.LLX-st[0]), st[1]+slope*(rect.URX-st[0])
+				}
+			}
 			if g.src.Rotation != 0 {
 				// On a rotated baseline the box follows the baseline,
 				// from the first glyph's start (pdf-go-0g79).
@@ -385,7 +395,11 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			}
 			f.Segments = append(f.Segments, seg)
 			drawn = append(drawn, quad)
-			bands = append(bands, glyphBand(x, y, length, g.src.FontSize, rot))
+			if rot == 0 {
+				bands = append(bands, bandBetween(x, y, x+length, yR, g.src.FontSize))
+			} else {
+				bands = append(bands, glyphBand(x, y, length, g.src.FontSize, rot))
+			}
 			if !haveUnion {
 				union, haveUnion = rect, true
 			} else {

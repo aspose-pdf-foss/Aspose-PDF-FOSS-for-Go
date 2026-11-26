@@ -173,3 +173,64 @@ func TestEditRotatedKernedColour(t *testing.T) {
 		t.Errorf("rds at %+v, was %+v", r, before)
 	}
 }
+
+// A line leaning by less than the half degree extraction rounds away: a word
+// far along it is removed where its glyphs are, points below the line's
+// starting height, so it is not left behind its redrawn copy.
+func TestEditSlightlyLeaningLine(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	f, err := p.ensureStandardFontResource("/Helvetica")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "BT " + f + " 11 Tf 1 -0.007 0.007 1 50 600 Tm (The quick brown fox jumps over the lazy dog and keeps on running far along the line) Tj ET"
+	if err := replacePageContents(p, []byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	g := absorbOne(t, d, "line")
+	g.TextState.ForegroundColor = &Color{R: 1, A: 1}
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+	out := reopenDoc(t, d)
+	if n := absorbCount(t, out, "line"); n != 1 {
+		t.Errorf("\"line\" found %d times after the edit, want 1", n)
+	}
+	if got := pageTextNoSpace(t, out); !strings.Contains(got, "alongtheline") {
+		t.Errorf("page reads %q", got)
+	}
+}
+
+// On a page an edit drew on, rotated runs elsewhere that were drawn out of
+// order and that no edit drew stay apart, as chaining in drawing order made
+// them.
+func TestEditRotatedLeavesOtherRunsApart(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	f, err := p.ensureStandardFontResource("/Helvetica")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "BT " + f + " 24 Tf 0 1 -1 0 100 130 Tm (Cd) Tj ET " +
+		"BT " + f + " 24 Tf 0 1 -1 0 100 100 Tm (Ab) Tj ET " +
+		"BT " + f + " 24 Tf 0 1 -1 0 300 100 Tm (Zz) Tj ET"
+	if err := replacePageContents(p, []byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	absorbOne(t, d, "Zz").TextState.ForegroundColor = &Color{R: 1, A: 1}
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := mustPage(t, reopenDoc(t, d)).ExtractTextWithLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		if strings.Contains(l.Text, "Ab") && strings.Contains(l.Text, "Cd") {
+			t.Errorf("line %q joins runs no edit drew", l.Text)
+		}
+	}
+}

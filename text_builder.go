@@ -330,7 +330,7 @@ func quadBounds(q QuadPoint) Rectangle {
 // the baseline to half an em above it holds every glyph of its line and no
 // glyph of a line set at the tightest pitch found in practice.
 const (
-	bandBelow = 0.35
+	bandBelow = 0.25
 	bandAbove = 0.5
 )
 
@@ -347,6 +347,15 @@ func glyphBand(x0, y0, length, size, rotation float64) QuadPoint {
 	return q
 }
 
+// bandBetween is the glyph band of a baseline from (x0, y0) to (x1, y1), a
+// glyphBand turned to run along it.
+func bandBetween(x0, y0, x1, y1, size float64) QuadPoint {
+	if y0 == y1 {
+		return glyphBand(x0, y0, x1-x0, size, 0)
+	}
+	return glyphBand(x0, y0, math.Hypot(x1-x0, y1-y0), size, math.Atan2(y1-y0, x1-x0)*180/math.Pi)
+}
+
 // bandBaseline returns the baseline of glyph band q: its start and end.
 func bandBaseline(q QuadPoint) (x0, y0, x1, y1 float64) {
 	f := bandBelow / (bandBelow + bandAbove)
@@ -357,8 +366,12 @@ func bandBaseline(q QuadPoint) (x0, y0, x1, y1 float64) {
 
 // baselinesIn reports whether a glyph of a band in bands can lie in a
 // region: a point of its baseline, sampled every half point from a quarter
-// point in from either end (so runs that only touch, neighbouring words,
-// do not count), lies in a region.
+// em in from either end, lies in a region. A glyph is tested at its advance
+// centre, so the ends are left out: runs that only touch, or whose ends
+// overlap as words of an OCR layer do, share no glyph. A baseline no longer
+// than half an em is tested at its middle; as the test is made both ways
+// (bandsConflict), a short run sharing a glyph with a long one is caught by
+// its own middle.
 func baselinesIn(bands, regions []QuadPoint) bool {
 	if len(regions) == 0 {
 		return false
@@ -366,18 +379,22 @@ func baselinesIn(bands, regions []QuadPoint) bool {
 	for _, q := range bands {
 		x0, y0, x1, y1 := bandBaseline(q)
 		n := math.Hypot(x1-x0, y1-y0)
-		if n <= 0.5 {
+		inset := 0.25 * math.Hypot(q.X1-q.X3, q.Y1-q.Y3) / (bandBelow + bandAbove)
+		if n <= 2*inset {
 			if pointInAnyQuad((x0+x1)/2, (y0+y1)/2, regions) {
 				return true
 			}
 			continue
 		}
-		for t := 0.25; t <= n-0.25; t += 0.5 {
-			if pointInAnyQuad(x0+(x1-x0)*t/n, y0+(y1-y0)*t/n, regions) {
+		at := func(t float64) bool {
+			return pointInAnyQuad(x0+(x1-x0)*t/n, y0+(y1-y0)*t/n, regions)
+		}
+		for t := inset; t < n-inset; t += 0.5 {
+			if at(t) {
 				return true
 			}
 		}
-		if pointInAnyQuad(x0+(x1-x0)*(n-0.25)/n, y0+(y1-y0)*(n-0.25)/n, regions) {
+		if at(n - inset) {
 			return true
 		}
 	}

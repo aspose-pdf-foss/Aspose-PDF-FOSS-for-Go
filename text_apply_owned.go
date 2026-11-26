@@ -15,6 +15,12 @@ import (
 // section with a private tag changes nothing about what is tagged.
 const textBackgroundTag = "/AsposeTextBackground"
 
+// textEditTag is the private marked-content tag around the text an edit of a
+// fragment draws (ApplyTextChanges). Extraction joins a rotated run from
+// such a section into the line it continues out of drawing order: the new
+// text is drawn after the page's own (joinRotatedRuns).
+const textEditTag = "/AsposeTextEdit"
+
 // drawTextBackground fills box with c inside its own marked-content section
 // and returns the section's id.
 func (p *Page) drawTextBackground(q QuadPoint, c *Color) (int, error) {

@@ -105,7 +105,7 @@ func TestEditLargeOverSmallRefused(t *testing.T) {
 	if err := p.AddTextAt("BIG", TextStyle{Font: FontHelvetica, Size: 30}, 100, 700); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.AddTextAt("small print", TextStyle{Font: FontHelvetica, Size: 8}, 100, 692); err != nil {
+	if err := p.AddTextAt("small print", TextStyle{Font: FontHelvetica, Size: 8}, 100, 694); err != nil {
 		t.Fatal(err)
 	}
 	d = reopenDoc(t, d)
