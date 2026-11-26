@@ -163,7 +163,8 @@ func (d *Document) ApplyTextChanges() error {
 		var regions []QuadPoint
 		for _, pl := range byPage[idx] {
 			regions = append(regions, pl.regions...)
-			if pl.keepSpace {
+			// A paragraph re-wrapped or laid out takes its spaces with it.
+			if pl.keepSpace && pl.group == nil && pl.lay == nil {
 				pageKeep[idx] = append(pageKeep[idx], pl.regions...)
 			}
 			pageHidden[idx] = append(pageHidden[idx], pl.hiddenOnly...)

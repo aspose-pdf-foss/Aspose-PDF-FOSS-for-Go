@@ -96,6 +96,15 @@ func TestReflowParagraph(t *testing.T) {
 				_, r := reflowLineExtent(l)
 				maxR = math.Max(maxR, r)
 			}
+			// The old lines' spaces go with them: the placeholder has none,
+			// but the paragraph it re-wraps does (pdf-go-0g79).
+			for i, l := range after {
+				for _, f := range l.Fragments {
+					if strings.TrimSpace(f.Text) == "" {
+						t.Errorf("line %d keeps an old space at %.2f", i, f.X)
+					}
+				}
+			}
 			for i, l := range after {
 				left, right := reflowLineExtent(l)
 				if !nearPt(left, 100) {
