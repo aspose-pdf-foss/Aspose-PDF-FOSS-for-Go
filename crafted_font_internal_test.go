@@ -179,8 +179,14 @@ func TestCJKCachesKeepOnlyBundledNames(t *testing.T) {
 // actualTextPDF draws "Secret" under /ActualText (Secret) and "Keep" after
 // it on the same line.
 func actualTextPDF() []byte {
+	return actualTextPDFWith("(Secret)", "BT /F1 12 Tf 100 100 Td (Secret) Tj ET")
+}
+
+// actualTextPDFWith puts show under an /ActualText span of text, with
+// "Keep" drawn below it.
+func actualTextPDFWith(text, show string) []byte {
 	objs := pageWith("", "", "<< /Font << /F1 5 0 R >> >>",
-		"/Span << /ActualText (Secret) >> BDC BT /F1 12 Tf 100 100 Td (Secret) Tj ET EMC BT /F1 12 Tf 100 60 Td (Keep) Tj ET")
+		"/Span << /ActualText "+text+" >> BDC "+show+" EMC BT /F1 12 Tf 100 40 Td (Keep) Tj ET")
 	objs = append(objs, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
 	return hardeningPDF(objs...)
 }
@@ -390,5 +396,42 @@ func TestSubsetCompositeComponentOutOfRange(t *testing.T) {
 	})
 	if len(out) >= 14 && binary.BigEndian.Uint16(out[12:14]) != 0 {
 		t.Errorf("component index %d left in the subset, want 0", binary.BigEndian.Uint16(out[12:14]))
+	}
+}
+
+// A span whose glyphs are drawn in pieces — on two lines, or apart on one
+// — has its text laid along each piece, so removing it removes every glyph
+// (review of GHSA-5497-vcm7-rxqr point 3: it was laid on the straight line
+// from the first glyph to the last, missing what lay off it). With fewer
+// characters than pieces, the glyphs' own text is found instead.
+func TestActualTextPiecesRemoved(t *testing.T) {
+	for _, c := range []struct{ name, text, show, query string }{
+		{"two lines", "(Secret)", "BT /F1 12 Tf 14 TL 100 100 Td (Sec) Tj T* (ret) Tj ET", `Sec\s*ret`},
+		{"apart on a line", "(Secret)", "BT /F1 12 Tf 100 100 Td [(Sec) -8000 (ret)] TJ ET", `Sec\s*ret`},
+		{"lines backwards", "(Secret)", "BT /F1 12 Tf 100 60 Td (ret) Tj 0 40 Td (Sec) Tj ET", `(Sec|ret)`},
+		{"fewer characters", "(S)", "BT /F1 12 Tf 14 TL 100 100 Td (Sec) Tj T* (ret) Tj ET", `Sec|ret`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, err := openCrafted(t, actualTextPDFWith(c.text, c.show))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mustPage(t, d).ReplaceText(c.query, "", ReplaceOptions{Regex: true}); err != nil {
+				t.Fatal(err)
+			}
+			out := reopenDoc(t, d)
+			txt, err := mustPage(t, out).ExtractText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(txt, "Keep") {
+				t.Errorf("other text lost: %q", txt)
+			}
+			for _, part := range []string{"Sec", "ret"} {
+				if found, _ := documentContainsBytes(out, part); found {
+					t.Errorf("%q is still drawn in the saved file; page reads %q", part, txt)
+				}
+			}
+		})
 	}
 }

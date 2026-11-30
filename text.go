@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -152,12 +153,12 @@ type textFragment struct {
 	italic     bool
 	// fontRef is the object number of the font every rune was drawn in, 0
 	// when unknown or when the runes come from several font objects.
-	fontRef     int
-	fontMixed   bool
+	fontRef   int
+	fontMixed bool
 	// runeRef is each rune's font object, nil while every rune has
 	// fontRef: two font objects of one name (subsets) do not start a
 	// fragment, but the absorber splits segments there (pdf-go-1vv8).
-	runeRef []int
+	runeRef     []int
 	charSpacing float64
 	colorR      float64 // fill color RGB (0-1)
 	colorG      float64
@@ -292,11 +293,20 @@ type extractorGState struct {
 // string is emitted instead when the matching EMC is encountered.
 type markedContentEntry struct {
 	actualText *string // nil means no /ActualText replacement
-	// spanned: the glyphs the replacement stands for were shown, from
-	// (sx, sy) at the first one's start to (ex, ey) after the last one's
-	// advance — where the replacement text is laid down.
-	spanned        bool
+	// glyphs the replacement stands for, as shown: where the replacement
+	// text is laid down.
+	glyphs []spanGlyph
+}
+
+// maxSpanGlyphs bounds the glyphs recorded for one /ActualText span.
+const maxSpanGlyphs = 1 << 16
+
+// spanGlyph is a character shown inside an /ActualText span: its text, its
+// start, the text position after its advance, and its effective size.
+type spanGlyph struct {
+	r              rune
 	sx, sy, ex, ey float64
+	size           float64
 }
 
 func newTextExtractor(objects map[int]*pdfObject, fonts map[string]fontInfo) *textExtractor {
@@ -322,43 +332,115 @@ func (e *textExtractor) noteSpanEnd() {
 	if e.actualTexts == 0 {
 		return
 	}
-	if span := &e.mcStack[e.outerActual]; span.spanned {
-		span.ex, span.ey = e.lastX, e.lastY
+	if span := &e.mcStack[e.outerActual]; len(span.glyphs) > 0 {
+		g := &span.glyphs[len(span.glyphs)-1]
+		g.ex, g.ey = e.lastX, e.lastY
 	}
 }
 
+// spanRuns splits a span's glyphs where one does not continue from the
+// last: a new line, or a jump along it. Each run is drawn as one piece.
+func spanRuns(gs []spanGlyph) [][2]int {
+	var runs [][2]int
+	start := 0
+	for i := 1; i < len(gs); i++ {
+		p, g := gs[i-1], gs[i]
+		size := math.Max(math.Max(p.size, g.size), 1e-6)
+		dx, dy := g.sx-p.ex, g.sy-p.ey
+		if g.sx == p.sx && g.sy == p.sy {
+			continue // several characters of one glyph
+		}
+		if math.Abs(dy) > size*0.5 || dx > size*0.3 || dx < -size*0.25 {
+			runs = append(runs, [2]int{start, i})
+			start = i
+		}
+	}
+	return append(runs, [2]int{start, len(gs)})
+}
+
 // emitActualText emits an /ActualText span's text. Where the span showed
-// glyphs, its characters are laid along them, from the first glyph's start
-// to the last one's end: a search finds the text where it is drawn, so
-// removing it reaches the glyphs (GHSA-5497-vcm7-rxqr point 3; it used to
-// be found at a point of no width where the span ends). A span with no
-// glyphs is emitted where the text position is, as before.
+// glyphs, its characters are laid along them: a search finds the text where
+// it is drawn, so removing it reaches the glyphs (GHSA-5497-vcm7-rxqr point
+// 3; it used to be found at a point of no width where the span ends). Glyphs
+// drawn in several pieces — lines, or parts apart on one — each get a share
+// of the characters, at least one, in proportion to their glyphs; with
+// fewer characters than pieces the glyphs' own text is emitted instead, as
+// no laying of the replacement would cover them all. A span with no glyphs
+// is emitted where the text position is, as before.
 func (e *textExtractor) emitActualText(span markedContentEntry) {
-	if !span.spanned {
+	if len(span.glyphs) == 0 {
 		e.emitCluster(*span.actualText)
 		return
 	}
 	runes := []rune(*span.actualText)
-	n := len(runes)
-	if n == 0 {
+	if len(runes) == 0 {
 		return
 	}
-	rtl := n > 1 && clusterIsRTL(runes)
-	for k := 0; k < n; k++ {
-		i := k
-		if rtl {
-			i = n - 1 - k
+	defer func() { e.forcePos = nil }()
+	runs := spanRuns(span.glyphs)
+	if len(runes) < len(runs) {
+		for _, g := range span.glyphs {
+			e.layRunes([]rune{g.r}, g.sx, g.sy, g.ex, g.ey)
 		}
-		t := float64(k) / float64(n)
-		pos := [2]float64{span.sx + (span.ex-span.sx)*t, span.sy + (span.ey-span.sy)*t}
-		e.forcePos = &pos
-		e.emitRune(runes[i])
-		// Its advance runs to the next character's place.
-		t1 := float64(k+1) / float64(n)
-		e.lastX, e.lastY = span.sx+(span.ex-span.sx)*t1, span.sy+(span.ey-span.sy)*t1
+		return
 	}
-	e.forcePos = nil
-	e.lastX, e.lastY = span.ex, span.ey
+	share := spanShares(runs, len(runes))
+	rtl := len(runes) > 1 && clusterIsRTL(runes)
+	k := 0
+	for i, run := range runs {
+		part := append([]rune(nil), runes[k:k+share[i]]...)
+		k += share[i]
+		if rtl {
+			slices.Reverse(part)
+		}
+		a, b := span.glyphs[run[0]], span.glyphs[run[1]-1]
+		e.layRunes(part, a.sx, a.sy, b.ex, b.ey)
+	}
+}
+
+// spanShares divides n characters among runs: one each, the rest in
+// proportion to their glyph counts (largest remainder, earlier first).
+func spanShares(runs [][2]int, n int) []int {
+	share := make([]int, len(runs))
+	total := 0
+	for i, r := range runs {
+		share[i] = 1
+		total += r[1] - r[0]
+	}
+	rest := n - len(runs)
+	rem := make([]float64, len(runs))
+	given := 0
+	for i, r := range runs {
+		exact := float64(rest) * float64(r[1]-r[0]) / float64(total)
+		share[i] += int(exact)
+		given += int(exact)
+		rem[i] = exact - float64(int(exact))
+	}
+	for ; given < rest; given++ {
+		best := 0
+		for i := range rem {
+			if rem[i] > rem[best] {
+				best = i
+			}
+		}
+		share[best]++
+		rem[best] = -1
+	}
+	return share
+}
+
+// layRunes emits runes spread evenly from (sx, sy) to (ex, ey), each
+// rune's advance running to the next one's place.
+func (e *textExtractor) layRunes(runes []rune, sx, sy, ex, ey float64) {
+	n := len(runes)
+	for k, r := range runes {
+		t := float64(k) / float64(n)
+		pos := [2]float64{sx + (ex-sx)*t, sy + (ey-sy)*t}
+		e.forcePos = &pos
+		e.emitRune(r)
+		t1 := float64(k+1) / float64(n)
+		e.lastX, e.lastY = sx+(ex-sx)*t1, sy+(ey-sy)*t1
+	}
 }
 
 // insideActualText returns true if the extractor is currently inside a
@@ -950,10 +1032,12 @@ func (e *textExtractor) emitRune(r rune) {
 	// Suppress glyph output inside /ActualText marked content spans.
 	// The replacement text is emitted at EMC instead.
 	if e.insideActualText() {
-		if span := &e.mcStack[e.outerActual]; !span.spanned {
-			span.spanned = true
-			span.sx, span.sy = e.currentPos()
-			span.ex, span.ey = span.sx, span.sy
+		// Past maxSpanGlyphs the last one's end keeps moving instead
+		// (noteSpanEnd), so a span's record stays bounded.
+		if span := &e.mcStack[e.outerActual]; len(span.glyphs) < maxSpanGlyphs {
+			x, y := e.currentPos()
+			span.glyphs = append(span.glyphs, spanGlyph{r: r, sx: x, sy: y, ex: x, ey: y,
+				size: e.fontSize * e.textScaleX()})
 		}
 		return
 	}
