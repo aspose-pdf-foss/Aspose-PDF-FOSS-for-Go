@@ -44,6 +44,10 @@ func loadPredefinedCMapLocked(name string) *cidCMap {
 	cjkCMapCache[name] = nil
 	data, err := readGzipEmbed("cjk_cmaps/" + name + ".cmap.gz")
 	if err != nil {
+		// Not bundled: the name came from a file, so it is not kept — the
+		// cache would otherwise grow by every name every file uses, for
+		// the life of the process (GHSA-5497-vcm7-rxqr).
+		delete(cjkCMapCache, name)
 		return nil
 	}
 	c := parseCIDCMap(data, func(parent string) *cidCMap {
@@ -62,10 +66,9 @@ func cidToUnicodeForOrdering(ordering string) map[uint16]rune {
 	if m, ok := cjkUniCache[ordering]; ok {
 		return m
 	}
-	cjkUniCache[ordering] = nil
 	data, err := readGzipEmbed("cjk_cmaps/" + ordering + ".cid2uni.gz")
 	if err != nil {
-		return nil
+		return nil // not bundled, and not kept (see loadPredefinedCMapLocked)
 	}
 	m := decodeCID2Uni(data)
 	cjkUniCache[ordering] = m
