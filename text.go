@@ -243,6 +243,12 @@ type textExtractor struct {
 	// actualTexts counts the entries of mcStack with /ActualText, so a
 	// glyph need not search the stack (GHSA-rfwg-hxcj-7pp5 point 8).
 	actualTexts int
+	// outerActual is the stack index of the outermost /ActualText entry
+	// while actualTexts > 0: its text is the one emitted.
+	outerActual int
+	// forcePos, when set, is where emitRune lays its rune down instead of
+	// the text position (an /ActualText span's characters).
+	forcePos *[2]float64
 
 	// Output: collected text fragments.
 	fragments []textFragment
@@ -286,6 +292,11 @@ type extractorGState struct {
 // string is emitted instead when the matching EMC is encountered.
 type markedContentEntry struct {
 	actualText *string // nil means no /ActualText replacement
+	// spanned: the glyphs the replacement stands for were shown, from
+	// (sx, sy) at the first one's start to (ex, ey) after the last one's
+	// advance — where the replacement text is laid down.
+	spanned        bool
+	sx, sy, ex, ey float64
 }
 
 func newTextExtractor(objects map[int]*pdfObject, fonts map[string]fontInfo) *textExtractor {
@@ -303,6 +314,51 @@ func newTextExtractor(objects map[int]*pdfObject, fonts map[string]fontInfo) *te
 
 func identityMatrix() [6]float64 {
 	return [6]float64{1, 0, 0, 1, 0, 0}
+}
+
+// noteSpanEnd records, inside an /ActualText span whose glyphs have
+// started, where the glyph just shown ends.
+func (e *textExtractor) noteSpanEnd() {
+	if e.actualTexts == 0 {
+		return
+	}
+	if span := &e.mcStack[e.outerActual]; span.spanned {
+		span.ex, span.ey = e.lastX, e.lastY
+	}
+}
+
+// emitActualText emits an /ActualText span's text. Where the span showed
+// glyphs, its characters are laid along them, from the first glyph's start
+// to the last one's end: a search finds the text where it is drawn, so
+// removing it reaches the glyphs (GHSA-5497-vcm7-rxqr point 3; it used to
+// be found at a point of no width where the span ends). A span with no
+// glyphs is emitted where the text position is, as before.
+func (e *textExtractor) emitActualText(span markedContentEntry) {
+	if !span.spanned {
+		e.emitCluster(*span.actualText)
+		return
+	}
+	runes := []rune(*span.actualText)
+	n := len(runes)
+	if n == 0 {
+		return
+	}
+	rtl := n > 1 && clusterIsRTL(runes)
+	for k := 0; k < n; k++ {
+		i := k
+		if rtl {
+			i = n - 1 - k
+		}
+		t := float64(k) / float64(n)
+		pos := [2]float64{span.sx + (span.ex-span.sx)*t, span.sy + (span.ey-span.sy)*t}
+		e.forcePos = &pos
+		e.emitRune(runes[i])
+		// Its advance runs to the next character's place.
+		t1 := float64(k+1) / float64(n)
+		e.lastX, e.lastY = span.sx+(span.ex-span.sx)*t1, span.sy+(span.ey-span.sy)*t1
+	}
+	e.forcePos = nil
+	e.lastX, e.lastY = span.ex, span.ey
 }
 
 // insideActualText returns true if the extractor is currently inside a
@@ -541,6 +597,9 @@ func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
 			}
 			e.mcStack = append(e.mcStack, entry)
 			if entry.actualText != nil {
+				if e.actualTexts == 0 {
+					e.outerActual = len(e.mcStack) - 1
+				}
 				e.actualTexts++
 			}
 
@@ -552,7 +611,7 @@ func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
 					e.actualTexts--
 				}
 				if top.actualText != nil {
-					e.emitCluster(*top.actualText)
+					e.emitActualText(top)
 				}
 			}
 
@@ -675,6 +734,7 @@ func (e *textExtractor) advanceGlyph(code byte) {
 	// Update lastX/lastY to the post-advance position so that the next
 	// emitRune sees only the true inter-glyph gap (not the glyph width).
 	e.lastX, e.lastY = e.currentPos()
+	e.noteSpanEnd()
 }
 
 func (e *textExtractor) showString(operand pdfValue) {
@@ -781,6 +841,7 @@ func (e *textExtractor) advanceGlyphCID(cid uint16, nbytes int) {
 		}
 		e.tm = matMul(translateMatrix(0, ty), e.tm)
 		e.lastX, e.lastY = e.currentPos()
+		e.noteSpanEnd()
 		return
 	}
 	w0 := e.font.defaultW
@@ -795,6 +856,7 @@ func (e *textExtractor) advanceGlyphCID(cid uint16, nbytes int) {
 	// Update lastX/lastY to the post-advance position so that the next
 	// emitRune sees only the true inter-glyph gap (not the glyph width).
 	e.lastX, e.lastY = e.currentPos()
+	e.noteSpanEnd()
 }
 
 func (e *textExtractor) showTJ(operand pdfValue) {
@@ -888,10 +950,18 @@ func (e *textExtractor) emitRune(r rune) {
 	// Suppress glyph output inside /ActualText marked content spans.
 	// The replacement text is emitted at EMC instead.
 	if e.insideActualText() {
+		if span := &e.mcStack[e.outerActual]; !span.spanned {
+			span.spanned = true
+			span.sx, span.sy = e.currentPos()
+			span.ex, span.ey = span.sx, span.sy
+		}
 		return
 	}
 
 	x, y := e.currentPos()
+	if e.forcePos != nil {
+		x, y = e.forcePos[0], e.forcePos[1]
+	}
 	effectiveFontSize := e.fontSize * e.textScaleX()
 	fontName := e.font.name
 	rotation := e.currentRotation()

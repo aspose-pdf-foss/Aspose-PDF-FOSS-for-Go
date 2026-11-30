@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -172,4 +173,71 @@ func TestCJKCachesKeepOnlyBundledNames(t *testing.T) {
 	if predefinedCMap("GBK-EUC-H") == nil || cidToUnicodeForOrdering("GB1") == nil {
 		t.Error("a bundled CMap or ordering no longer loads")
 	}
+}
+
+// actualTextPDF draws "Secret" under /ActualText (Secret) and "Keep" after
+// it on the same line.
+func actualTextPDF() []byte {
+	objs := pageWith("", "", "<< /Font << /F1 5 0 R >> >>",
+		"/Span << /ActualText (Secret) >> BDC BT /F1 12 Tf 100 100 Td (Secret) Tj ET EMC BT /F1 12 Tf 100 60 Td (Keep) Tj ET")
+	objs = append(objs, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+	return hardeningPDF(objs...)
+}
+
+// Point 3: text under /ActualText was found at a point of no width where
+// its span ends, so removing or replacing it removed no glyph while
+// reporting success; the text stayed in the saved file.
+func TestActualTextRemovedByEdits(t *testing.T) {
+	check := func(t *testing.T, d *Document, want string) {
+		t.Helper()
+		out := reopenDoc(t, d)
+		txt, err := mustPage(t, out).ExtractText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(txt, "Secret") {
+			t.Errorf("the removed text is still on the page: %q", txt)
+		}
+		if want != "" && !strings.Contains(txt, want) {
+			t.Errorf("page reads %q, want %q", txt, want)
+		}
+		if !strings.Contains(txt, "Keep") {
+			t.Errorf("other text lost: %q", txt)
+		}
+		if found, _ := documentContainsBytes(out, "Secret"); found {
+			t.Error("the removed text is still in the saved file")
+		}
+	}
+	t.Run("ReplaceText", func(t *testing.T) {
+		d, err := openCrafted(t, actualTextPDF())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := mustPage(t, d).ReplaceText("Secret", ""); err != nil || n != 1 {
+			t.Fatalf("replace: %d, %v", n, err)
+		}
+		check(t, d, "")
+	})
+	t.Run("ReplaceTextOther", func(t *testing.T) {
+		d, err := openCrafted(t, actualTextPDF())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := mustPage(t, d).ReplaceText("Secret", "Open"); err != nil || n != 1 {
+			t.Fatalf("replace: %d, %v", n, err)
+		}
+		check(t, d, "Open")
+	})
+	t.Run("Fragment", func(t *testing.T) {
+		d, err := openCrafted(t, actualTextPDF())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := absorbOne(t, d, "Secret")
+		f.Text = ""
+		if err := d.ApplyTextChanges(); err != nil {
+			t.Fatal(err)
+		}
+		check(t, d, "")
+	})
 }
