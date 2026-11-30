@@ -3,8 +3,10 @@
 package asposepdf
 
 import (
+	"bytes"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 )
@@ -315,5 +317,45 @@ func TestEditSlightlyLeaningLineKeepsLean(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("new text not found")
+	}
+}
+
+// Right-to-left text on a rotated baseline: a word's box runs along the
+// baseline from its visual start, and editing it keeps it where it was
+// (review of pdf-go-0g79, Important 4: the start was the logical first
+// glyph's, at the word's far end, so the box ran backwards).
+func TestEditRotatedRTL(t *testing.T) {
+	b, err := os.ReadFile("testdata/DejaVuSans.ttf")
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, deg := range []float64{90, 30} {
+		t.Run(fmt.Sprint(deg), func(t *testing.T) {
+			d0 := NewDocumentFromFormat(PageFormatA4)
+			fnt, err := d0.LoadFontFromStream(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := mustPage(t, d0).AddTextAt("שלום עולם יפה", TextStyle{Font: fnt, Size: 14, Rotation: deg}, 300, 200); err != nil {
+				t.Fatal(err)
+			}
+			d := reopenDoc(t, d0)
+			before := searchRect(t, d, "עולם")
+			if w := math.Hypot(before.URX-before.LLX, before.URY-before.LLY); w < 20 {
+				t.Fatalf("box of the word %+v is %.1fpt across", before, w)
+			}
+			g := absorbOne(t, d, "עולם")
+			g.TextState.ForegroundColor = &Color{R: 1, A: 1}
+			if err := d.ApplyTextChanges(); err != nil {
+				t.Fatal(err)
+			}
+			out := reopenDoc(t, d)
+			if r := searchRect(t, out, "עולם"); !nearRect(r, before, 0.5) {
+				t.Errorf("word at %+v, was %+v", r, before)
+			}
+			if r := searchRect(t, out, "שלום"); r.URX == 0 {
+				t.Error("the word before it is gone")
+			}
+		})
 	}
 }

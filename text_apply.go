@@ -698,27 +698,42 @@ func keptGlyphs(s *TextSegment, st TextState, was segmentSnapshot) []float64 {
 // keepRightEdge moves tmp's start so its text ends where the old text's
 // first line ended (the right edge of the quads drawn on the first baseline).
 func keepRightEdge(tmp *TextFragment, drawn []QuadPoint, snap fragmentSnapshot) error {
-	right, ok := 0.0, false
+	// Along the baseline: on rotated text its far end is not the right
+	// edge on the page (pdf-go-0g79).
+	segs := tmp.segmentsToDraw()
+	angle := tmp.TextState.resolved().angle()
+	if len(segs) > 0 {
+		angle = segs[0].TextState.resolved().angle()
+	}
+	sin, cos := math.Sincos(angle * math.Pi / 180)
+	x0, y0 := snap.position.XIndent, snap.position.YIndent
+	far, ok := 0.0, false
 	for i, q := range drawn {
-		if i < len(snap.segments) && snap.segments[i].pos.YIndent != snap.position.YIndent {
-			continue
+		if i < len(snap.segments) {
+			p := snap.segments[i].pos
+			if math.Abs(-(p.XIndent-x0)*sin+(p.YIndent-y0)*cos) > 0.01 {
+				continue // a segment on another line
+			}
 		}
-		if r := quadBounds(q).URX; !ok || r > right {
-			right, ok = r, true
+		for _, c := range [4][2]float64{{q.X1, q.Y1}, {q.X2, q.Y2}, {q.X3, q.Y3}, {q.X4, q.Y4}} {
+			if t := (c[0]-x0)*cos + (c[1]-y0)*sin; !ok || t > far {
+				far, ok = t, true
+			}
 		}
 	}
 	if !ok {
 		return nil
 	}
 	w := 0.0
-	for _, s := range tmp.segmentsToDraw() {
+	for _, s := range segs {
 		sw, err := s.TextState.MeasureString(s.Text)
 		if err != nil {
 			return err
 		}
 		w += sw
 	}
-	tmp.Position.XIndent = right - w
+	tmp.Position.XIndent = x0 + (far-w)*cos
+	tmp.Position.YIndent = y0 + (far-w)*sin
 	return nil
 }
 

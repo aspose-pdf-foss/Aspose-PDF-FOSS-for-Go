@@ -521,7 +521,7 @@ func searchLine(line *TextLine, re *regexp.Regexp, pageNum int) []TextMatch {
 // are the baseline's ends. ok is false when no rune has a fragment.
 func matchQuad(frags []TextFragment, owner, local, runeCounts []int, r0, r1 int) (q QuadPoint, start, end [2]float64, ok bool) {
 	var first *TextFragment
-	var height, descent float64
+	var height, descent, sin, cos, lo, hi float64
 	for k := r0; k < r1 && k < len(owner); k++ {
 		fi := owner[k]
 		if fi < 0 || runeCounts[fi] <= 0 {
@@ -540,18 +540,28 @@ func matchQuad(frags []TextFragment, owner, local, runeCounts []int, r0, r1 int)
 			return [2]float64{f.X + t*f.Width, f.Y + t*(f.endY-f.Y)}
 		}
 		if first == nil {
-			first, start = f, at(li)
+			first = f
 			height, descent = f.Height, f.descent
+			sin, cos = math.Sincos(f.Rotation * math.Pi / 180)
+			lo, hi = math.Inf(1), math.Inf(-1)
 		}
 		height = math.Max(height, f.Height)
 		descent = math.Min(descent, f.descent)
-		end = at(li + 1)
+		// The run's ends along the baseline, whatever order its runes
+		// come in: a right-to-left run's first rune is its far end.
+		for _, pt := range [2][2]float64{at(li), at(li + 1)} {
+			if t := pt[0]*cos + pt[1]*sin; t < lo {
+				lo, start = t, pt
+			}
+			if t := pt[0]*cos + pt[1]*sin; t > hi {
+				hi, end = t, pt
+			}
+		}
 	}
 	if first == nil {
 		return QuadPoint{}, start, end, false
 	}
-	sin, cos := math.Sincos(first.Rotation * math.Pi / 180)
-	length := (end[0]-start[0])*cos + (end[1]-start[1])*sin
+	length := hi - lo
 	x0, y0 := start[0], start[1]
 	q = QuadPoint{X1: x0, Y1: y0 + descent + height, X2: x0 + length, Y2: y0 + descent + height,
 		X3: x0, Y3: y0 + descent, X4: x0 + length, Y4: y0 + descent}
