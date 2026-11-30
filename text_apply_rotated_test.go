@@ -273,3 +273,47 @@ func TestEditRotatedSegmentsRedrawnWhole(t *testing.T) {
 		})
 	}
 }
+
+// A new text for a run of a line leaning less than half a degree is drawn
+// along the lean, so its far end stays on the line's baseline rather than
+// running off it level (review of pdf-go-0g79, Important 3).
+func TestEditSlightlyLeaningLineKeepsLean(t *testing.T) {
+	d0 := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d0)
+	f, err := p.ensureStandardFontResource("/Helvetica")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "BT " + f + " 11 Tf 1 -0.007 0.007 1 50 600 Tm (The quick brown fox jumps over the lazy dog and keeps on running far along the line) Tj ET"
+	if err := replacePageContents(p, []byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	g := absorbOne(t, d, "keeps on running far along the line")
+	g.Text = "KEEPS ON RUNNING FAR ALONG THE LINE"
+	if err := d.ApplyTextChanges(); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := mustPage(t, reopenDoc(t, d)).ExtractTextWithLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, l := range lines {
+		for _, fr := range l.Fragments {
+			i := strings.Index(fr.Text, "LINE")
+			if i < 0 || len(fr.runeY) <= i+3 {
+				continue
+			}
+			found = true
+			k := i + 3 // the last E
+			want := 600 - 0.007*(fr.runeX[k]-50)
+			if math.Abs(fr.runeY[k]-want) > 0.15 {
+				t.Errorf("last glyph of the new text at y %.3f, the line's baseline is %.3f there", fr.runeY[k], want)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("new text not found")
+	}
+}

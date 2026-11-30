@@ -334,11 +334,16 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			// Upright text may lean by less than the half degree extraction
 			// rounds away; its baseline is where the glyphs are, which on a
 			// long line can be points from the fragment's Y (pdf-go-0g79).
-			yR := y
+			yR, lean := y, 0.0
 			if g.src.Rotation == 0 {
 				if _, st, en, ok := matchQuad(frags, sp.m.owner, sp.m.local, sp.m.runeCounts, g.a, g.b); ok && en[0] != st[0] {
 					slope := (en[1] - st[1]) / (en[0] - st[0])
 					y, yR = st[1]+slope*(rect.LLX-st[0]), st[1]+slope*(rect.URX-st[0])
+					// Below a hundredth of a degree (0.17pt over 1000pt) the
+					// text is drawn level, as it was before.
+					if a := math.Atan(slope) * 180 / math.Pi; math.Abs(a) >= 0.01 {
+						lean = a
+					}
 				}
 			}
 			if g.src.Rotation != 0 {
@@ -360,6 +365,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 				FontSize:        math.Abs(g.src.FontSize),
 				ForegroundColor: copyColor(&g.color),
 				Rotation:        g.src.Rotation,
+				lean:            lean,
 			}
 			foundRunState(&st, g.src.CharSpacing, g.run)
 			if g.src.Bold {

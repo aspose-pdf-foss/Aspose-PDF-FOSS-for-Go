@@ -50,6 +50,20 @@ type TextState struct {
 	// so the text is redrawn as bold (a bold face, or the emulation in
 	// style), not stroked in its old stroking colour.
 	fakedBold bool
+	// lean is the angle, in degrees, of found upright text whose baseline
+	// leans by less than the half degree extraction rounds to 0 (a scanned
+	// page's OCR layer): with Rotation 0 the text is redrawn along it
+	// (angle), so a long run does not leave its line (pdf-go-0g79).
+	lean float64
+}
+
+// angle is the angle text in this state is drawn at: Rotation, else the
+// lean of found text.
+func (s TextState) angle() float64 {
+	if s.Rotation != 0 {
+		return s.Rotation
+	}
+	return s.lean
 }
 
 // inherit fills s's zero fields from parent (bools are ORed).
@@ -94,6 +108,9 @@ func (s TextState) inherit(parent TextState) TextState {
 	s.StrikeOut = s.StrikeOut || parent.StrikeOut
 	s.Invisible = s.Invisible || parent.Invisible
 	s.fakedBold = s.fakedBold || parent.fakedBold
+	if s.lean == 0 {
+		s.lean = parent.lean
+	}
 	return s
 }
 
@@ -123,7 +140,7 @@ func (s TextState) style() TextStyle {
 		Underline:     s.Underline,
 		Strikethrough: s.StrikeOut,
 		Invisible:     s.Invisible || s.RenderingMode == RenderingInvisible,
-		Rotation:      s.Rotation,
+		Rotation:      s.angle(),
 
 		CharSpacing:       s.CharacterSpacing,
 		WordSpacing:       s.WordSpacing,

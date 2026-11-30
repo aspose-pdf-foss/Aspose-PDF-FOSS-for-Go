@@ -423,11 +423,11 @@ func (b *fragmentBinding) removal() []QuadPoint {
 // what they draw alike.
 func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, text string, x, y, width, asc, desc float64) (Rectangle, QuadPoint, QuadPoint, ownedPiece, error) {
 	var own ownedPiece
-	band := glyphBand(x, y, width, st.FontSize, st.Rotation)
+	band := glyphBand(x, y, width, st.FontSize, st.angle())
 	box := Rectangle{LLX: x, LLY: y + desc, URX: x + width, URY: y + asc}
 	quad := QuadPoint{X1: box.LLX, Y1: box.URY, X2: box.URX, Y2: box.URY, X3: box.LLX, Y3: box.LLY, X4: box.URX, Y4: box.LLY}
-	if st.Rotation != 0 {
-		quad = rotateQuad(quad, x, y, st.Rotation)
+	if st.angle() != 0 {
+		quad = rotateQuad(quad, x, y, st.angle())
 		box = quadBounds(quad)
 	}
 	if st.BackgroundColor != nil && text != "" {
@@ -560,7 +560,7 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 			w = s.glyphX[last] - s.glyphX[first] + tail
 			style.glyphX = s.glyphX
 		}
-		if i > 0 && math.Abs(st.Rotation-rs[0].st.Rotation) > 0.01 {
+		if i > 0 && math.Abs(st.angle()-rs[0].st.angle()) > 0.01 {
 			return nil, nil, nil, errors.New("text builder: segments with different rotations")
 		}
 		rs[i] = resolvedSegment{st, style, asc, desc, w}
@@ -581,8 +581,8 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 	// Segments follow one another along the baseline, turned by the
 	// first segment's rotation.
 	var sin, cos float64 = 0, 1
-	if len(rs) > 0 && rs[0].st.Rotation != 0 {
-		sin, cos = math.Sincos(rs[0].st.Rotation * math.Pi / 180)
+	if len(rs) > 0 && rs[0].st.angle() != 0 {
+		sin, cos = math.Sincos(rs[0].st.angle() * math.Pi / 180)
 	}
 
 	var all strings.Builder
@@ -592,7 +592,7 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 			x, y = place[i].XIndent, place[i].YIndent
 		}
 		if first, _, ok := glyphSpan(s.glyphX, s.Text); ok {
-			if r.st.Rotation == 0 {
+			if r.st.angle() == 0 {
 				x = s.glyphX[first]
 			} else {
 				// A found glyph position on a rotated baseline is the
