@@ -234,3 +234,42 @@ func TestEditRotatedLeavesOtherRunsApart(t *testing.T) {
 		}
 	}
 }
+
+// A rotated fragment of two segments (two colours) redrawn whole — a change
+// of the fragment's own state — puts each segment back where it was, the
+// second one included, along the turned baseline.
+func TestEditRotatedSegmentsRedrawnWhole(t *testing.T) {
+	for _, deg := range []float64{90, 30} {
+		t.Run(fmt.Sprint(deg), func(t *testing.T) {
+			d0 := NewDocumentFromFormat(PageFormatA4)
+			p := mustPage(t, d0)
+			f, err := p.ensureStandardFontResource("/Helvetica")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, c := math.Sincos(deg * math.Pi / 180)
+			content := fmt.Sprintf("BT %s 12 Tf %.6f %.6f %.6f %.6f 300 200 Tm [(Two ) -67] TJ 1 0 0 rg (col ours) Tj ET", f, c, s, -s, c)
+			if err := replacePageContents(p, []byte(content)); err != nil {
+				t.Fatal(err)
+			}
+			d := reopenDoc(t, d0)
+			before := searchRect(t, d, "ours")
+			beforeTwo := searchRect(t, d, "Two")
+			g := absorbOne(t, d, "Two col ours")
+			if len(g.Segments) < 2 {
+				t.Fatalf("%d segments, want two colours", len(g.Segments))
+			}
+			g.TextState.FontStyle = FontStyleBold
+			if err := d.ApplyTextChanges(); err != nil {
+				t.Fatal(err)
+			}
+			out := reopenDoc(t, d)
+			if r := searchRect(t, out, "Two"); !nearRect(r, beforeTwo, 0.5) {
+				t.Errorf("Two at %+v, was %+v", r, beforeTwo)
+			}
+			if r := searchRect(t, out, "ours"); !nearRect(r, before, 0.3) {
+				t.Errorf("ours at %+v, was %+v", r, before)
+			}
+		})
+	}
+}
