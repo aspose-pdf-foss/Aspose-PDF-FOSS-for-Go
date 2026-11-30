@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -137,7 +138,7 @@ func parseFontCollection(data []byte) ([]*ttfFont, error) {
 // the subtable parsers index into the whole slice — which is exactly what lets a
 // TTC's shared tables resolve from any sub-font's directory.
 func parseSFNTAt(data []byte, off uint32) (*ttfFont, error) {
-	if uint32(len(data)) < off+12 {
+	if uint64(len(data)) < uint64(off)+12 {
 		return nil, fmt.Errorf("parse ttf: sfnt offset %d out of range", off)
 	}
 	scaler := binary.BigEndian.Uint32(data[off : off+4])
@@ -223,8 +224,10 @@ func tableSlice(data []byte, tables map[string]tableRecord, tag string) []byte {
 	if !ok {
 		return nil
 	}
-	end := t.offset + t.length
-	if end > uint32(len(data)) {
+	// In 64 bits: offset + length taken from the file can pass 2^32 and
+	// wrap below len(data) (GHSA-5497-vcm7-rxqr).
+	end := uint64(t.offset) + uint64(t.length)
+	if end > uint64(len(data)) {
 		return nil
 	}
 	return data[t.offset:end]
@@ -314,13 +317,18 @@ func parseCmap(f *ttfFont, tables map[string]tableRecord) error {
 
 	bestUniPri, bestUniOff, bestUniFmt := -1, uint32(0), uint16(0)
 	codeMap := map[uint16]uint16{}
+	// Codes a well-formed table maps are at most every Unicode scalar
+	// value once; a crafted one repeats them through overlapping ranges or
+	// subtable records sharing one table (GHSA-5497-vcm7-rxqr).
+	steps := cmapStepBudget
+	seen := map[uint32]bool{}
 
 	for i := 0; i < numSubtables; i++ {
 		off := 4 + i*8
 		pid := binary.BigEndian.Uint16(b[off : off+2])
 		eid := binary.BigEndian.Uint16(b[off+2 : off+4])
 		so := binary.BigEndian.Uint32(b[off+4 : off+8])
-		if int(so)+4 > len(b) {
+		if uint64(so)+4 > uint64(len(b)) {
 			continue
 		}
 		format := binary.BigEndian.Uint16(b[so : so+2])
@@ -344,7 +352,8 @@ func parseCmap(f *ttfFont, tables map[string]tableRecord) error {
 			continue
 		}
 		// (1,0) Mac or (3,0) symbol — a direct code→glyph subtable.
-		if (pid == 1 && eid == 0) || (pid == 3 && eid == 0) {
+		if ((pid == 1 && eid == 0) || (pid == 3 && eid == 0)) && !seen[so] {
+			seen[so] = true
 			switch format {
 			case 0:
 				parseCmapFormat0(b[so:], codeMap)
@@ -352,7 +361,7 @@ func parseCmap(f *ttfFont, tables map[string]tableRecord) error {
 				parseCmapFormat6(b[so:], codeMap)
 			case 4:
 				tmp := map[rune]uint16{}
-				_ = parseCmapFormat4(b[so:], tmp)
+				_ = parseCmapFormat4(b[so:], tmp, &steps)
 				for r, g := range tmp {
 					codeMap[uint16(r)] = g
 				}
@@ -364,9 +373,9 @@ func parseCmap(f *ttfFont, tables map[string]tableRecord) error {
 		m := make(map[rune]uint16)
 		switch bestUniFmt {
 		case 4:
-			_ = parseCmapFormat4(b[bestUniOff:], m)
+			_ = parseCmapFormat4(b[bestUniOff:], m, &steps)
 		case 12:
-			_ = parseCmapFormat12(b[bestUniOff:], m)
+			_ = parseCmapFormat12(b[bestUniOff:], m, &steps)
 		}
 		if len(m) > 0 {
 			f.runeToGlyph = m
@@ -377,6 +386,10 @@ func parseCmap(f *ttfFont, tables map[string]tableRecord) error {
 	}
 	return nil
 }
+
+// cmapStepBudget bounds the codes one cmap table is read for: every
+// Unicode scalar value twice over.
+const cmapStepBudget = 2 * 0x110000
 
 // parseCmapFormat0 reads a byte-encoding table (256 entries) into m.
 func parseCmapFormat0(b []byte, m map[uint16]uint16) {
@@ -409,7 +422,7 @@ func parseCmapFormat6(b []byte, m map[uint16]uint16) {
 }
 
 // parseCmapFormat4 handles segmented BMP coverage (Unicode code points <= U+FFFF).
-func parseCmapFormat4(b []byte, m map[rune]uint16) error {
+func parseCmapFormat4(b []byte, m map[rune]uint16, steps *int) error {
 	if len(b) < 14 {
 		return fmt.Errorf("too small")
 	}
@@ -442,6 +455,9 @@ func parseCmapFormat4(b []byte, m map[rune]uint16) error {
 		idRangeOffset := binary.BigEndian.Uint16(b[idRangeOffsetPos : idRangeOffsetPos+2])
 
 		for c := uint32(startCode); c <= uint32(endCode); c++ {
+			if *steps--; *steps < 0 {
+				return fmt.Errorf("too many codes")
+			}
 			var gid uint16
 			if idRangeOffset == 0 {
 				gid = uint16(int32(c) + int32(idDelta))
@@ -464,12 +480,12 @@ func parseCmapFormat4(b []byte, m map[rune]uint16) error {
 }
 
 // parseCmapFormat12 handles segmented coverage including supplementary planes.
-func parseCmapFormat12(b []byte, m map[rune]uint16) error {
+func parseCmapFormat12(b []byte, m map[rune]uint16, steps *int) error {
 	if len(b) < 16 {
 		return fmt.Errorf("too small")
 	}
 	numGroups := binary.BigEndian.Uint32(b[12:16])
-	if len(b) < 16+int(numGroups)*12 {
+	if uint64(len(b)) < 16+uint64(numGroups)*12 {
 		return fmt.Errorf("truncated")
 	}
 	for i := uint32(0); i < numGroups; i++ {
@@ -479,9 +495,13 @@ func parseCmapFormat12(b []byte, m map[rune]uint16) error {
 		startGlyphID := binary.BigEndian.Uint32(b[off+8 : off+12])
 		for c := startChar; c <= endChar && c <= 0x10FFFF; c++ {
 			gid := startGlyphID + (c - startChar)
-			if gid < 0x10000 {
-				m[rune(c)] = uint16(gid)
+			if gid >= 0x10000 {
+				break // later codes of the group overflow too
 			}
+			if *steps--; *steps < 0 {
+				return fmt.Errorf("too many codes")
+			}
+			m[rune(c)] = uint16(gid)
 		}
 	}
 	return nil
@@ -548,7 +568,12 @@ func parseName(f *ttfFont, tables map[string]tableRecord) error {
 		length := int(binary.BigEndian.Uint16(rec[8:10]))
 		offset := int(binary.BigEndian.Uint16(rec[10:12]))
 
-		if nameID != 1 && nameID != 2 && nameID != 4 && nameID != 6 {
+		// Only the first record of each name is decoded: a crafted table
+		// repeats one long record thousands of times.
+		switch {
+		case nameID == 1 && f.family == "", nameID == 2 && f.subfamily == "",
+			nameID == 4 && fullName == "", nameID == 6 && psName == "":
+		default:
 			continue
 		}
 		start := storageOffset + offset
@@ -592,14 +617,7 @@ func parseName(f *ttfFont, tables map[string]tableRecord) error {
 	}
 	if psName == "" {
 		// Fallback: replace spaces with dashes in Full Name.
-		psName = ""
-		for _, r := range fullName {
-			if r == ' ' {
-				psName += "-"
-			} else {
-				psName += string(r)
-			}
-		}
+		psName = strings.ReplaceAll(fullName, " ", "-")
 	}
 	f.postScriptName = psName
 	return nil

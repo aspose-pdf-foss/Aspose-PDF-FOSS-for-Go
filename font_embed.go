@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -148,16 +149,23 @@ func (d *Document) addObject(value pdfValue) int {
 // defaultCIDWidth is the /DW value written for embedded TTFs.
 const defaultCIDWidth = 500
 
+// glyphWidth1000 is an advance of adv font units in thousandths of an em as
+// written in /W: to three decimals, so a viewer positions the glyphs where
+// MeasureText puts them (GitHub issue #27: whole thousandths drew a line of
+// a 2048-unit font up to 0.0005 em per glyph wider than measured).
+func glyphWidth1000(adv, unitsPerEm uint16) float64 {
+	return math.Round(float64(adv)*1e6/float64(unitsPerEm)) / 1000
+}
+
 // buildWArray builds the /W array for a CIDFontType2 dict.
 // Widths equal to defaultCIDWidth are omitted (covered by /DW).
 // Runs of identical non-default widths > 5 consecutive glyphs are emitted as
 // `cFirst cLast w`; all other non-default widths are grouped in the array form
 // `cStart [w1 w2 w3 ...]`.
 func buildWArray(f *ttfFont) pdfArray {
-	// Scale each glyph's advance to 1/1000 em (rounded).
-	widths := make([]int, len(f.glyphWidths))
+	widths := make([]float64, len(f.glyphWidths))
 	for i, w := range f.glyphWidths {
-		widths[i] = int(float64(w)*1000.0/float64(f.unitsPerEm) + 0.5)
+		widths[i] = glyphWidth1000(w, f.unitsPerEm)
 	}
 
 	var arr pdfArray
@@ -501,8 +509,7 @@ func buildSubsetWArray(f *ttfFont, used map[uint16]bool) pdfArray {
 		if int(gid) >= len(f.glyphWidths) {
 			continue
 		}
-		w := int(float64(f.glyphWidths[gid])*1000.0/float64(f.unitsPerEm) + 0.5)
-		arr = append(arr, int(gid), pdfArray{w})
+		arr = append(arr, int(gid), pdfArray{glyphWidth1000(f.glyphWidths[gid], f.unitsPerEm)})
 	}
 	return arr
 }

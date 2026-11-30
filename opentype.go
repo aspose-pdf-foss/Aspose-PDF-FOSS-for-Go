@@ -167,7 +167,10 @@ func (c otCoverage) index(g uint16) int {
 
 func (c otCoverage) covers(g uint16) bool { return c.index(g) >= 0 }
 
-func otParseCoverage(b []byte) (otCoverage, bool) {
+func (prs *otParser) parseCoverage(b []byte) (otCoverage, bool) {
+	if !prs.charge() {
+		return otCoverage{}, false
+	}
 	if len(b) < 4 {
 		return otCoverage{}, false
 	}
@@ -179,6 +182,9 @@ func otParseCoverage(b []byte) (otCoverage, bool) {
 		}
 		gs := make([]uint16, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			gs[i] = otU16(b, 4+i*2)
 		}
 		return otCoverage{glyphs: gs}, true
@@ -189,6 +195,9 @@ func otParseCoverage(b []byte) (otCoverage, bool) {
 		}
 		rs := make([]otCovRange, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			o := 4 + i*6
 			rs[i] = otCovRange{otU16(b, o), otU16(b, o+2), otU16(b, o+4)}
 		}
@@ -234,7 +243,10 @@ func (c otClassDef) class(g uint16) uint16 {
 	return 0
 }
 
-func otParseClassDef(b []byte) otClassDef {
+func (prs *otParser) parseClassDef(b []byte) otClassDef {
+	if !prs.charge() {
+		return otClassDef{}
+	}
 	if len(b) < 4 {
 		return otClassDef{}
 	}
@@ -247,6 +259,9 @@ func otParseClassDef(b []byte) otClassDef {
 		}
 		vs := make([]uint16, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			vs[i] = otU16(b, 6+i*2)
 		}
 		return otClassDef{start: start, values: vs}
@@ -257,6 +272,9 @@ func otParseClassDef(b []byte) otClassDef {
 		}
 		rs := make([]otClassRange, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			o := 4 + i*6
 			rs[i] = otClassRange{otU16(b, o), otU16(b, o+2), otU16(b, o+4)}
 		}
@@ -477,11 +495,39 @@ type otChain3 struct {
 
 // --- table parsing -----------------------------------------------------
 
+// otParser reads a font's layout tables within a budget of steps. Subtables
+// are reached through offsets, and nothing stops thousands of records from
+// pointing at the same bytes: a few kilobytes then take billions of steps
+// to read (GHSA-5497-vcm7-rxqr). Every parse call and loop step charges
+// one; once the budget is spent, nothing more is read and the font's
+// layout is dropped (it is drawn unshaped).
+type otParser struct {
+	left int
+	out  bool
+}
+
+// otParseBudget is the step budget for layout tables of n bytes: far above
+// what reading a real font's tables takes, as subtables shared between
+// lookups are read once per use.
+func otParseBudget(n int) int { return 32*n + 1<<20 }
+
+// charge takes one step from the budget, false once it is spent.
+func (p *otParser) charge() bool {
+	if p.left <= 0 {
+		p.out = true
+		return false
+	}
+	p.left--
+	return true
+}
+
 // parseOTLayout reads the font's layout tables. It returns nil when the
 // font carries neither GSUB, GPOS nor a usable 'kern' table.
 func parseOTLayout(f *ttfFont) *otLayout {
-	gsub := otParseLayoutTable(tableSlice(f.data, f.tables, "GSUB"), true)
-	gpos := otParseLayoutTable(tableSlice(f.data, f.tables, "GPOS"), false)
+	gsubB, gposB, gdefB := tableSlice(f.data, f.tables, "GSUB"), tableSlice(f.data, f.tables, "GPOS"), tableSlice(f.data, f.tables, "GDEF")
+	prs := &otParser{left: otParseBudget(len(gsubB) + len(gposB) + len(gdefB))}
+	gsub := prs.parseLayoutTable(gsubB, true)
+	gpos := prs.parseLayoutTable(gposB, false)
 	// A font with only a legacy 'kern' table (common in older TrueType
 	// fonts) has no other kerning, so it is shaped too (GitHub issue #25
 	// point 3).
@@ -489,24 +535,33 @@ func parseOTLayout(f *ttfFont) *otLayout {
 	if gsub == nil && gpos == nil && len(kern) == 0 {
 		return nil
 	}
+	gdef := prs.parseGDEF(gdefB)
+	if prs.out {
+		// Subtables reached through overlapping offsets: a crafted font
+		// whose layout would take longer to read than any real one.
+		return nil
+	}
 	return &otLayout{
-		gdef: otParseGDEF(tableSlice(f.data, f.tables, "GDEF")),
+		gdef: gdef,
 		gsub: gsub,
 		gpos: gpos,
 		kern: kern,
 	}
 }
 
-func otParseGDEF(b []byte) *otGDEF {
+func (prs *otParser) parseGDEF(b []byte) *otGDEF {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 12 {
 		return nil
 	}
 	g := &otGDEF{}
 	if off := int(otU16(b, 4)); off > 0 {
-		g.glyphClass = otParseClassDef(otSub(b, off))
+		g.glyphClass = prs.parseClassDef(otSub(b, off))
 	}
 	if off := int(otU16(b, 10)); off > 0 {
-		g.markAttachment = otParseClassDef(otSub(b, off))
+		g.markAttachment = prs.parseClassDef(otSub(b, off))
 	}
 	// Mark glyph sets arrived in GDEF 1.2.
 	if otU16(b, 0) == 1 && otU16(b, 2) >= 2 && len(b) >= 14 {
@@ -514,8 +569,11 @@ func otParseGDEF(b []byte) *otGDEF {
 			if s := otSub(b, off); len(s) >= 4 {
 				n := int(otU16(s, 2))
 				for i := 0; i < n; i++ {
+					if !prs.charge() {
+						break
+					}
 					co := int(otU32(s, 4+i*4))
-					if cov, ok := otParseCoverage(otSub(s, co)); ok {
+					if cov, ok := prs.parseCoverage(otSub(s, co)); ok {
 						g.markSets = append(g.markSets, cov)
 					} else {
 						g.markSets = append(g.markSets, otCoverage{})
@@ -527,26 +585,35 @@ func otParseGDEF(b []byte) *otGDEF {
 	return g
 }
 
-func otParseLayoutTable(b []byte, isGSUB bool) *otLayoutTable {
+func (prs *otParser) parseLayoutTable(b []byte, isGSUB bool) *otLayoutTable {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 10 {
 		return nil
 	}
 	t := &otLayoutTable{scripts: map[string]*otScript{}}
-	otParseScriptList(t, otSub(b, int(otU16(b, 4))))
-	otParseFeatureList(t, otSub(b, int(otU16(b, 6))))
-	otParseLookupList(t, otSub(b, int(otU16(b, 8))), isGSUB)
+	prs.parseScriptList(t, otSub(b, int(otU16(b, 4))))
+	prs.parseFeatureList(t, otSub(b, int(otU16(b, 6))))
+	prs.parseLookupList(t, otSub(b, int(otU16(b, 8))), isGSUB)
 	if len(t.lookups) == 0 {
 		return nil
 	}
 	return t
 }
 
-func otParseScriptList(t *otLayoutTable, b []byte) {
+func (prs *otParser) parseScriptList(t *otLayoutTable, b []byte) {
+	if !prs.charge() {
+		return
+	}
 	if len(b) < 2 {
 		return
 	}
 	n := int(otU16(b, 0))
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		rec := 2 + i*6
 		if rec+6 > len(b) {
 			return
@@ -558,15 +625,18 @@ func otParseScriptList(t *otLayoutTable, b []byte) {
 		}
 		sc := &otScript{langs: map[string]*otLangSys{}}
 		if off := int(otU16(sb, 0)); off > 0 {
-			sc.defaultLang = otParseLangSys(otSub(sb, off))
+			sc.defaultLang = prs.parseLangSys(otSub(sb, off))
 		}
 		ln := int(otU16(sb, 2))
 		for j := 0; j < ln; j++ {
+			if !prs.charge() {
+				break
+			}
 			lrec := 4 + j*6
 			if lrec+6 > len(sb) {
 				break
 			}
-			if ls := otParseLangSys(otSub(sb, int(otU16(sb, lrec+4)))); ls != nil {
+			if ls := prs.parseLangSys(otSub(sb, int(otU16(sb, lrec+4)))); ls != nil {
 				sc.langs[otTag(sb, lrec)] = ls
 			}
 		}
@@ -574,7 +644,10 @@ func otParseScriptList(t *otLayoutTable, b []byte) {
 	}
 }
 
-func otParseLangSys(b []byte) *otLangSys {
+func (prs *otParser) parseLangSys(b []byte) *otLangSys {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 6 {
 		return nil
 	}
@@ -587,17 +660,26 @@ func otParseLangSys(b []byte) *otLangSys {
 		n = (len(b) - 6) / 2
 	}
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		ls.features = append(ls.features, int(otU16(b, 6+i*2)))
 	}
 	return ls
 }
 
-func otParseFeatureList(t *otLayoutTable, b []byte) {
+func (prs *otParser) parseFeatureList(t *otLayoutTable, b []byte) {
+	if !prs.charge() {
+		return
+	}
 	if len(b) < 2 {
 		return
 	}
 	n := int(otU16(b, 0))
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		rec := 2 + i*6
 		if rec+6 > len(b) {
 			return
@@ -610,6 +692,9 @@ func otParseFeatureList(t *otLayoutTable, b []byte) {
 				ln = (len(fb) - 4) / 2
 			}
 			for j := 0; j < ln; j++ {
+				if !prs.charge() {
+					break
+				}
 				f.lookups = append(f.lookups, int(otU16(fb, 4+j*2)))
 			}
 		}
@@ -617,21 +702,30 @@ func otParseFeatureList(t *otLayoutTable, b []byte) {
 	}
 }
 
-func otParseLookupList(t *otLayoutTable, b []byte, isGSUB bool) {
+func (prs *otParser) parseLookupList(t *otLayoutTable, b []byte, isGSUB bool) {
+	if !prs.charge() {
+		return
+	}
 	if len(b) < 2 {
 		return
 	}
 	n := int(otU16(b, 0))
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		if 2+i*2+2 > len(b) {
 			return
 		}
 		lb := otSub(b, int(otU16(b, 2+i*2)))
-		t.lookups = append(t.lookups, otParseLookup(lb, isGSUB))
+		t.lookups = append(t.lookups, prs.parseLookup(lb, isGSUB))
 	}
 }
 
-func otParseLookup(b []byte, isGSUB bool) *otLookup {
+func (prs *otParser) parseLookup(b []byte, isGSUB bool) *otLookup {
+	if !prs.charge() {
+		return &otLookup{}
+	}
 	if len(b) < 6 {
 		return &otLookup{}
 	}
@@ -645,6 +739,9 @@ func otParseLookup(b []byte, isGSUB bool) *otLookup {
 	}
 	declared := l.kind // l.kind becomes the extended type below
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		sb := otSub(b, int(otU16(b, 6+i*2)))
 		kind := declared
 		// Extension (GSUB 7 / GPOS 9) is one level of indirection to a
@@ -663,9 +760,9 @@ func otParseLookup(b []byte, isGSUB bool) *otLookup {
 		}
 		var st any
 		if isGSUB {
-			st = otParseGSUBSubtable(kind, sb)
+			st = prs.parseGSUBSubtable(kind, sb)
 		} else {
-			st = otParseGPOSSubtable(kind, sb)
+			st = prs.parseGPOSSubtable(kind, sb)
 		}
 		if st != nil {
 			l.subtables = append(l.subtables, st)
@@ -674,12 +771,15 @@ func otParseLookup(b []byte, isGSUB bool) *otLookup {
 	return l
 }
 
-func otParseGSUBSubtable(kind uint16, b []byte) any {
+func (prs *otParser) parseGSUBSubtable(kind uint16, b []byte) any {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 4 {
 		return nil
 	}
 	format := otU16(b, 0)
-	cov, covOK := otParseCoverage(otSub(b, int(otU16(b, 2))))
+	cov, covOK := prs.parseCoverage(otSub(b, int(otU16(b, 2))))
 
 	switch kind {
 	case 1: // single substitution
@@ -696,6 +796,9 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 			}
 			s := make([]uint16, n)
 			for i := 0; i < n; i++ {
+				if !prs.charge() {
+					break
+				}
 				s[i] = otU16(b, 6+i*2)
 			}
 			return &gsubSingle{cov: cov, substs: s}
@@ -708,6 +811,9 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 		n := int(otU16(b, 4))
 		seqs := make([][]uint16, 0, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			s := otSub(b, int(otU16(b, 6+i*2)))
 			if len(s) < 2 {
 				seqs = append(seqs, nil)
@@ -720,6 +826,9 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 			}
 			g := make([]uint16, cnt)
 			for j := 0; j < cnt; j++ {
+				if !prs.charge() {
+					break
+				}
 				g[j] = otU16(s, 2+j*2)
 			}
 			seqs = append(seqs, g)
@@ -736,11 +845,17 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 		n := int(otU16(b, 4))
 		sets := make([][]otLigature, 0, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			ls := otSub(b, int(otU16(b, 6+i*2)))
 			var set []otLigature
 			if len(ls) >= 2 {
 				cnt := int(otU16(ls, 0))
 				for j := 0; j < cnt; j++ {
+					if !prs.charge() {
+						break
+					}
 					lg := otSub(ls, int(otU16(ls, 2+j*2)))
 					if len(lg) < 4 {
 						continue
@@ -751,6 +866,9 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 					}
 					comps := make([]uint16, compCount-1)
 					for k := 0; k < compCount-1; k++ {
+						if !prs.charge() {
+							break
+						}
 						comps[k] = otU16(lg, 4+k*2)
 					}
 					set = append(set, otLigature{glyph: otU16(lg, 0), components: comps})
@@ -761,21 +879,21 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 		return &gsubLigature{cov: cov, sets: sets}
 
 	case 5:
-		return otParseContext(b, format, cov, covOK)
+		return prs.parseContext(b, format, cov, covOK)
 
 	case 6:
-		return otParseChainContext(b, format, cov, covOK)
+		return prs.parseChainContext(b, format, cov, covOK)
 
 	case 8: // reverse chaining single substitution
 		if !covOK || format != 1 {
 			return nil
 		}
 		p := 4
-		back, np, ok := otParseCoverageArray(b, p)
+		back, np, ok := prs.parseCoverageArray(b, p)
 		if !ok {
 			return nil
 		}
-		ahead, np2, ok := otParseCoverageArray(b, np)
+		ahead, np2, ok := prs.parseCoverageArray(b, np)
 		if !ok {
 			return nil
 		}
@@ -786,6 +904,9 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 		}
 		subs := make([]uint16, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			subs[i] = otU16(b, p+2+i*2)
 		}
 		return &gsubReverseChain{cov: cov, backtrack: back, lookahead: ahead, substitute: subs}
@@ -795,7 +916,10 @@ func otParseGSUBSubtable(kind uint16, b []byte) any {
 
 // otParseCoverageArray reads a count-prefixed array of coverage offsets at
 // off, returning the coverages and the offset just past the array.
-func otParseCoverageArray(b []byte, off int) ([]otCoverage, int, bool) {
+func (prs *otParser) parseCoverageArray(b []byte, off int) ([]otCoverage, int, bool) {
+	if !prs.charge() {
+		return nil, 0, false
+	}
 	if off+2 > len(b) {
 		return nil, 0, false
 	}
@@ -805,7 +929,10 @@ func otParseCoverageArray(b []byte, off int) ([]otCoverage, int, bool) {
 	}
 	covs := make([]otCoverage, n)
 	for i := 0; i < n; i++ {
-		c, ok := otParseCoverage(otSub(b, int(otU16(b, off+2+i*2))))
+		if !prs.charge() {
+			break
+		}
+		c, ok := prs.parseCoverage(otSub(b, int(otU16(b, off+2+i*2))))
 		if !ok {
 			return nil, 0, false
 		}
@@ -814,19 +941,28 @@ func otParseCoverageArray(b []byte, off int) ([]otCoverage, int, bool) {
 	return covs, off + 2 + n*2, true
 }
 
-func otParseSeqLookups(b []byte, off, count int) []otSeqLookup {
+func (prs *otParser) parseSeqLookups(b []byte, off, count int) []otSeqLookup {
+	if !prs.charge() {
+		return nil
+	}
 	if count <= 0 || off+count*4 > len(b) {
 		return nil
 	}
 	out := make([]otSeqLookup, count)
 	for i := 0; i < count; i++ {
+		if !prs.charge() {
+			break
+		}
 		out[i] = otSeqLookup{otU16(b, off+i*4), otU16(b, off+i*4+2)}
 	}
 	return out
 }
 
 // otParseContext reads GSUB type 5 / GPOS type 7 (context) subtables.
-func otParseContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
+func (prs *otParser) parseContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
+	if !prs.charge() {
+		return nil
+	}
 	switch format {
 	case 1, 2:
 		if !covOK {
@@ -835,17 +971,23 @@ func otParseContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
 		var classes otClassDef
 		setOff := 6
 		if format == 2 {
-			classes = otParseClassDef(otSub(b, int(otU16(b, 4))))
+			classes = prs.parseClassDef(otSub(b, int(otU16(b, 4))))
 			setOff = 8
 		}
 		n := int(otU16(b, setOff-2))
 		rules := make([][]otSeqRule, 0, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			rs := otSub(b, int(otU16(b, setOff+i*2)))
 			var set []otSeqRule
 			if len(rs) >= 2 {
 				cnt := int(otU16(rs, 0))
 				for j := 0; j < cnt; j++ {
+					if !prs.charge() {
+						break
+					}
 					r := otSub(rs, int(otU16(rs, 2+j*2)))
 					if len(r) < 4 {
 						continue
@@ -857,11 +999,14 @@ func otParseContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
 					}
 					in := make([]uint16, glyphCount-1)
 					for k := 0; k < glyphCount-1; k++ {
+						if !prs.charge() {
+							break
+						}
 						in[k] = otU16(r, 4+k*2)
 					}
 					set = append(set, otSeqRule{
 						input:   in,
-						lookups: otParseSeqLookups(r, 4+(glyphCount-1)*2, lookupCount),
+						lookups: prs.parseSeqLookups(r, 4+(glyphCount-1)*2, lookupCount),
 					})
 				}
 			}
@@ -880,19 +1025,25 @@ func otParseContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
 		}
 		covs := make([]otCoverage, glyphCount)
 		for i := 0; i < glyphCount; i++ {
-			c, ok := otParseCoverage(otSub(b, int(otU16(b, 6+i*2))))
+			if !prs.charge() {
+				break
+			}
+			c, ok := prs.parseCoverage(otSub(b, int(otU16(b, 6+i*2))))
 			if !ok {
 				return nil
 			}
 			covs[i] = c
 		}
-		return &otContext3{covs: covs, lookups: otParseSeqLookups(b, 6+glyphCount*2, lookupCount)}
+		return &otContext3{covs: covs, lookups: prs.parseSeqLookups(b, 6+glyphCount*2, lookupCount)}
 	}
 	return nil
 }
 
 // otParseChainContext reads GSUB type 6 / GPOS type 8 subtables.
-func otParseChainContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
+func (prs *otParser) parseChainContext(b []byte, format uint16, cov otCoverage, covOK bool) any {
+	if !prs.charge() {
+		return nil
+	}
 	switch format {
 	case 1, 2:
 		if !covOK {
@@ -901,20 +1052,26 @@ func otParseChainContext(b []byte, format uint16, cov otCoverage, covOK bool) an
 		var backC, inC, aheadC otClassDef
 		setOff := 6
 		if format == 2 {
-			backC = otParseClassDef(otSub(b, int(otU16(b, 4))))
-			inC = otParseClassDef(otSub(b, int(otU16(b, 6))))
-			aheadC = otParseClassDef(otSub(b, int(otU16(b, 8))))
+			backC = prs.parseClassDef(otSub(b, int(otU16(b, 4))))
+			inC = prs.parseClassDef(otSub(b, int(otU16(b, 6))))
+			aheadC = prs.parseClassDef(otSub(b, int(otU16(b, 8))))
 			setOff = 12
 		}
 		n := int(otU16(b, setOff-2))
 		rules := make([][]otChainRule, 0, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			rs := otSub(b, int(otU16(b, setOff+i*2)))
 			var set []otChainRule
 			if len(rs) >= 2 {
 				cnt := int(otU16(rs, 0))
 				for j := 0; j < cnt; j++ {
-					if r := otParseChainRule(otSub(rs, int(otU16(rs, 2+j*2)))); r != nil {
+					if !prs.charge() {
+						break
+					}
+					if r := prs.parseChainRule(otSub(rs, int(otU16(rs, 2+j*2)))); r != nil {
 						set = append(set, *r)
 					}
 				}
@@ -927,15 +1084,15 @@ func otParseChainContext(b []byte, format uint16, cov otCoverage, covOK bool) an
 		return &otChain2{cov: cov, backClass: backC, inClass: inC, aClass: aheadC, rules: rules}
 
 	case 3:
-		back, p, ok := otParseCoverageArray(b, 2)
+		back, p, ok := prs.parseCoverageArray(b, 2)
 		if !ok {
 			return nil
 		}
-		input, p2, ok := otParseCoverageArray(b, p)
+		input, p2, ok := prs.parseCoverageArray(b, p)
 		if !ok || len(input) == 0 {
 			return nil
 		}
-		ahead, p3, ok := otParseCoverageArray(b, p2)
+		ahead, p3, ok := prs.parseCoverageArray(b, p2)
 		if !ok {
 			return nil
 		}
@@ -944,7 +1101,7 @@ func otParseChainContext(b []byte, format uint16, cov otCoverage, covOK bool) an
 		}
 		return &otChain3{
 			back: back, input: input, ahead: ahead,
-			lookups: otParseSeqLookups(b, p3+2, int(otU16(b, p3))),
+			lookups: prs.parseSeqLookups(b, p3+2, int(otU16(b, p3))),
 		}
 	}
 	return nil
@@ -955,7 +1112,10 @@ func otParseChainContext(b []byte, format uint16, cov otCoverage, covOK bool) an
 // The input sequence is the odd one out: its count includes the first
 // glyph, which the rule set's coverage (or class) already matched, so only
 // count-1 values follow.
-func otParseChainRule(b []byte) *otChainRule {
+func (prs *otParser) parseChainRule(b []byte) *otChainRule {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 8 {
 		return nil
 	}
@@ -969,6 +1129,9 @@ func otParseChainRule(b []byte) *otChainRule {
 		}
 		out := make([]uint16, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			out[i] = otU16(b, off+2+i*2)
 		}
 		return out, off + 2 + n*2, true
@@ -989,16 +1152,19 @@ func otParseChainRule(b []byte) *otChainRule {
 		backtrack: back,
 		input:     input,
 		lookahead: ahead,
-		lookups:   otParseSeqLookups(b, p3+2, int(otU16(b, p3))),
+		lookups:   prs.parseSeqLookups(b, p3+2, int(otU16(b, p3))),
 	}
 }
 
-func otParseGPOSSubtable(kind uint16, b []byte) any {
+func (prs *otParser) parseGPOSSubtable(kind uint16, b []byte) any {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 4 {
 		return nil
 	}
 	format := otU16(b, 0)
-	cov, covOK := otParseCoverage(otSub(b, int(otU16(b, 2))))
+	cov, covOK := prs.parseCoverage(otSub(b, int(otU16(b, 2))))
 
 	switch kind {
 	case 1: // single adjustment
@@ -1017,6 +1183,9 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 			}
 			vs := make([]otValueRecord, n)
 			for i := 0; i < n; i++ {
+				if !prs.charge() {
+					break
+				}
 				vs[i] = otParseValueRecord(b, 8+i*size, vf)
 			}
 			return &gposSingle{cov: cov, values: vs}
@@ -1033,12 +1202,18 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 			n := int(otU16(b, 8))
 			sets := make([][]otPairValue, 0, n)
 			for i := 0; i < n; i++ {
+				if !prs.charge() {
+					break
+				}
 				ps := otSub(b, int(otU16(b, 10+i*2)))
 				var set []otPairValue
 				if len(ps) >= 2 {
 					cnt := int(otU16(ps, 0))
 					rec := 2 + s1 + s2
 					for j := 0; j < cnt; j++ {
+						if !prs.charge() {
+							break
+						}
 						o := 2 + j*rec
 						if o+rec > len(ps) {
 							break
@@ -1055,15 +1230,20 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 			}
 			return &gposPair1{cov: cov, sets: sets}
 		case 2:
-			cd1 := otParseClassDef(otSub(b, int(otU16(b, 8))))
-			cd2 := otParseClassDef(otSub(b, int(otU16(b, 10))))
+			cd1 := prs.parseClassDef(otSub(b, int(otU16(b, 8))))
+			cd2 := prs.parseClassDef(otSub(b, int(otU16(b, 10))))
 			n1, n2 := int(otU16(b, 12)), int(otU16(b, 14))
-			if n1 <= 0 || n2 <= 0 || 16+n1*n2*(s1+s2) > len(b) {
+			// Records with no fields adjust nothing: n1*n2 of them would only
+			// cost memory (65535² for a crafted font).
+			if n1 <= 0 || n2 <= 0 || s1+s2 == 0 || 16+n1*n2*(s1+s2) > len(b) {
 				return nil
 			}
 			v1 := make([]otValueRecord, n1*n2)
 			v2 := make([]otValueRecord, n1*n2)
 			for i := 0; i < n1*n2; i++ {
+				if !prs.charge() {
+					break
+				}
 				o := 16 + i*(s1+s2)
 				v1[i] = otParseValueRecord(b, o, vf1)
 				v2[i] = otParseValueRecord(b, o+s1, vf2)
@@ -1085,6 +1265,9 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 		entry := make([]otAnchor, n)
 		exit := make([]otAnchor, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			entry[i] = otParseAnchor(b, int(otU16(b, 6+i*4)))
 			exit[i] = otParseAnchor(b, int(otU16(b, 6+i*4+2)))
 		}
@@ -1094,13 +1277,13 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 		if !covOK || format != 1 {
 			return nil
 		}
-		secondCov, ok := otParseCoverage(otSub(b, int(otU16(b, 4))))
+		secondCov, ok := prs.parseCoverage(otSub(b, int(otU16(b, 4))))
 		if !ok {
 			return nil
 		}
 		classCount := int(otU16(b, 6))
-		marks := otParseMarkArray(otSub(b, int(otU16(b, 8))))
-		anchors := otParseAnchorMatrix(otSub(b, int(otU16(b, 10))), classCount)
+		marks := prs.parseMarkArray(otSub(b, int(otU16(b, 8))))
+		anchors := prs.parseAnchorMatrix(otSub(b, int(otU16(b, 10))), classCount)
 		if marks == nil || anchors == nil {
 			return nil
 		}
@@ -1115,12 +1298,12 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 		if !covOK || format != 1 {
 			return nil
 		}
-		ligCov, ok := otParseCoverage(otSub(b, int(otU16(b, 4))))
+		ligCov, ok := prs.parseCoverage(otSub(b, int(otU16(b, 4))))
 		if !ok {
 			return nil
 		}
 		classCount := int(otU16(b, 6))
-		marks := otParseMarkArray(otSub(b, int(otU16(b, 8))))
+		marks := prs.parseMarkArray(otSub(b, int(otU16(b, 8))))
 		if marks == nil {
 			return nil
 		}
@@ -1131,6 +1314,9 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 		n := int(otU16(la, 0))
 		ligs := make([][][]otAnchor, 0, n)
 		for i := 0; i < n; i++ {
+			if !prs.charge() {
+				break
+			}
 			at := otSub(la, int(otU16(la, 2+i*2)))
 			if len(at) < 2 {
 				ligs = append(ligs, nil)
@@ -1139,8 +1325,14 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 			comps := int(otU16(at, 0))
 			rows := make([][]otAnchor, 0, comps)
 			for c := 0; c < comps; c++ {
+				if !prs.charge() {
+					break
+				}
 				row := make([]otAnchor, classCount)
 				for k := 0; k < classCount; k++ {
+					if !prs.charge() {
+						break
+					}
 					row[k] = otParseAnchor(at, int(otU16(at, 2+(c*classCount+k)*2)))
 				}
 				rows = append(rows, row)
@@ -1151,15 +1343,18 @@ func otParseGPOSSubtable(kind uint16, b []byte) any {
 			classCount: classCount, ligAnchors: ligs}
 
 	case 7:
-		return otParseContext(b, format, cov, covOK)
+		return prs.parseContext(b, format, cov, covOK)
 
 	case 8:
-		return otParseChainContext(b, format, cov, covOK)
+		return prs.parseChainContext(b, format, cov, covOK)
 	}
 	return nil
 }
 
-func otParseMarkArray(b []byte) []otMarkRecord {
+func (prs *otParser) parseMarkArray(b []byte) []otMarkRecord {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 2 {
 		return nil
 	}
@@ -1169,6 +1364,9 @@ func otParseMarkArray(b []byte) []otMarkRecord {
 	}
 	out := make([]otMarkRecord, n)
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		out[i] = otMarkRecord{
 			class:  otU16(b, 2+i*4),
 			anchor: otParseAnchor(b, int(otU16(b, 2+i*4+2))),
@@ -1179,7 +1377,10 @@ func otParseMarkArray(b []byte) []otMarkRecord {
 
 // otParseAnchorMatrix reads a BaseArray / Mark2Array: one row of
 // classCount anchors per covered glyph.
-func otParseAnchorMatrix(b []byte, classCount int) [][]otAnchor {
+func (prs *otParser) parseAnchorMatrix(b []byte, classCount int) [][]otAnchor {
+	if !prs.charge() {
+		return nil
+	}
 	if len(b) < 2 || classCount <= 0 {
 		return nil
 	}
@@ -1189,8 +1390,14 @@ func otParseAnchorMatrix(b []byte, classCount int) [][]otAnchor {
 	}
 	out := make([][]otAnchor, n)
 	for i := 0; i < n; i++ {
+		if !prs.charge() {
+			break
+		}
 		row := make([]otAnchor, classCount)
 		for k := 0; k < classCount; k++ {
+			if !prs.charge() {
+				break
+			}
 			row[k] = otParseAnchor(b, int(otU16(b, 2+(i*classCount+k)*2)))
 		}
 		out[i] = row

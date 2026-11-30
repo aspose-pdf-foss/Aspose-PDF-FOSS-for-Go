@@ -20,17 +20,6 @@ func nonFinite(v float64) bool {
 	return math.IsNaN(v) || math.IsInf(v, 0)
 }
 
-// minRepresentableSize is the smallest positive font size that survives
-// formatFloat's 6-decimal-place rounding (appearance_builder.go) without
-// collapsing to the literal text "0" — half the smallest representable
-// unit at that precision. A caller-supplied size below this (e.g. 1e-9)
-// is neither zero (which AddText/AddTextAt/MeasureText/GetFontMetrics
-// all treat as "unspecified, use 12") nor large enough to survive
-// rounding, so it would silently write `/F0 0 Tf` — a real, present font
-// size of zero — making the text invisible rather than merely small
-// (GitHub issue #19, shadowhunter1470-svg).
-const minRepresentableSize = 5e-7
-
 // fontHasGlyph reports whether font can show r, used by
 // applyMissingGlyphPolicy to detect a character that would otherwise
 // draw .notdef (or, for Type3, be silently dropped) with no signal at
@@ -131,7 +120,9 @@ func checkFontSize(context string, size float64) error {
 	if size < 0 {
 		return fmt.Errorf("%s: font size must be non-negative, got %g", context, size)
 	}
-	if size > 0 && size < minRepresentableSize {
+	// Asked of the writer itself: 5e-7 as a float64 lies just under the
+	// half-unit and is written as 0 (GitHub issue #27).
+	if size > 0 && formatFloat(size) == "0" {
 		return fmt.Errorf("%s: font size %g is too small to represent (rounds to 0)", context, size)
 	}
 	return nil

@@ -844,10 +844,29 @@ func pdfIntValue(v pdfValue) (int64, bool) {
 // (ISO 19005-2 §6.1.8).
 func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	badInt, badReal, badName := false, false, ""
+	// Strings: 65,535 bytes in PDF/A-1 (PDF 1.4's limit), 32,767 in parts 2
+	// and 3 (GitHub issue #28: a long /Info title passed).
+	maxString, longString := 32767, 0
+	if format.part() == 1 {
+		maxString = 65535
+	}
+	str := func(v pdfValue) {
+		n := -1
+		switch s := v.(type) {
+		case string:
+			n = len(s)
+		case pdfHexString:
+			n = len(s)
+		}
+		if n > maxString && n > longString {
+			longString = n
+		}
+	}
 	number := func(v pdfValue) {
 		if format.part() == 4 {
 			return // PDF/A-4 leaves the limits to PDF 2.0, which has none
 		}
+		str(v)
 		if n, ok := pdfIntValue(v); ok && (n > math.MaxInt32 || n < math.MinInt32) {
 			badInt = true
 		}
@@ -874,6 +893,7 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	for _, id := range slices.Sorted(maps.Keys(d.objects)) {
 		walk(d.objects[id].Value)
 	}
+	walk(d.info) // written as an object of its own
 	for _, id := range slices.Sorted(maps.Keys(d.pdfaUsedFonts())) {
 		if font, ok := d.objects[id].Value.(pdfDict); ok && badName == "" {
 			if n := dictGetName(font, "/BaseFont"); !utf8.ValidString(n) {
@@ -897,7 +917,7 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 			}
 		}
 	})
-	if format.part() == 1 {
+	if format.part() < 4 {
 		d.forEachContentStream(func(data []byte, _ pdfDict) {
 			ops, err := parseContentStream(data)
 			if err != nil {
@@ -905,7 +925,16 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 			}
 			for _, op := range ops {
 				for _, v := range op.Operands {
-					number(v)
+					if format.part() == 1 {
+						number(v)
+					}
+					if a, ok := v.(pdfArray); ok { // a TJ array's strings
+						for _, e := range a {
+							str(e)
+						}
+					} else {
+						str(v)
+					}
 				}
 			}
 		})
@@ -915,6 +944,9 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	}
 	if badReal {
 		r.add("NUMBER_OUT_OF_RANGE", "the document has a real number outside the ±32767 PDF/A-1 allows")
+	}
+	if longString > 0 {
+		r.add("STRING_TOO_LONG", fmt.Sprintf("the document has a string of %d bytes; %s allows at most %d", longString, format, maxString))
 	}
 	if badName != "" && format.part() > 1 {
 		r.add("NAME_NOT_UTF8", fmt.Sprintf("the name %q is not valid UTF-8", badName))

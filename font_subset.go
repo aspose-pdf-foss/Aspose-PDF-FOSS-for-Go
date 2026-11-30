@@ -168,6 +168,9 @@ func readLoca(f *ttfFont, tables map[string]tableRecord) ([]uint32, error) {
 // glyphBytes returns the raw glyf bytes for glyph gid, or nil for an
 // empty glyph (loca[gid] == loca[gid+1]).
 func glyphBytes(glyf []byte, loca []uint32, gid uint16) []byte {
+	if int(gid)+1 >= len(loca) {
+		return nil
+	}
 	start, end := loca[gid], loca[gid+1]
 	if end <= start || int(end) > len(glyf) {
 		return nil
@@ -193,7 +196,9 @@ func expandComposites(glyf []byte, loca []uint32, keep map[uint16]bool) error {
 			continue // simple glyph, no components
 		}
 		eachComponent(gb, func(_ int, comp uint16) {
-			if !keep[comp] {
+			// A component the font does not have is not kept: it would
+			// index past loca (GHSA-5497-vcm7-rxqr review).
+			if int(comp)+1 < len(loca) && !keep[comp] {
 				keep[comp] = true
 				work = append(work, comp)
 			}
@@ -249,9 +254,8 @@ func rebuildGlyf(glyf []byte, loca []uint32, oldGIDs []uint16, oldToNew map[uint
 		copy(buf, gb)
 		if int16(binary.BigEndian.Uint16(buf[0:2])) < 0 {
 			eachComponent(buf, func(glyphIndexOff int, comp uint16) {
-				if nv, ok := oldToNew[comp]; ok {
-					binary.BigEndian.PutUint16(buf[glyphIndexOff:], nv)
-				}
+				// A component not kept is one the font lacks: .notdef.
+				binary.BigEndian.PutUint16(buf[glyphIndexOff:], oldToNew[comp])
 			})
 		}
 		out = append(out, buf...)
