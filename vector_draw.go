@@ -90,7 +90,10 @@ func (p *Page) DrawLine(from, to Point, style LineStyle) error {
 	if err := p.checkCanvasNotFrozen(); err != nil {
 		return err
 	}
-	if err := checkColor("draw line", "line color", style.Color); err != nil {
+	if err := checkLineStyle("draw line", style); err != nil {
+		return err
+	}
+	if err := checkPoints("draw line", from, to); err != nil {
 		return err
 	}
 	var buf bytes.Buffer
@@ -169,6 +172,9 @@ func (p *Page) DrawRectangle(rect Rectangle, style ShapeStyle) error {
 		return err
 	}
 	if err := checkShapeColors("draw rectangle", style); err != nil {
+		return err
+	}
+	if err := checkFinite("draw rectangle", "rectangle coordinates", rect.LLX, rect.LLY, rect.URX, rect.URY); err != nil {
 		return err
 	}
 	if err := p.resolveShapeGradient(&style); err != nil {
@@ -256,6 +262,9 @@ func (p *Page) DrawEllipse(center Point, rx, ry float64, style ShapeStyle) error
 	if err := checkShapeColors("draw ellipse", style); err != nil {
 		return err
 	}
+	if err := checkFinite("draw ellipse", "center and semi-axes", center.X, center.Y, rx, ry); err != nil {
+		return err
+	}
 	if err := p.resolveShapeGradient(&style); err != nil {
 		return err
 	}
@@ -287,7 +296,10 @@ func (p *Page) DrawPolyline(points []Point, style LineStyle) error {
 	if err := p.checkCanvasNotFrozen(); err != nil {
 		return err
 	}
-	if err := checkColor("draw polyline", "line color", style.Color); err != nil {
+	if err := checkLineStyle("draw polyline", style); err != nil {
+		return err
+	}
+	if err := checkPoints("draw polyline", points...); err != nil {
 		return err
 	}
 	var buf bytes.Buffer
@@ -346,6 +358,11 @@ func (p *Page) DrawPath(path *Path, style ShapeStyle) error {
 	if err := checkShapeColors("draw path", style); err != nil {
 		return err
 	}
+	for _, o := range path.ops {
+		if err := checkFinite("draw path", "path coordinates", o.x, o.y, o.c1x, o.c1y, o.c2x, o.c2y); err != nil {
+			return err
+		}
+	}
 	if err := p.resolveShapeGradient(&style); err != nil {
 		return err
 	}
@@ -387,6 +404,9 @@ func (p *Page) DrawRoundedRectangle(rect Rectangle, radius float64, style ShapeS
 	if err := checkShapeColors("draw rounded rectangle", style); err != nil {
 		return err
 	}
+	if err := checkFinite("draw rounded rectangle", "rectangle coordinates and radius", rect.LLX, rect.LLY, rect.URX, rect.URY, radius); err != nil {
+		return err
+	}
 	if err := p.resolveShapeGradient(&style); err != nil {
 		return err
 	}
@@ -419,6 +439,9 @@ func (p *Page) DrawPolygon(points []Point, style ShapeStyle) error {
 		return err
 	}
 	if err := checkShapeColors("draw polygon", style); err != nil {
+		return err
+	}
+	if err := checkPoints("draw polygon", points...); err != nil {
 		return err
 	}
 	if err := p.resolveShapeGradient(&style); err != nil {

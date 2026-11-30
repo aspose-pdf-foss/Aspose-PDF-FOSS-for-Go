@@ -209,8 +209,14 @@ func (p *Page) AddForm(form *XForm, rect Rectangle) error {
 	if form.doc != p.doc {
 		return fmt.Errorf("AddForm: form belongs to a different document (use Document.ImportForm first)")
 	}
+	if err := checkFinite("AddForm", "rect coordinates", rect.LLX, rect.LLY, rect.URX, rect.URY); err != nil {
+		return err
+	}
 	if rect.URX <= rect.LLX || rect.URY <= rect.LLY {
 		return fmt.Errorf("AddForm: rect must be non-empty")
+	}
+	if bw, bh := form.bbox.URX-form.bbox.LLX, form.bbox.URY-form.bbox.LLY; !(bw > 0 && bh > 0) || nonFinite(bw) || nonFinite(bh) {
+		return fmt.Errorf("AddForm: form size must be positive and finite, got %v x %v", bw, bh)
 	}
 
 	id, err := form.ensureBuilt()

@@ -105,13 +105,13 @@ func (l shapedLine) width(size float64) float64 {
 }
 
 // pdfGlyphWidth is the advance the embedded font's /W array declares for
-// gid, in thousandths of an em — rounded exactly as buildWArray rounds it,
+// gid, in thousandths of an em — exactly as buildWArray writes it,
 // so positioning corrections are measured against what a viewer will use.
 func pdfGlyphWidth(f *ttfFont, gid uint16) float64 {
 	if int(gid) >= len(f.glyphWidths) || f.unitsPerEm == 0 {
 		return defaultCIDWidth
 	}
-	return float64(int(float64(f.glyphWidths[gid])*1000.0/float64(f.unitsPerEm) + 0.5))
+	return glyphWidth1000(f.glyphWidths[gid], f.unitsPerEm)
 }
 
 // actualTextSpans finds the glyphs whose text cannot ride on /ToUnicode and
