@@ -367,3 +367,28 @@ func TestCmapOverlappingRangesBounded(t *testing.T) {
 		}
 	}
 }
+
+// A composite glyph naming a component past the font's glyph count is
+// subset without it (review of GHSA-5497-vcm7-rxqr): the component used to
+// be kept and its loca entry read out of range.
+func TestSubsetCompositeComponentOutOfRange(t *testing.T) {
+	u16 := func(b []byte, v int) []byte { return binary.BigEndian.AppendUint16(b, uint16(v)) }
+	// Glyph 1: composite, one component (glyph 500), byte arguments.
+	g := u16(nil, 0xFFFF)
+	g = u16(u16(u16(u16(g, 0), 0), 10), 10)
+	g = append(u16(u16(g, 0), 500), 0, 0)
+	glyf := append([]byte(nil), g...)
+	loca := []uint32{0, 0, uint32(len(glyf))}
+	keep := map[uint16]bool{0: true, 1: true}
+	noPanic(t, "expandComposites", func() { _ = expandComposites(glyf, loca, keep) })
+	if keep[500] {
+		t.Error("a component the font lacks was kept")
+	}
+	var out []byte
+	noPanic(t, "rebuildGlyf", func() {
+		out, _ = rebuildGlyf(glyf, loca, []uint16{0, 1}, map[uint16]uint16{0: 0, 1: 1})
+	})
+	if len(out) >= 14 && binary.BigEndian.Uint16(out[12:14]) != 0 {
+		t.Errorf("component index %d left in the subset, want 0", binary.BigEndian.Uint16(out[12:14]))
+	}
+}
