@@ -304,3 +304,66 @@ func TestGPOSPairClassEmptyRecordsRefused(t *testing.T) {
 		t.Errorf("subtable kept with %d×%d empty records", p.n1, p.n2)
 	}
 }
+
+// cmapWithGroups is a cmap table whose subtable records all point at one
+// format 12 subtable of n groups, each covering every code point; and a
+// format 4 subtable of n segments each covering the whole BMP.
+func cmapWithGroups(format, records, n int) []byte {
+	u16 := func(b []byte, v int) []byte { return binary.BigEndian.AppendUint16(b, uint16(v)) }
+	u32 := func(b []byte, v int) []byte { return binary.BigEndian.AppendUint32(b, uint32(v)) }
+	head := 4 + 8*records
+	b := u16(u16(nil, 0), records)
+	for range records {
+		if format == 12 {
+			b = u32(u16(u16(b, 3), 10), head)
+		} else {
+			b = u32(u16(u16(b, 3), 0), head) // (3,0): the code map
+		}
+	}
+	if format == 12 {
+		b = u32(u32(u32(u16(u16(b, 12), 0), 16+12*n), 0), n)
+		for range n {
+			b = u32(u32(u32(b, 0), 0x10FFFF), 1)
+		}
+		return b
+	}
+	b = u16(u16(u16(u16(u16(u16(u16(b, 4), 16+8*n), 0), 2*n), 0), 0), 0)
+	for range n {
+		b = u16(b, 0xFFFF) // endCode
+	}
+	b = u16(b, 0)
+	for range n {
+		b = u16(b, 0) // startCode
+	}
+	for range n {
+		b = u16(b, 1) // idDelta
+	}
+	for range n {
+		b = u16(b, 0) // idRangeOffset
+	}
+	return b
+}
+
+// A cmap of overlapping ranges, or of records sharing one subtable, is read
+// for at most every code point twice (review of GHSA-5497-vcm7-rxqr): each
+// group of a crafted format 12 table used to walk all of Unicode, and every
+// record of a format 4 code map was read again.
+func TestCmapOverlappingRangesBounded(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		format, records, n int
+	}{
+		{"format 12 groups", 12, 1, 4000},
+		{"format 4 segments", 4, 1, 4000},
+		{"format 4 shared records", 4, 4000, 1},
+	} {
+		b := cmapWithGroups(c.format, c.records, c.n)
+		f := &ttfFont{data: b}
+		withinDeadline(t, hardeningDeadline, func() {
+			_ = parseCmap(f, map[string]tableRecord{"cmap": {offset: 0, length: uint32(len(b))}})
+		})
+		if len(f.runeToGlyph) == 0 && len(f.codeToGlyph) == 0 {
+			t.Errorf("%s: nothing mapped; the budget should leave the first ranges", c.name)
+		}
+	}
+}
