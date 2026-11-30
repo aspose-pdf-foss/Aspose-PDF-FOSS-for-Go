@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -240,4 +241,46 @@ func TestActualTextRemovedByEdits(t *testing.T) {
 		}
 		check(t, d, "")
 	})
+}
+
+// negativePrivateCFF is a bare CFF whose Top DICT gives the Private DICT a
+// size of -5 (found in review of point 1).
+func negativePrivateCFF() []byte {
+	b := []byte{1, 0, 4, 1} // header
+	b = append(b, 0, 0)     // Name INDEX: empty
+	dict := []byte{134, 149, 18, 159, 17}
+	b = append(b, 0, 1, 1, 1, byte(1+len(dict)))
+	b = append(b, dict...)
+	b = append(b, 0, 0, 0, 0)          // String, Global Subr INDEX
+	b = append(b, 0, 1, 1, 1, 2, 0x0e) // CharStrings at 20: one endchar
+	return b
+}
+
+func TestCFFNegativePrivateSizeRefused(t *testing.T) {
+	cff := negativePrivateCFF()
+	noPanic(t, "parseCFF", func() { _, _ = parseCFF(cff) })
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e300, -1e300} {
+		if got := cffInt(v); got > 1<<30 || got < -(1<<30) {
+			t.Errorf("cffInt(%v) = %d, want within ±2^30", v, got)
+		}
+	}
+	objs := pageWith("", "", "<< /Font << /F1 5 0 R >> >>", "BT /F1 12 Tf 50 100 Td (A) Tj ET")
+	objs = append(objs,
+		"<< /Type /Font /Subtype /Type1 /BaseFont /X /FirstChar 65 /LastChar 65 /Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>",
+		"<< /Type /FontDescriptor /FontName /X /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile3 7 0 R >>",
+		fmt.Sprintf("<< /Length 0 /Subtype /Type1C >> stream\n%s\nendstream", cff))
+	for _, step := range []struct {
+		name string
+		run  func(d *Document)
+	}{
+		{"ValidatePDFA", func(d *Document) { d.ValidatePDFA(PDFA2B) }},
+		{"ConvertToPDFA", func(d *Document) { _, _ = d.ConvertToPDFA(PDFA2B) }},
+		{"RenderImage", func(d *Document) { _, _ = mustPage(t, d).RenderImage(RenderOptions{DPI: 36}) }},
+	} {
+		d, err := openCrafted(t, hardeningPDF(objs...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		noPanic(t, step.name, func() { step.run(d) })
+	}
 }

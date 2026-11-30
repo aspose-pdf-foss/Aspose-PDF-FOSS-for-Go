@@ -78,7 +78,14 @@ func parseCFFProgram(data []byte) (*cffFont, error) {
 	return parseCFF(data)
 }
 
-func parseCFF(data []byte) (*cffFont, error) {
+func parseCFF(data []byte) (f *cffFont, err error) {
+	// A program from a file is untrusted: a reader slip on crafted bytes is
+	// an unreadable font, not a crashed process (GHSA-5497-vcm7-rxqr).
+	defer func() {
+		if r := recover(); r != nil {
+			f, err = nil, fmt.Errorf("parse cff: malformed program: %v", r)
+		}
+	}()
 	if len(data) < 4 {
 		return nil, fmt.Errorf("parse cff: too small")
 	}
@@ -89,7 +96,7 @@ func parseCFF(data []byte) (*cffFont, error) {
 	pos := hdrSize
 
 	// Name INDEX, Top DICT INDEX, String INDEX, Global Subr INDEX.
-	_, pos, err := readCFFIndex(data, pos)
+	_, pos, err = readCFFIndex(data, pos)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +115,7 @@ func parseCFF(data []byte) (*cffFont, error) {
 	}
 
 	top := parseCFFDict(topDicts[0])
-	f := &cffFont{globalSubrs: gsubrs, strings: strs, unitsPerEm: 1000}
+	f = &cffFont{globalSubrs: gsubrs, strings: strs, unitsPerEm: 1000}
 
 	// FontMatrix (12 7) sets units/em; default 0.001 → 1000.
 	if fm, ok := top[cffOp(12, 7)]; ok && len(fm) >= 1 && fm[0] != 0 {
@@ -133,7 +140,7 @@ func parseCFF(data []byte) (*cffFont, error) {
 		}
 	} else {
 		if priv, ok := top[cffOp(18, 0)]; ok && len(priv) >= 2 {
-			f.localSubrs = readPrivateSubrs(data, int(priv[1]), int(priv[0]))
+			f.localSubrs = readPrivateSubrs(data, cffInt(priv[1]), cffInt(priv[0]))
 			f.widthX = readCFFWidths(data, priv)
 		}
 		f.buildSimpleEncoding(data, top)
@@ -260,7 +267,7 @@ func (f *cffFont) parseCIDParts(data []byte, top map[int][]float64) error {
 			var subrs [][]byte
 			var widths cffWidths
 			if priv, ok := d[cffOp(18, 0)]; ok && len(priv) >= 2 {
-				subrs = readPrivateSubrs(data, int(priv[1]), int(priv[0]))
+				subrs = readPrivateSubrs(data, cffInt(priv[1]), cffInt(priv[0]))
 				widths = readCFFWidths(data, priv)
 			}
 			f.fdLocalSubrs = append(f.fdLocalSubrs, subrs)
@@ -650,7 +657,7 @@ func (in *t2interp) clear() { in.stack = in.stack[:0] }
 // readCFFIndex reads an INDEX at pos and returns its entries and the position
 // just past it.
 func readCFFIndex(data []byte, pos int) ([][]byte, int, error) {
-	if pos+2 > len(data) {
+	if pos < 0 || pos+2 > len(data) {
 		return nil, pos, fmt.Errorf("parse cff: index out of range")
 	}
 	count := int(binary.BigEndian.Uint16(data[pos : pos+2]))
@@ -782,20 +789,35 @@ func cffReal(b []byte) (float64, int) {
 
 func intOp(d map[int][]float64, op int) int {
 	if v, ok := d[op]; ok && len(v) > 0 {
-		return int(v[len(v)-1])
+		return cffInt(v[len(v)-1])
 	}
 	return 0
+}
+
+// cffInt converts a DICT operand to an int within ±2^30: a real taken from
+// the font can be huge or NaN, and Go leaves such a conversion undefined
+// (it gives a large negative number, which passes "> len" checks).
+func cffInt(v float64) int {
+	switch {
+	case v != v:
+		return 0
+	case v > 1<<30:
+		return 1 << 30
+	case v < -(1 << 30):
+		return -(1 << 30)
+	}
+	return int(v)
 }
 
 // readPrivateSubrs reads the local Subrs INDEX referenced by a Private DICT at
 // [off, off+size).
 func readPrivateSubrs(data []byte, off, size int) [][]byte {
-	if off <= 0 || off+size > len(data) {
+	if off <= 0 || size < 0 || off > len(data) || size > len(data)-off {
 		return nil
 	}
 	priv := parseCFFDict(data[off : off+size])
 	subrsRel := intOp(priv, cffOp(19, 0))
-	if subrsRel <= 0 {
+	if subrsRel <= 0 || subrsRel >= len(data)-off {
 		return nil
 	}
 	subrs, _, err := readCFFIndex(data, off+subrsRel)
