@@ -284,3 +284,23 @@ func TestCFFNegativePrivateSizeRefused(t *testing.T) {
 		noPanic(t, step.name, func() { step.run(d) })
 	}
 }
+
+// A pair-adjustment subtable (format 2) whose value records have no fields
+// passed the size check for any class counts, and 65535² empty records were
+// allocated (review of GHSA-5497-vcm7-rxqr).
+func TestGPOSPairClassEmptyRecordsRefused(t *testing.T) {
+	u16 := func(b []byte, v int) []byte { return binary.BigEndian.AppendUint16(b, uint16(v)) }
+	b := u16(u16(nil, 2), 16)       // format 2, coverage at 16
+	b = u16(u16(b, 0), 0)           // value formats: none
+	b = u16(u16(b, 22), 22)         // class defs at 22
+	b = u16(u16(b, 0xFFFF), 0xFFFF) // class counts
+	b = u16(u16(u16(b, 1), 1), 5)   // coverage: one glyph
+	b = u16(u16(u16(b, 1), 5), 0)   // class def format 1, start 5, no glyphs
+	var got any
+	withinDeadline(t, hardeningDeadline, func() {
+		got = (&otParser{left: 1 << 20}).parseGPOSSubtable(2, b)
+	})
+	if p, ok := got.(*gposPair2); ok && p != nil {
+		t.Errorf("subtable kept with %d×%d empty records", p.n1, p.n2)
+	}
+}

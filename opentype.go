@@ -1233,7 +1233,9 @@ func (prs *otParser) parseGPOSSubtable(kind uint16, b []byte) any {
 			cd1 := prs.parseClassDef(otSub(b, int(otU16(b, 8))))
 			cd2 := prs.parseClassDef(otSub(b, int(otU16(b, 10))))
 			n1, n2 := int(otU16(b, 12)), int(otU16(b, 14))
-			if n1 <= 0 || n2 <= 0 || 16+n1*n2*(s1+s2) > len(b) {
+			// Records with no fields adjust nothing: n1*n2 of them would only
+			// cost memory (65535² for a crafted font).
+			if n1 <= 0 || n2 <= 0 || s1+s2 == 0 || 16+n1*n2*(s1+s2) > len(b) {
 				return nil
 			}
 			v1 := make([]otValueRecord, n1*n2)
