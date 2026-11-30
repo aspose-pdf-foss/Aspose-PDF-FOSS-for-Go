@@ -267,16 +267,23 @@ func (d *Document) reconcileInfoAndXMP(meta *XMPMetadata) {
 	if err != nil {
 		return
 	}
+	// Both sides get the value the XMP packet can hold (GitHub issue #28: a
+	// control character stayed in /Info while XMP carried U+FFFD).
 	pick := func(xmp, inf *string) {
 		if *xmp == "" {
 			*xmp = *inf
 		}
+		*xmp = xmlSafe(*xmp)
 		*inf = *xmp
 	}
 	pick(&meta.Title, &info.Title)
 	pick(&meta.Description, &info.Subject)
 	pick(&meta.Producer, &info.Producer)
 	pick(&meta.CreatorTool, &info.Creator)
+	info.Author, info.Keywords = xmlSafe(info.Author), xmlSafe(info.Keywords)
+	for i := range meta.Authors {
+		meta.Authors[i] = xmlSafe(meta.Authors[i])
+	}
 	switch {
 	case len(meta.Authors) == 0 && info.Author != "":
 		meta.Authors = []string{info.Author}
@@ -314,7 +321,7 @@ func (d *Document) reconcileInfoAndXMP(meta *XMPMetadata) {
 	for _, p := range meta.Custom {
 		if p.Namespace == nsPDF && p.Name == "Keywords" {
 			if keywords == "" {
-				keywords = p.Value
+				keywords = xmlSafe(p.Value)
 			}
 			continue
 		}

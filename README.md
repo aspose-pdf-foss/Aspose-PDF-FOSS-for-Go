@@ -107,7 +107,8 @@ flowchart TD
   deprecates removed; RC4 or AES-128 encryption is refused with `ErrDeprecatedFeature`), and
   `Document.ID()` returns the file identifier as a `DocumentID{Original, Modified}`;
   `Document.PageMode()`/`SetPageMode()` choose the panel a viewer opens with (bookmarks,
-  thumbnails, layers, attachments, or full screen), and `Page.SetTransition`/`SetDisplayDuration`
+  thumbnails, layers, attachments, or full screen), `Document.Language()`/`SetLanguage()` read and
+  set the document's language (`/Lang`) without marking it tagged, and `Page.SetTransition`/`SetDisplayDuration`
   give a page its presentation-mode transition (`PageTransition`) and auto-advance time.
 - **Encryption and digital signatures** — `Document.SetPassword(userPassword, ownerPassword)`
   password-protects the document on save with AES-128 (`/CFM /AESV2`), AES-256 (`/CFM /AESV3`,
