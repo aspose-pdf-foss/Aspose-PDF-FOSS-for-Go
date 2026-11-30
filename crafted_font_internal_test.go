@@ -87,3 +87,58 @@ func TestFontTableOffsetWrapRefused(t *testing.T) {
 		noPanic(t, step.name, func() { step.run(d) })
 	}
 }
+
+// overlappingGSUB is a GSUB table whose script list holds n scripts, each
+// pointing at one script table of n languages, each pointing at one
+// language system of n features: n³ entries from a few hundred bytes.
+func overlappingGSUB(n int) []byte {
+	be := func(b *bytes.Buffer, v ...uint16) {
+		for _, x := range v {
+			binary.Write(b, binary.BigEndian, x)
+		}
+	}
+	// Layout: header 10 | script list | script table | lang sys | feature list | lookup list
+	scriptList := 10
+	scriptTable := scriptList + 2 + 6*n
+	langSys := scriptTable + 4 + 6*n
+	featureList := langSys + 6 + 2*n
+	lookupList := featureList + 2
+	var b bytes.Buffer
+	be(&b, 1, 0, uint16(scriptList), uint16(featureList), uint16(lookupList))
+	be(&b, uint16(n))
+	for i := 0; i < n; i++ {
+		b.WriteString("latn")
+		be(&b, uint16(scriptTable-scriptList))
+	}
+	be(&b, 0, uint16(n))
+	for i := 0; i < n; i++ {
+		b.WriteString("ENG ")
+		be(&b, uint16(langSys-scriptTable))
+	}
+	be(&b, 0, 0xFFFF, uint16(n))
+	for i := 0; i < n; i++ {
+		be(&b, 0)
+	}
+	be(&b, 0)          // feature list: none
+	be(&b, 1, 4, 1, 0) // lookup list: one lookup at +4: type 1, flag 0, no subtables
+	b.Write([]byte{0, 0})
+	return b.Bytes()
+}
+
+// Found by fuzzing alongside point 1: a layout table whose records point at
+// shared bytes is read within a budget, so a font of a few kilobytes no
+// longer takes hours to load; such a font is drawn unshaped.
+func TestFontLayoutOverlappingOffsetsBounded(t *testing.T) {
+	g := overlappingGSUB(2000)
+	f := &ttfFont{data: g, tables: map[string]tableRecord{"GSUB": {offset: 0, length: uint32(len(g))}}}
+	withinDeadline(t, hardeningDeadline, func() {
+		if l := parseOTLayout(f); l != nil {
+			t.Error("a layout over the budget was kept")
+		}
+	})
+	small := overlappingGSUB(3)
+	f = &ttfFont{data: small, tables: map[string]tableRecord{"GSUB": {offset: 0, length: uint32(len(small))}}}
+	if l := parseOTLayout(f); l == nil || l.gsub == nil || len(l.gsub.scripts) == 0 {
+		t.Error("a small layout table was not read")
+	}
+}
