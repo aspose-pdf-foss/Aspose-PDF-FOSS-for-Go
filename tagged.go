@@ -173,9 +173,9 @@ func (tc *TaggedContent) SetTitle(title string) {
 }
 
 // SetLanguage sets the document's default natural language (/Catalog/Lang),
-// e.g. "en-US".
+// e.g. "en-US"; it is Document.SetLanguage, which needs no tagging.
 func (tc *TaggedContent) SetLanguage(lang string) {
-	tc.doc.catalog["/Lang"] = lang
+	tc.doc.SetLanguage(lang)
 }
 
 // AddChild creates a grouping structure element of type t as a child of e and

@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // XMP namespace URIs (ISO 16684-1 / Adobe XMP Specification).
@@ -452,6 +453,39 @@ func writeOrdered(b *strings.Builder, tag, container string, items []string) {
 }
 
 // xmlEscape escapes a string for use as XML element/attribute text.
+// xmlSafe is s as an XMP packet can hold it: each character XML 1.0 does
+// not allow (control characters but tab and line breaks, U+FFFE, U+FFFF,
+// surrogates) and each byte that is not UTF-8 becomes U+FFFD, as xmlEscape
+// writes it.
+func xmlSafe(s string) string {
+	ok := true
+	for _, r := range s {
+		if r == utf8.RuneError || !xmlChar(r) {
+			ok = false
+			break
+		}
+	}
+	if ok {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if !xmlChar(r) {
+			r = utf8.RuneError
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// xmlChar reports whether r is a character XML 1.0 allows (production Char).
+func xmlChar(r rune) bool {
+	return r == 0x09 || r == 0x0A || r == 0x0D ||
+		r >= 0x20 && r <= 0xD7FF ||
+		r >= 0xE000 && r <= 0xFFFD ||
+		r >= 0x10000 && r <= 0x10FFFF
+}
+
 func xmlEscape(s string) string {
 	var buf bytes.Buffer
 	_ = xml.EscapeText(&buf, []byte(s))
