@@ -142,3 +142,34 @@ func TestFontLayoutOverlappingOffsetsBounded(t *testing.T) {
 		t.Error("a small layout table was not read")
 	}
 }
+
+// Point 2: CMap and ordering names a file uses that are not bundled are not
+// kept, so the caches do not grow with every document opened.
+func TestCJKCachesKeepOnlyBundledNames(t *testing.T) {
+	cjkCMapMu.Lock()
+	cmaps := len(cjkCMapCache)
+	cjkCMapMu.Unlock()
+	cjkUniMu.Lock()
+	unis := len(cjkUniCache)
+	cjkUniMu.Unlock()
+	for i := 0; i < 500; i++ {
+		if predefinedCMap(fmt.Sprintf("NoSuchCMap-%d-H", i)) != nil {
+			t.Fatal("an unknown CMap name resolved")
+		}
+		if cidToUnicodeForOrdering(fmt.Sprintf("NoSuchOrdering%d", i)) != nil {
+			t.Fatal("an unknown ordering resolved")
+		}
+	}
+	cjkCMapMu.Lock()
+	gotC := len(cjkCMapCache)
+	cjkCMapMu.Unlock()
+	cjkUniMu.Lock()
+	gotU := len(cjkUniCache)
+	cjkUniMu.Unlock()
+	if gotC != cmaps || gotU != unis {
+		t.Errorf("caches grew: CMaps %d → %d, orderings %d → %d", cmaps, gotC, unis, gotU)
+	}
+	if predefinedCMap("GBK-EUC-H") == nil || cidToUnicodeForOrdering("GB1") == nil {
+		t.Error("a bundled CMap or ordering no longer loads")
+	}
+}
