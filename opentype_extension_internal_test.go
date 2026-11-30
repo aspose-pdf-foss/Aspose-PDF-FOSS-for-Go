@@ -38,7 +38,7 @@ func extensionLookup(n int) []byte {
 // extension headers were read as subtables of the extended type — garbage
 // rules that took seconds to parse in fonts such as Arial Bold.
 func TestExtensionLookupEverySubtable(t *testing.T) {
-	l := otParseLookup(extensionLookup(3), false)
+	l := (&otParser{left: 1 << 20}).parseLookup(extensionLookup(3), false)
 	if l.kind != 1 {
 		t.Fatalf("kind %d, want the extended type 1", l.kind)
 	}

@@ -137,7 +137,7 @@ func parseFontCollection(data []byte) ([]*ttfFont, error) {
 // the subtable parsers index into the whole slice — which is exactly what lets a
 // TTC's shared tables resolve from any sub-font's directory.
 func parseSFNTAt(data []byte, off uint32) (*ttfFont, error) {
-	if uint32(len(data)) < off+12 {
+	if uint64(len(data)) < uint64(off)+12 {
 		return nil, fmt.Errorf("parse ttf: sfnt offset %d out of range", off)
 	}
 	scaler := binary.BigEndian.Uint32(data[off : off+4])
@@ -223,8 +223,10 @@ func tableSlice(data []byte, tables map[string]tableRecord, tag string) []byte {
 	if !ok {
 		return nil
 	}
-	end := t.offset + t.length
-	if end > uint32(len(data)) {
+	// In 64 bits: offset + length taken from the file can pass 2^32 and
+	// wrap below len(data) (GHSA-5497-vcm7-rxqr).
+	end := uint64(t.offset) + uint64(t.length)
+	if end > uint64(len(data)) {
 		return nil
 	}
 	return data[t.offset:end]
