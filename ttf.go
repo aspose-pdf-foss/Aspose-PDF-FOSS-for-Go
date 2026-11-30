@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -567,7 +568,12 @@ func parseName(f *ttfFont, tables map[string]tableRecord) error {
 		length := int(binary.BigEndian.Uint16(rec[8:10]))
 		offset := int(binary.BigEndian.Uint16(rec[10:12]))
 
-		if nameID != 1 && nameID != 2 && nameID != 4 && nameID != 6 {
+		// Only the first record of each name is decoded: a crafted table
+		// repeats one long record thousands of times.
+		switch {
+		case nameID == 1 && f.family == "", nameID == 2 && f.subfamily == "",
+			nameID == 4 && fullName == "", nameID == 6 && psName == "":
+		default:
 			continue
 		}
 		start := storageOffset + offset
@@ -611,14 +617,7 @@ func parseName(f *ttfFont, tables map[string]tableRecord) error {
 	}
 	if psName == "" {
 		// Fallback: replace spaces with dashes in Full Name.
-		psName = ""
-		for _, r := range fullName {
-			if r == ' ' {
-				psName += "-"
-			} else {
-				psName += string(r)
-			}
-		}
+		psName = strings.ReplaceAll(fullName, " ", "-")
 	}
 	f.postScriptName = psName
 	return nil

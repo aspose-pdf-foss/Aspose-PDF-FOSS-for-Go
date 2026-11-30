@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The tests below pin GHSA-5497-vcm7-rxqr: crafted font programs, cached
@@ -433,5 +434,26 @@ func TestActualTextPiecesRemoved(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A name table repeating one long record is decoded once per name (review
+// of GHSA-5497-vcm7-rxqr): every record used to be decoded, gigabytes for a
+// table of under a megabyte.
+func TestNameTableRepeatedRecordsBounded(t *testing.T) {
+	u16 := func(b []byte, v int) []byte { return binary.BigEndian.AppendUint16(b, uint16(v)) }
+	const n = 5400
+	storage := 6 + 12*n
+	b := u16(u16(u16(nil, 0), n), storage)
+	for range n {
+		b = u16(u16(u16(u16(u16(u16(b, 3), 1), 0x409), 4), 0xFFFC), 0) // full name
+	}
+	b = append(b, bytes.Repeat([]byte{0, 'A', 0, ' '}, 0xFFFC/4)...)
+	f := &ttfFont{data: b}
+	withinDeadline(t, 500*time.Millisecond, func() {
+		_ = parseName(f, map[string]tableRecord{"name": {offset: 0, length: uint32(len(b))}})
+	})
+	if !strings.HasPrefix(f.postScriptName, "A-A-") {
+		t.Errorf("PostScript name %.20q, want the full name with dashes", f.postScriptName)
 	}
 }
