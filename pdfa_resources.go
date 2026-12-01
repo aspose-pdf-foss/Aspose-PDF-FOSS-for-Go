@@ -98,10 +98,14 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 	// walked into once. It used to be parsed again for every caller: one
 	// large form drawn from a hundred small ones took 20 s and 19 GB
 	// (GHSA-rfwg-hxcj-7pp5 point 7).
+	// What is kept of a form is the forms it calls (Do, and a soft mask's
+	// group through gs) and the names it uses, not its operators: kept for
+	// every form at once they took memory in proportion to all the forms,
+	// and each caller context walked them again (GHSA-rjcr-8c3j-4jpm point 3).
 	type parsedForm struct {
-		ops  []contentOp
-		uses []resourceUse
-		ok   bool
+		calls []formCall
+		uses  []resourceUse
+		ok    bool
 	}
 	parsed := map[*pdfStream]*parsedForm{}
 	parse := func(form *pdfStream) *parsedForm {
@@ -114,7 +118,7 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 		if err != nil {
 			return pf
 		}
-		pf.ops, pf.ok = ops, true
+		pf.calls, pf.ok = formCalls(ops), true
 		seenUse := map[resourceUse]bool{}
 		for _, u := range contentResourceUses(ops) {
 			if !seenUse[u] {
@@ -125,7 +129,7 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 		return pf
 	}
 	walkedOwn := map[*pdfStream]bool{}
-	var walkOps func(ops []contentOp, res pdfDict, depth int)
+	var walkOps func(calls []formCall, res pdfDict, depth int)
 	drawForm := func(form *pdfStream, caller pdfDict, depth int) {
 		if form == nil || depth > maxFormDepth || dictGetName(form.Dict, "/Subtype") == "/Image" {
 			return
@@ -177,34 +181,29 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 		if hasOwn {
 			if !walkedOwn[form] {
 				walkedOwn[form] = true
-				walkOps(pf.ops, own, depth+1)
+				walkOps(pf.calls, own, depth+1)
 			}
 		} else {
-			walkOps(pf.ops, caller, depth+1)
+			walkOps(pf.calls, caller, depth+1)
 		}
 	}
-	walkOps = func(ops []contentOp, res pdfDict, depth int) {
-		for _, op := range ops {
-			switch op.Operator {
-			case "Do":
-				if n, ok := at(op, 0).(pdfName); ok {
-					form, _ := resolveRef(objects, lookup(res, resourceUse{"/XObject", string(n)})).(*pdfStream)
-					drawForm(form, res, depth)
-				}
-			case "gs":
-				if n, ok := at(op, 0).(pdfName); ok {
-					gs, _ := resolveRefToDict(objects, lookup(res, resourceUse{"/ExtGState", string(n)}))
-					sm, _ := resolveRefToDict(objects, gs["/SMask"])
-					form, _ := resolveRef(objects, sm["/G"]).(*pdfStream)
-					drawForm(form, res, depth)
-				}
+	walkOps = func(calls []formCall, res pdfDict, depth int) {
+		for _, c := range calls {
+			if c.gs {
+				gs, _ := resolveRefToDict(objects, lookup(res, resourceUse{"/ExtGState", string(c.name)}))
+				sm, _ := resolveRefToDict(objects, gs["/SMask"])
+				form, _ := resolveRef(objects, sm["/G"]).(*pdfStream)
+				drawForm(form, res, depth)
+				continue
 			}
+			form, _ := resolveRef(objects, lookup(res, resourceUse{"/XObject", string(c.name)})).(*pdfStream)
+			drawForm(form, res, depth)
 		}
 	}
 	for _, p := range d.Pages() {
 		if data, err := p.contentStreams(); err == nil {
 			if ops, err := parseContentStream(data); err == nil {
-				walkOps(ops, p.pageResources(), 0)
+				walkOps(formCalls(ops), p.pageResources(), 0)
 			}
 		}
 		dict := p.pageDict()
@@ -224,6 +223,34 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 					drawForm(form, nil, 0)
 				}
 			}
+		}
+	}
+	return out
+}
+
+// formCall is a Do (or, with gs, an ExtGState whose soft mask has a group)
+// in a content stream: what formsInheritingResources follows.
+type formCall struct {
+	name pdfName
+	gs   bool
+}
+
+// formCalls lists the Do and gs operators of ops, each name once.
+func formCalls(ops []contentOp) []formCall {
+	var out []formCall
+	seen := map[formCall]bool{}
+	for _, op := range ops {
+		if op.Operator != "Do" && op.Operator != "gs" {
+			continue
+		}
+		n, ok := at(op, 0).(pdfName)
+		if !ok {
+			continue
+		}
+		c := formCall{name: n, gs: op.Operator == "gs"}
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
 		}
 	}
 	return out

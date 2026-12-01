@@ -240,3 +240,39 @@ func TestTextInLargeFormFound(t *testing.T) {
 		t.Errorf("page reads %q, %v; want the form's text", txt, err)
 	}
 }
+
+// contextsPDF has k forms with resources of their own, each drawing one
+// shared form without resources that holds ops operators.
+func contextsPDF(k, ops int) []byte {
+	var xo strings.Builder
+	for i := 0; i < k; i++ {
+		fmt.Fprintf(&xo, "/A%d %d 0 R ", i, 6+i)
+	}
+	var draw strings.Builder
+	for i := 0; i < k; i++ {
+		fmt.Fprintf(&draw, "/A%d Do ", i)
+	}
+	objs := pageWith("", "", "<< /XObject << "+xo.String()+">> >>", draw.String())
+	objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >> stream\n"+strings.Repeat("n\n", ops)+"\nendstream")
+	for i := 0; i < k; i++ {
+		objs = append(objs, fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /B 5 0 R >> /ExtGState << /G%d << /CA 1 >> >> >> /Length 0 >> stream\n/B Do\nendstream", i))
+	}
+	return hardeningPDF(objs...)
+}
+
+// GHSA-rjcr-8c3j-4jpm point 3: ConvertToPDFA's pass over forms kept every
+// form's operators and walked a form without resources operator by
+// operator for every context drawing it.
+func TestPDFAFormPassPerContext(t *testing.T) {
+	// The work is the shared form's size once plus one step per context:
+	// from 1 context to 2,000 it barely grows, where it grew 2,000-fold.
+	const ops = 1 << 18
+	files := map[int][]byte{1: contextsPDF(1, ops), 2000: contextsPDF(2000, ops)}
+	assertLinearGrowth(t, "PDF/A form pass, contexts", 1, 2000, func(k int) {
+		d, err := OpenStream(bytes.NewReader(files[k]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.formsInheritingResources()
+	})
+}
