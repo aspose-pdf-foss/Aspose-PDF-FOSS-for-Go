@@ -56,11 +56,13 @@ func TestDecryptStreamInPlaceASCII85(t *testing.T) {
 		Decoded: false,
 	}
 
-	// Step 4: run decryptStreamInPlace — should decrypt RC4, then ASCII85-decode.
+	// Step 4: decrypt RC4, then ASCII85-decode (as decryptObject does after
+	// decryptStreamInPlace, within the document's budget).
 	decryptStreamInPlace(streamObj, perObjectKey)
+	(*eagerBudget)(nil).decode(streamObj)
 
 	if !streamObj.Decoded {
-		t.Fatal("after decryptStreamInPlace, stream should be Decoded=true")
+		t.Fatal("after decryption and decoding, stream should be Decoded=true")
 	}
 	if string(streamObj.Data) != plaintext {
 		t.Errorf("decrypted+decoded stream mismatch:\ngot:  %q\nwant: %q", streamObj.Data, plaintext)

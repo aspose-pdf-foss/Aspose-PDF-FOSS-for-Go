@@ -281,9 +281,6 @@ func decryptStreamAES256(s *pdfStream, decrypt func([]byte) ([]byte, error)) err
 		return err
 	}
 	s.Data, s.Decoded, s.raw = plain, false, nil
-	if decoded, derr := decodeStreamLimit(s.Dict, s.Data, maxEagerDecode); derr == nil {
-		s.Data = decoded
-		s.Decoded = true
-	}
+	// Decoded by the caller, within the document's budget (eagerBudget).
 	return nil
 }

@@ -126,16 +126,17 @@ func parseDictOrStream(l *lexer) (pdfValue, error) {
 		if _, hasFilter := d["/Filter"]; !hasFilter {
 			return &pdfStream{Dict: d, Data: streamData, Decoded: false}, nil
 		}
-		decoded, err := decodeStreamLimit(d, streamData, maxEagerDecode)
-		if err != nil {
-			// Unsupported filter (e.g. DCTDecode/JPEG): keep raw bytes and
-			// preserve the original /Filter so the writer copies it as-is.
-			return &pdfStream{Dict: d, Data: streamData, Decoded: false}, nil
+		// Unsupported filter (e.g. DCTDecode/JPEG), or past the budget: the
+		// raw bytes stay with the original /Filter, so the writer copies them
+		// as they are. The file bytes are kept (as a subslice, so at no cost)
+		// because a successful decode does not prove the stream was not
+		// encrypted — see pdfStream.raw.
+		st := &pdfStream{Dict: d, Data: streamData}
+		l.eager.decode(st)
+		if st.Decoded {
+			st.raw = streamData
 		}
-		// The file bytes are kept (as a subslice, so at no cost) because a
-		// successful decode does not prove the stream was not encrypted — see
-		// pdfStream.raw.
-		return &pdfStream{Dict: d, Data: decoded, Decoded: true, raw: streamData}, nil
+		return st, nil
 	}
 	return d, nil
 }
@@ -273,6 +274,45 @@ func streamEndIndex(data []byte) int {
 var maxDecodedStream = 1 << 30
 
 const maxEagerDecode = 64 << 20
+
+// maxEagerTotal bounds what opening one document decodes in all: past it a
+// stream is left as stored and decoded when used, like one past
+// maxEagerDecode. Without it a few kilobytes of streams just under the
+// per-stream limit kept gigabytes for the life of the document
+// (GHSA-rjcr-8c3j-4jpm point 2). A variable only so tests can lower it.
+var maxEagerTotal = 256 << 20
+
+// eagerBudget is what is left of maxEagerTotal while a document is opened.
+// A nil budget leaves only the per-stream limit.
+type eagerBudget struct{ left int }
+
+func newEagerBudget() *eagerBudget { return &eagerBudget{left: maxEagerTotal} }
+
+// decode decodes st within the budget, leaving it as stored (Decoded
+// false) when it does not fit or cannot be decoded.
+func (b *eagerBudget) decode(st *pdfStream) {
+	if st.Decoded {
+		return
+	}
+	if _, ok := st.Dict["/Filter"]; !ok {
+		return
+	}
+	limit := maxEagerDecode
+	if b != nil {
+		limit = min(limit, b.left)
+	}
+	if limit <= 0 {
+		return
+	}
+	decoded, err := decodeStreamLimit(st.Dict, st.Data, limit)
+	if err != nil {
+		return
+	}
+	if b != nil {
+		b.left -= len(decoded)
+	}
+	st.Data, st.Decoded = decoded, true
+}
 
 // errDecodedTooLarge reports a stream decoding past its limit.
 var errDecodedTooLarge = fmt.Errorf("decoded stream larger than the limit")
@@ -784,7 +824,14 @@ func decodeHexString(raw []byte) string {
 
 // parseIndirectObject parses "n g obj <value> endobj" starting at the given offset.
 func parseIndirectObject(data []byte, offset int64) (*pdfObject, error) {
+	return parseIndirectObjectBudget(data, offset, nil)
+}
+
+// parseIndirectObjectBudget is parseIndirectObject decoding a stream
+// within budget (eagerBudget).
+func parseIndirectObjectBudget(data []byte, offset int64, budget *eagerBudget) (*pdfObject, error) {
 	l := newLexerAt(data, int(offset))
+	l.eager = budget
 
 	tok1, err := l.Next()
 	if err != nil || tok1.kind != tokInt {

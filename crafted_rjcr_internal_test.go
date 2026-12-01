@@ -4,7 +4,9 @@ package asposepdf
 
 import (
 	"bytes"
+	"compress/zlib"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -66,4 +68,90 @@ func TestStreamKeysNotCopiedAsValues(t *testing.T) {
 	if strings.Count(buf.String(), "/Subtype /Form") > n {
 		t.Errorf("forms written more than once")
 	}
+}
+
+// flateTwice compresses data twice with zlib, as a filter chain
+// [/FlateDecode /FlateDecode] reads it.
+func flateTwice(t *testing.T, data []byte) []byte {
+	t.Helper()
+	once := func(b []byte) []byte {
+		var buf bytes.Buffer
+		w := zlib.NewWriter(&buf)
+		_, _ = w.Write(b)
+		_ = w.Close()
+		return buf.Bytes()
+	}
+	return once(once(data))
+}
+
+// allocatedBy reports the bytes fn allocates.
+func allocatedBy(fn func()) uint64 {
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	fn()
+	runtime.ReadMemStats(&b)
+	return b.TotalAlloc - a.TotalAlloc
+}
+
+// GHSA-rjcr-8c3j-4jpm point 2: a stream whose /Filter is an indirect
+// reference was decoded on open past maxEagerDecode and kept; the limit
+// was per stream, with none for the document; and an object stream was
+// decoded on open up to 1 GiB.
+func TestEagerDecodeBounded(t *testing.T) {
+	big := string(flateTwice(t, make([]byte, maxEagerDecode+1)))
+	t.Run("indirect filter", func(t *testing.T) {
+		objs := pageWith("", "", "<< >>", "")
+		objs = append(objs, "<< /Filter 6 0 R /Length 0 >> stream\n"+big+"\nendstream", "[/FlateDecode /FlateDecode]")
+		d, err := openCrafted(t, hardeningPDF(objs...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := d.objects[5].Value.(*pdfStream); st.Decoded {
+			t.Errorf("a stream decoding to %d bytes was decoded on open", len(st.Data))
+		}
+	})
+	t.Run("per document", func(t *testing.T) {
+		defer func(v int) { maxEagerTotal = v }(maxEagerTotal)
+		maxEagerTotal = 1 << 20
+		part := string(flateTwice(t, bytes.Repeat([]byte{'a'}, 400<<10)))
+		objs := pageWith("", "", "<< >>", "")
+		for range 6 {
+			objs = append(objs, "<< /Filter [/FlateDecode /FlateDecode] /Length 0 >> stream\n"+part+"\nendstream")
+		}
+		d, err := openCrafted(t, hardeningPDF(objs...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, kept := 0, 0
+		for n := 5; n < 11; n++ {
+			st := d.objects[n].Value.(*pdfStream)
+			if st.Decoded {
+				decoded++
+				kept += len(st.Data)
+			} else if got := decodedStreamData(st); len(got) != 400<<10 {
+				t.Errorf("object %d decodes to %d bytes when used, want %d", n, len(got), 400<<10)
+			}
+		}
+		if kept > maxEagerTotal || decoded == 0 || decoded == 6 {
+			t.Errorf("%d of 6 streams decoded on open, %d bytes kept; budget %d", decoded, kept, maxEagerTotal)
+		}
+	})
+	t.Run("object stream", func(t *testing.T) {
+		big := string(flateTwice(t, make([]byte, 400<<20)))
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.7\n")
+		off := buf.Len()
+		fmt.Fprintf(&buf, "1 0 obj << /Type /ObjStm /N 1 /First 4 /Filter [/FlateDecode /FlateDecode] /Length %d >> stream\n%s\nendstream endobj\n", len(big), big)
+		x := buf.Len()
+		fmt.Fprintf(&buf, "xref\n0 3\n0000000000 65535 f \n%010d 00000 n \n0000000001 00000 o \ntrailer << /Size 3 /Root 2 0 R >>\nstartxref\n%d\n%%%%EOF\n", off, x)
+		// The second entry is malformed on purpose for the classic table; use
+		// the reader directly on the object stream instead.
+		raw := newRawDocument(buf.Bytes(), &xrefTable{entries: map[int]xrefEntry{
+			1: {Offset: int64(off)},
+			2: {Compressed: true, StreamObjNum: 1},
+		}}, pdfDict{})
+		if n := allocatedBy(func() { _, _ = raw.getObject(2) }); n > 8*maxEagerDecode {
+			t.Errorf("reading an object stream decoding past %d bytes allocated %d", maxEagerDecode, n)
+		}
+	})
 }

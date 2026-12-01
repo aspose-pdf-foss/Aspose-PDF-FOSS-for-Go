@@ -408,7 +408,7 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 		return nil, err
 	}
 
-	resolveIndirectStreamFilters(objects)
+	resolveIndirectStreamFilters(objects, raw.eager)
 
 	// /Encrypt object — drop it from the working set; the writer rebuilds
 	// /Encrypt from d.encrypt on save (or omits it for plain saves).
@@ -851,7 +851,7 @@ func resolvePageIndices(total int, pageNums []int) ([]int, error) {
 // /Filter 11 0 R → [/ASCII85Decode /RunLengthDecode]) and decodes streams the
 // parse-time pass had to leave raw because the filter chain wasn't visible
 // while the referenced object was still unparsed.
-func resolveIndirectStreamFilters(objects map[int]*pdfObject) {
+func resolveIndirectStreamFilters(objects map[int]*pdfObject, budget *eagerBudget) {
 	for _, obj := range objects {
 		st, ok := obj.Value.(*pdfStream)
 		if !ok {
@@ -873,11 +873,9 @@ func resolveIndirectStreamFilters(objects map[int]*pdfObject) {
 			}
 		}
 		if changed {
-			// As at parse time: a stream decoding past maxEagerDecode stays
-			// encoded and is decoded when used (GHSA-rjcr-8c3j-4jpm).
-			if decoded, err := decodeStreamLimit(st.Dict, st.Data, maxEagerDecode); err == nil {
-				st.Data, st.Decoded = decoded, true
-			}
+			// As at parse time, within the document's budget: a stream past
+			// it stays encoded and is decoded when used (GHSA-rjcr-8c3j-4jpm).
+			budget.decode(st)
 		}
 	}
 }

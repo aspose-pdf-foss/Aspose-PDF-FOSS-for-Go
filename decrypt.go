@@ -243,17 +243,24 @@ func decryptObject(obj *pdfObject, state *encryptState) error {
 	if st, ok := obj.Value.(*pdfStream); ok && streamExemptFromEncryption(st, state) {
 		return nil
 	}
+	var err error
 	switch state.algorithm {
 	case EncryptionAlgRC4_128, EncryptionAlgRC4_40:
 		key := state.objectKey(obj.Num)
 		obj.Value = decryptValue(obj.Value, key)
-		return nil
 	case EncryptionAlgAES128:
-		return decryptObjectTreeAES128(obj, state)
+		err = decryptObjectTreeAES128(obj, state)
 	case EncryptionAlgAES256:
-		return decryptObjectTreeAES256(obj, state)
+		err = decryptObjectTreeAES256(obj, state)
+	default:
+		return fmt.Errorf("decryptObject: unknown algorithm %d", state.algorithm)
 	}
-	return fmt.Errorf("decryptObject: unknown algorithm %d", state.algorithm)
+	// A stream is an object's whole value: the decrypted data is decoded
+	// here, within the document's budget (state.eager).
+	if st, ok := obj.Value.(*pdfStream); ok && err == nil {
+		state.eager.decode(st)
+	}
+	return err
 }
 
 func decryptValue(v pdfValue, key []byte) pdfValue {
@@ -318,10 +325,7 @@ func decryptStreamInPlace(s *pdfStream, key []byte) {
 		return
 	}
 	s.Data, s.Decoded, s.raw = rc4Decrypted(src, key), false, nil
-	if decoded, err := decodeStreamLimit(s.Dict, s.Data, maxEagerDecode); err == nil {
-		s.Data = decoded
-		s.Decoded = true
-	}
+	// Decoded by the caller, within the document's budget (eagerBudget).
 }
 
 // encryptedStreamBytes returns the bytes to decrypt for one stream, and

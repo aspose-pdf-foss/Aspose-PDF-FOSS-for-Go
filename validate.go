@@ -376,6 +376,9 @@ type rawDocument struct {
 	// every parsed object except the one at encryptObjNum.
 	encState      *encryptState
 	encryptObjNum int
+	// eager is the budget streams are decoded within while the document
+	// is opened.
+	eager *eagerBudget
 }
 
 func (d *rawDocument) getObject(num int) (*pdfObject, error) {
@@ -405,8 +408,9 @@ func (d *rawDocument) getObject(num int) (*pdfObject, error) {
 		// not separately encrypted per ISO 32000-1 §7.5.7.
 		obj, err = d.getFromObjStream(entry.StreamObjNum, num)
 	} else {
-		obj, err = parseIndirectObject(d.data, entry.Offset)
+		obj, err = parseIndirectObjectBudget(d.data, entry.Offset, d.eager)
 		if err == nil && d.encState != nil && num != d.encryptObjNum {
+			d.encState.eager = d.eager
 			if err := decryptObject(obj, d.encState); err != nil {
 				return nil, fmt.Errorf("decrypt object %d: %w", num, err)
 			}
@@ -440,8 +444,16 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 	if !ok {
 		return nil, fmt.Errorf("object %d is not a stream", streamObjNum)
 	}
-	// Decoded here if parsing left it as stored (larger than maxEagerDecode).
-	s = &pdfStream{Dict: s.Dict, Data: decodedStreamData(s), Decoded: true}
+	// Decoded here if parsing left it as stored, within maxEagerDecode: an
+	// object stream holds small objects, and one decoding to a gigabyte was
+	// decoded on open (GHSA-rjcr-8c3j-4jpm point 2).
+	data := s.Data
+	if !s.Decoded {
+		if data, err = decodeStreamLimit(s.Dict, s.Data, maxEagerDecode); err != nil {
+			return nil, fmt.Errorf("object stream %d: %w", streamObjNum, err)
+		}
+	}
+	s = &pdfStream{Dict: s.Dict, Data: data, Decoded: true}
 	n := dictGetInt(s.Dict, "/N")
 	first := dictGetInt(s.Dict, "/First")
 	if n < 0 || first < 0 || first > len(s.Data) {
