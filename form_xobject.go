@@ -40,6 +40,8 @@ func (d *Document) CreateForm(width, height float64) *XForm {
 // trackForm records x as held by the caller: an edit never deletes a form a
 // live handle can place again (ApplyTextChanges' cleanup of forms it cloned).
 func (d *Document) trackForm(x *XForm) *XForm {
+	d.formsMu.Lock()
+	defer d.formsMu.Unlock()
 	if d.liveForms == nil {
 		d.liveForms = map[*XForm]struct{}{}
 	}
@@ -51,6 +53,8 @@ func (d *Document) trackForm(x *XForm) *XForm {
 // everything their resources reach (nested forms, images).
 func (d *Document) liveFormGraph() map[int]bool {
 	keep := map[int]bool{}
+	d.formsMu.Lock()
+	defer d.formsMu.Unlock()
 	for x := range d.liveForms {
 		if x.formID == 0 {
 			continue
@@ -75,7 +79,12 @@ func (d *Document) liveFormGraph() map[int]bool {
 func (x *XForm) Canvas() *Page { return x.canvas }
 
 // Size returns the form's width and height in points.
-func (x *XForm) Size() (width, height float64) { return x.bbox.URX, x.bbox.URY }
+// A form whose box does not start at the origin (a page imported with
+// ImportPage whose CropBox does not) has the box's extent, not its corner
+// (GitHub issue #29).
+func (x *XForm) Size() (width, height float64) {
+	return x.bbox.URX - x.bbox.LLX, x.bbox.URY - x.bbox.LLY
+}
 
 // ensureBuilt materialises the /Form XObject object in x.doc (once) from the
 // canvas content, returning its object number. A form obtained from Page.Forms

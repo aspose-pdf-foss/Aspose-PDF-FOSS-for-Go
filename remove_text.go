@@ -123,6 +123,7 @@ func (r *textRemover) page(p *Page) ([]int, error) {
 	edits.merge(swept)
 	pd := p.pageDict()
 	if !edits.empty() {
+		r.replacedRef(pd["/Resources"])
 		pd["/Resources"] = r.editResources(res, edits)
 	}
 	if !changed {
@@ -345,6 +346,7 @@ func (r *textRemover) form(res pdfDict, name string, depth int) (int, resEdits, 
 	var bubbled resEdits
 	if hasOwn {
 		if !edits.empty() {
+			r.replacedRef(st.Dict["/Resources"])
 			dict["/Resources"] = r.editResources(own, edits)
 		}
 	} else {
@@ -357,6 +359,15 @@ func (r *textRemover) form(res pdfDict, name string, depth int) (int, resEdits, 
 	r.clones[key] = formResult{num: num, bubbled: bubbled}
 	r.replaced = append(r.replaced, ref.Num)
 	return num, bubbled, nil
+}
+
+// replacedRef records an indirect resource or property dictionary a copy
+// replaced: it may hold /ActualText inline, and is dropped once nothing
+// uses it (GHSA-rjcr-8c3j-4jpm point 7: it stayed in the saved file).
+func (r *textRemover) replacedRef(v pdfValue) {
+	if ref, ok := v.(pdfRef); ok {
+		r.scrubbed = append(r.scrubbed, ref.Num)
+	}
 }
 
 // editResources returns a copy of res with edits installed; res itself is
@@ -373,6 +384,7 @@ func (r *textRemover) editResources(res pdfDict, edits resEdits) pdfDict {
 	if !ok {
 		return out
 	}
+	r.replacedRef(res["/Properties"])
 	props := make(pdfDict, len(src))
 	for name, v := range src {
 		props[name] = v

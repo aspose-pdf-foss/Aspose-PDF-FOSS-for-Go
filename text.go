@@ -201,6 +201,8 @@ func (t *fragText) String() string       { return string(*t) }
 func (t *fragText) Len() int             { return len(*t) }
 
 type textExtractor struct {
+	// tints keeps each colour space's tintFunc for the walk (tintCache).
+	tints tintCache
 	objects map[int]*pdfObject
 	fonts   map[string]fontInfo
 	// fontPtrs interns fonts: e.font and every q/Q snapshot point at one
@@ -732,7 +734,7 @@ func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
 			// used to read as gray (tint 1 = white), and an edit redrew it so
 			// (pdf-go-n0c5).
 			if len(op.Operands) >= 1 {
-				tint := csTintConverter(e.objects, e.namedColorSpace(operandName(op.Operands[0]), resources))
+				tint := e.tints.get(e.objects, e.namedColorSpace(operandName(op.Operands[0]), resources))
 				if op.Operator == "cs" {
 					e.fillTint = tint
 				} else {
@@ -1348,7 +1350,9 @@ func (e *textExtractor) doFormXObject(operand pdfValue, parentResources pdfDict)
 	if e.formWork.exhausted() {
 		return
 	}
-	ops, err := parseContentStream(stream.Data)
+	// A form decoding past maxEagerDecode was left encoded at open: its text
+	// was read as nothing (GHSA-rjcr-8c3j-4jpm point 5).
+	ops, err := parseContentStream(decodedStreamData(stream))
 	if err != nil || !e.formWork.spend(len(ops)) {
 		return
 	}

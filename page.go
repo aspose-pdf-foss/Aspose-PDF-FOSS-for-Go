@@ -83,6 +83,8 @@ func (p *Page) pageObj() *pdfObject {
 // Annotations returns the page's annotation collection. Always non-nil;
 // for a page with no /Annots array, the collection is empty.
 func (p *Page) Annotations() *AnnotationCollection {
+	p.doc.pageMu.Lock()
+	defer p.doc.pageMu.Unlock()
 	if p.annotations == nil {
 		p.annotations = &AnnotationCollection{page: p}
 	}

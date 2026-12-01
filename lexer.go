@@ -38,6 +38,9 @@ type lexer struct {
 	// depth counts the arrays and dictionaries being parsed around the
 	// current token (enterNested).
 	depth int
+	// eager, when set, is the budget a stream is decoded within at parse
+	// time (eagerBudget); nil leaves the per-stream limit alone.
+	eager *eagerBudget
 }
 
 // maxValueNesting bounds how deeply arrays and dictionaries may nest in one

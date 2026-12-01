@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"sort"
 )
 
@@ -87,7 +88,7 @@ func subsetTTF(f *ttfFont, used map[uint16]bool) (*subsetResult, error) {
 	newLocaBytes := encodeLocaLong(newLoca)
 	newPost := buildPost30(f)
 
-	program := assembleSFNT(map[string][]byte{
+	tbls := map[string][]byte{
 		"head": newHead,
 		"hhea": newHhea,
 		"maxp": newMaxp,
@@ -95,7 +96,17 @@ func subsetTTF(f *ttfFont, used map[uint16]bool) (*subsetResult, error) {
 		"loca": newLocaBytes,
 		"glyf": newGlyf,
 		"post": newPost,
-	})
+	}
+	// The instruction tables stay: ISO 32000-1 §9.9 requires them in an
+	// embedded program whenever the original has them, and the glyphs kept
+	// call the functions fpgm defines (GitHub issue #30). They do not name
+	// glyph IDs, so renumbering leaves them as they are.
+	for _, tag := range hintingTables {
+		if b := tableSlice(f.data, tables, tag); len(b) > 0 {
+			tbls[tag] = b
+		}
+	}
+	program := assembleSFNT(tbls)
 
 	// CIDToGIDMap: indexed by CID (== original glyph ID), 2 bytes each.
 	maxOld := oldGIDs[len(oldGIDs)-1]
@@ -110,6 +121,26 @@ func subsetTTF(f *ttfFont, used map[uint16]bool) (*subsetResult, error) {
 		oldSize:  len(f.data),
 		newSize:  len(program),
 	}, nil
+}
+
+// hintingTables are the TrueType instruction tables a subset keeps.
+var hintingTables = []string{"cvt ", "fpgm", "prep"}
+
+// subsetFontName prefixes name with a subset tag (ISO 32000-1 §9.6.4): six
+// upper-case letters and a plus sign, taken from a hash of the subset
+// program, so the same subset is named alike in every run and different
+// subsets of one font get different tags (GitHub issue #30). name is the
+// font's own PostScript name, never an already tagged one.
+func subsetFontName(name string, program []byte) string {
+	h := fnv.New64a()
+	_, _ = h.Write(program)
+	v := h.Sum64()
+	tag := make([]byte, 6, 7+len(name))
+	for i := range tag {
+		tag[i] = 'A' + byte(v%26)
+		v /= 26
+	}
+	return string(append(append(tag, '+'), name...))
 }
 
 // readTableDirectory parses an sfnt table directory into tag→record.
@@ -437,4 +468,57 @@ func tableChecksum(b []byte) uint32 {
 		sum += word
 	}
 	return sum
+}
+
+// layoutTables are the OpenType tables a CFF subset leaves out: glyph
+// selection in a PDF goes through the CIDs, so substitution and positioning
+// data serve no reader of the embedded program.
+var layoutTables = map[string]bool{"GSUB": true, "GPOS": true, "GDEF": true, "BASE": true, "JSTF": true, "MATH": true, "kern": true}
+
+// subsetCFFProgram is the OpenType-CFF program of f with the charstrings
+// of glyphs not in used (nor .notdef) replaced by an endchar padded with
+// zeros, and the layout tables left out (GitHub issue #30). Glyph IDs,
+// subroutines and the CFF table's layout stay as they are, so nothing that
+// points into it moves, and the zeros cost next to nothing once the stream
+// is compressed. A font whose kept glyphs compose others (seac), or that is
+// CID-keyed, is refused: the caller keeps the whole program.
+func subsetCFFProgram(f *ttfFont, used map[uint16]bool) ([]byte, error) {
+	if f.cff == nil || f.cff.isCID || f.cff.charStringsOff <= 0 || len(f.data) < 4 {
+		return nil, fmt.Errorf("subset: not a name-keyed OpenType-CFF font")
+	}
+	for g := range used {
+		if f.cff.usesSeac(g) {
+			return nil, fmt.Errorf("subset: glyph %d composes others (seac)", g)
+		}
+	}
+	prog := append([]byte(nil), f.data...)
+	tables, err := readTableDirectory(prog)
+	if err != nil {
+		return nil, err
+	}
+	cff := tableSlice(prog, tables, "CFF ")
+	if cff == nil {
+		return nil, fmt.Errorf("subset: no CFF table")
+	}
+	css, _, err := readCFFIndex(cff, f.cff.charStringsOff)
+	if err != nil {
+		return nil, err
+	}
+	for gid, cs := range css {
+		if gid == 0 || used[uint16(gid)] || len(cs) == 0 {
+			continue
+		}
+		cs[0] = 14 // endchar
+		clear(cs[1:])
+	}
+	tbls := make(map[string][]byte, len(tables))
+	for tag := range tables {
+		if layoutTables[tag] {
+			continue
+		}
+		if b := tableSlice(prog, tables, tag); len(b) > 0 {
+			tbls[tag] = b
+		}
+	}
+	return assembleSFNTFlavor(binary.BigEndian.Uint32(prog[:4]), tbls), nil
 }

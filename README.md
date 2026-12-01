@@ -250,7 +250,8 @@ flowchart TD
   OpenType fonts (`.ttf`/`.otf`/`.ttc`) — `Document.LoadFont`/`Document.LoadFontByName("Calibri",
   bold, italic)` resolve faces by family name via a pluggable `FontRepository`, and
   `Document.SubsetFonts()` rebuilds each embedded font's own glyph tables (`glyf`/`loca`/`hmtx`/
-  `CIDToGIDMap`) down to only the glyphs actually used; custom glyphs can also be authored
+  `CIDToGIDMap`) down to only the glyphs actually used, and empties the unused charstrings of an
+  OpenType-CFF font; custom glyphs can also be authored
   outright with `Document.CreateType3Font()` — `Type3Font.AddGlyph(rune, width)` hands back a
   drawing canvas in glyph space, so a symbol drawn with the vector API becomes a real font
   character whose text still extracts and searches (an embedded `ToUnicode` CMap carries the

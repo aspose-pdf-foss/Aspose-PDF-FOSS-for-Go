@@ -201,6 +201,9 @@ func (c *encryptConfig) effectivePermissions() int32 {
 
 // encryptState holds the computed values needed to encrypt a single PDF write.
 type encryptState struct {
+	// eager is the budget a decrypted stream is decoded within while the
+	// document is opened (nil: the per-stream limit alone).
+	eager *eagerBudget
 	algorithm     EncryptionAlgorithm // used by Task 9's dispatcher
 	key           []byte              // RC4/AES-128: 16 bytes; AES-256: 32 bytes (FEK)
 	fileID        []byte              // 16 bytes; not used for V=5 R=6 key derivation

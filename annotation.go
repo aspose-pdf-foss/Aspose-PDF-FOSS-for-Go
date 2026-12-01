@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 // AnnotationType identifies the kind of annotation. Returned by
 // Annotation.AnnotationType() so callers can switch on type without a
@@ -85,20 +88,21 @@ type AnnotationCollection struct {
 	// to the same logical page (Document.Page(n) returns a fresh *Page
 	// each call) all observe the same live state.
 	items []Annotation
+	// mu guards items, so listing a page's annotations is safe from several
+	// goroutines (GitHub issue #29).
+	mu sync.Mutex
 }
 
 // Count reports how many annotations live on this page.
 func (c *AnnotationCollection) Count() int {
-	c.rebuild()
-	return len(c.items)
+	return len(c.rebuild())
 }
 
 // All returns the page's annotations as a slice. Each Annotation in the
 // slice is a live handle: mutations write through to the underlying
 // pdfDict and are visible to callers holding the same handle.
 func (c *AnnotationCollection) All() []Annotation {
-	c.rebuild()
-	return c.items
+	return c.rebuild()
 }
 
 // Add attaches an annotation to this page. Errors if the annotation is
@@ -133,8 +137,7 @@ func (c *AnnotationCollection) Add(a Annotation) error {
 
 // At returns the annotation at the given index. Panics if out of range.
 func (c *AnnotationCollection) At(index int) Annotation {
-	c.rebuild()
-	return c.items[index]
+	return c.rebuild()[index]
 }
 
 // Delete removes the annotation from this page. Returns true if found,
@@ -172,11 +175,11 @@ func (c *AnnotationCollection) Delete(a Annotation) bool {
 // out-of-range index. The annotation handle becomes dangling after
 // DeleteAt — see Delete for the dangling-handle semantics.
 func (c *AnnotationCollection) DeleteAt(index int) error {
-	c.rebuild()
-	if index < 0 || index >= len(c.items) {
-		return fmt.Errorf("AnnotationCollection.DeleteAt(%d): out of range [0,%d)", index, len(c.items))
+	items := c.rebuild()
+	if index < 0 || index >= len(items) {
+		return fmt.Errorf("AnnotationCollection.DeleteAt(%d): out of range [0,%d)", index, len(items))
 	}
-	a := c.items[index]
+	a := items[index]
 	// items[index] is guaranteed attached to this page by Add; Delete only
 	// returns false for nil, unattached, or wrong-page handles — none apply.
 	// The branch below is a defensive invariant assertion.
@@ -203,9 +206,12 @@ func (c *AnnotationCollection) attachedPageIndex(base *annotationBase) int {
 // rebuild rebuilds c.items from the page's /Annots. Called from every
 // public method so that AnnotationCollection is a thin view, not a
 // stale snapshot. See the AnnotationCollection field comment.
-func (c *AnnotationCollection) rebuild() {
-	c.items = nil
-	c.walkAnnotations()
+func (c *AnnotationCollection) rebuild() []Annotation {
+	items := c.walkAnnotations()
+	c.mu.Lock()
+	c.items = items
+	c.mu.Unlock()
+	return items
 }
 
 // WidgetAnnotation is the read-only view of a form widget annotation
@@ -336,14 +342,15 @@ func (b *annotationBase) PageIndex() int {
 // walkAnnotations builds the AnnotationCollection.items slice from the
 // page's /Annots array. Each ref is dispatched by /Subtype to the right
 // concrete type.
-func (c *AnnotationCollection) walkAnnotations() {
+func (c *AnnotationCollection) walkAnnotations() []Annotation {
+	var items []Annotation
 	pageDict, _ := c.page.pageObj().Value.(pdfDict)
 	if pageDict == nil {
-		return
+		return nil
 	}
 	arr, ok := resolveRefToArray(c.page.doc.objects, pageDict["/Annots"])
 	if !ok || len(arr) == 0 {
-		return
+		return nil
 	}
 	for _, item := range arr {
 		ref, ok := item.(pdfRef)
@@ -367,8 +374,9 @@ func (c *AnnotationCollection) walkAnnotations() {
 		}
 		// parseAnnotation never returns nil (unknown subtypes come back as
 		// *GenericAnnotation), so no nil-check is needed.
-		c.items = append(c.items, parseAnnotation(base))
+		items = append(items, parseAnnotation(base))
 	}
+	return items
 }
 
 // parseAnnotation builds the right concrete type for the given dict.

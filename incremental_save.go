@@ -79,7 +79,7 @@ func (d *Document) reparseSource() (*originalFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	resolveIndirectStreamFilters(objects)
+	resolveIndirectStreamFilters(objects, raw.eager)
 	if d.encryptObjNum > 0 {
 		delete(objects, d.encryptObjNum)
 	}

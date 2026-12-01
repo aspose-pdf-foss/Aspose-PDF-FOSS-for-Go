@@ -256,7 +256,7 @@ func (d *Document) appendRevision(baseNextID int, modified map[int]pdfValue, enc
 			encFn = func(b []byte) ([]byte, error) { return encState.encryptBytes(num, gen, b) }
 		}
 		fmt.Fprintf(&buf, "%d %d obj\n", e.num, e.gen)
-		if err := writeValue(&buf, e.val, identity, encFn); err != nil {
+		if err := writeValueKeepGen(&buf, e.val, identity, encFn); err != nil {
 			return nil, err
 		}
 		buf.WriteString("\nendobj\n")

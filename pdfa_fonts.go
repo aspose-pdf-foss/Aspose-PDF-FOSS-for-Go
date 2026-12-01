@@ -332,13 +332,16 @@ func (d *Document) buildEmbeddedCompositeFont(type0 pdfDict, fi fontInfo, sys *t
 		subset.postScriptName = sys.postScriptName
 		descriptorFont = subset
 	}
-	descID := d.addObject(buildFontDescriptor(descriptorFont, "/FontFile2", fontFileID, true))
+	name := pdfName("/" + subsetFontName(sys.postScriptName, res.program))
+	descriptor := buildFontDescriptor(descriptorFont, "/FontFile2", fontFileID, true)
+	descriptor["/FontName"] = name
+	descID := d.addObject(descriptor)
 	mapID := d.addObject(buildFlateStream(cidMap))
 
 	out := pdfDict{
 		"/Type":           pdfName("/Font"),
 		"/Subtype":        pdfName("/CIDFontType2"),
-		"/BaseFont":       pdfName("/" + sys.postScriptName),
+		"/BaseFont":       name,
 		"/FontDescriptor": pdfRef{Num: descID},
 		"/CIDToGIDMap":    pdfRef{Num: mapID},
 		"/W":              widths,

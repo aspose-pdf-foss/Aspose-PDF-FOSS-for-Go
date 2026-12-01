@@ -138,6 +138,12 @@ func TestConvertToPDFAEmbedsCompositeFont(t *testing.T) {
 	if w, ok := cid["/W"].(pdfArray); !ok || len(w) == 0 {
 		t.Error("the descendant carries no widths for its CIDs")
 	}
+	// A subset is named one (ISO 32000-1 §9.6.4, GitHub issue #30).
+	for what, v := range map[string]pdfValue{"BaseFont": cid["/BaseFont"], "FontName": desc["/FontName"]} {
+		if n, _ := v.(pdfName); len(n) < 8 || n[7] != '+' {
+			t.Errorf("%s %v carries no subset tag", what, v)
+		}
+	}
 }
 
 // Producers write one CIDFont once and point several Type0 fonts at it. The

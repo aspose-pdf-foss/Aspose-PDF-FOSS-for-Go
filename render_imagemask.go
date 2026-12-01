@@ -33,7 +33,7 @@ func (rd *renderer) drawInlineMask(dict pdfDict, dataVal pdfValue) {
 			// applyFilter has no params, so route through ccittFilter the way
 			// decodeStream does. Scanned-fax Type3 glyph masks use this.
 			params, _ := dict["/DecodeParms"].(pdfDict)
-			if d, err := ccittFilter(data, params, dict); err == nil {
+			if d, err := ccittFilter(data, params, dict, 0); err == nil {
 				data = d
 			}
 		} else if d, err := applyFilter(filter, data); err == nil {
