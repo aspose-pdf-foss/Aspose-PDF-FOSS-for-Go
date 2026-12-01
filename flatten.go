@@ -164,8 +164,7 @@ func (b *fieldBase) Flatten() error {
 // it. Widget annotations (form-field widgets) are skipped — flatten those via
 // (*Document).Flatten or (*Form).Flatten so the /AcroForm is cleaned up too.
 func (c *AnnotationCollection) Flatten() error {
-	c.rebuild()
-	for _, a := range c.items {
+	for _, a := range c.rebuild() {
 		if a.AnnotationType() == AnnotationTypeWidget {
 			continue
 		}

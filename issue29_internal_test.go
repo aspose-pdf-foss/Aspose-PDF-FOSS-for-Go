@@ -102,3 +102,35 @@ func TestIssue29ImportedSizeIsExtent(t *testing.T) {
 		}
 	}
 }
+
+// GitHub issue #29 point 4: Page.Forms and listing annotations wrote to
+// the document while reading; several goroutines raced (go test -race).
+func TestIssue29ConcurrentReads(t *testing.T) {
+	d0 := NewDocument(200, 200)
+	p0 := mustPage(t, d0)
+	if err := p0.AddForm(d0.CreateForm(10, 10), Rectangle{URX: 10, URY: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p0.Annotations().Add(NewTextAnnotation(p0, Point{X: 50, Y: 50})); err != nil {
+		t.Fatal(err)
+	}
+	d := reopenDoc(t, d0)
+	p := mustPage(t, d)
+	done := make(chan bool)
+	for range 4 {
+		go func() {
+			defer func() { done <- true }()
+			for range 50 {
+				_ = p.Forms()
+				_ = p.Annotations().All()
+				_ = p.Annotations().Count()
+			}
+		}()
+	}
+	for range 4 {
+		<-done
+	}
+	if len(p.Forms()) != 1 || p.Annotations().Count() != 1 {
+		t.Errorf("%d forms, %d annotations; want 1 and 1", len(p.Forms()), p.Annotations().Count())
+	}
+}

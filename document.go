@@ -97,6 +97,7 @@ type Document struct {
 	// liveForms are the XForm handles given out (CreateForm, Page.Forms,
 	// ImportForm): their forms survive the cleanup after a text edit.
 	liveForms map[*XForm]struct{}
+	formsMu   sync.Mutex // guards liveForms: Page.Forms is safe from several goroutines
 
 	// signaturesRewritten marks a signed document a conversion has changed: the
 	// next save rewrites the file, which its signatures do not cover.

@@ -40,6 +40,8 @@ func (d *Document) CreateForm(width, height float64) *XForm {
 // trackForm records x as held by the caller: an edit never deletes a form a
 // live handle can place again (ApplyTextChanges' cleanup of forms it cloned).
 func (d *Document) trackForm(x *XForm) *XForm {
+	d.formsMu.Lock()
+	defer d.formsMu.Unlock()
 	if d.liveForms == nil {
 		d.liveForms = map[*XForm]struct{}{}
 	}
@@ -51,6 +53,8 @@ func (d *Document) trackForm(x *XForm) *XForm {
 // everything their resources reach (nested forms, images).
 func (d *Document) liveFormGraph() map[int]bool {
 	keep := map[int]bool{}
+	d.formsMu.Lock()
+	defer d.formsMu.Unlock()
 	for x := range d.liveForms {
 		if x.formID == 0 {
 			continue
