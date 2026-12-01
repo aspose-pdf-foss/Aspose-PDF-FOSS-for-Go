@@ -423,6 +423,11 @@ func (b *fragmentBinding) removal() []QuadPoint {
 // what they draw alike.
 func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, text string, x, y, width, asc, desc float64) (Rectangle, QuadPoint, QuadPoint, ownedPiece, error) {
 	var own ownedPiece
+	// Checked before anything is drawn: the background box went into the
+	// page ahead of AddTextAt's own check (GitHub issue #27).
+	if err := checkFinite("add text at", "position and size", x, y, width, asc, desc, st.angle()); err != nil {
+		return Rectangle{}, QuadPoint{}, QuadPoint{}, own, err
+	}
 	band := glyphBand(x, y, width, st.FontSize, st.angle())
 	box := Rectangle{LLX: x, LLY: y + desc, URX: x + width, URY: y + asc}
 	quad := QuadPoint{X1: box.LLX, Y1: box.URY, X2: box.URX, Y2: box.URY, X3: box.LLX, Y3: box.LLY, X4: box.URX, Y4: box.LLY}

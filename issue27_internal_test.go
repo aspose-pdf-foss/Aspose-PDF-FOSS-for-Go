@@ -125,3 +125,28 @@ func TestIssue27NonFiniteGeometryRefused(t *testing.T) {
 		t.Errorf("refused calls wrote content: %q", after[len(before):])
 	}
 }
+
+// GitHub issue #27, follow-up: AppendText with a background and a
+// non-finite position drew the background before refusing.
+func TestIssue27AppendTextNonFiniteWritesNothing(t *testing.T) {
+	d := NewDocument(595, 842)
+	p := mustPage(t, d)
+	before, err := p.contentStreams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := NewTextFragment("Hi")
+	f.TextState.FontSize = 12
+	f.TextState.BackgroundColor = &Color{R: 1, A: 1}
+	f.Position = Position{XIndent: math.NaN(), YIndent: 100}
+	if err := NewTextBuilder(p).AppendText(f); err == nil {
+		t.Fatal("accepted")
+	}
+	after, err := p.contentStreams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("refused call wrote content: %q", after[len(before):])
+	}
+}
