@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] — 2026-12-01
+
+### Fixed
+
+- **Decoding a stream allocates within about twice its limit on every Go version.** `io.ReadAll` grows its buffer by a quarter at a time before Go 1.26, so reading a Flate stream up to its decode limit allocated several times the limit: an object stream capped at 64 MiB took 791 MB on Go 1.24. Completes GHSA-rjcr-8c3j-4jpm point 2 on Go versions before 1.26.
+
 ## [0.19.0] — 2026-12-01
 
 A security release: two advisories fixed. A form whose `/BBox` named itself crashed `ImportPage`, `WriteTo` and `ConvertToPDFA`, and opening, `ConvertToPDFA`, text extraction, rendering and `TextParagraphAbsorber` could take seconds and gigabytes on small files (GHSA-rjcr-8c3j-4jpm); crafted fonts could crash or hang the font readers, and text under `/ActualText` stayed in the file after `ReplaceText` (GHSA-5497-vcm7-rxqr). Also new: editing found text (links, removal, `ShiftRestOfLine`, paragraph re-wrapping, rotated text), `Document.Language`, and `SubsetFonts` for OpenType-CFF fonts; issues #27 to #30 fixed.
@@ -830,7 +836,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.16.0...v0.17.0
