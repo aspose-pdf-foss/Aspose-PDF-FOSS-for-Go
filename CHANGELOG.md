@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-01
+
+A security release: two advisories fixed. A form whose `/BBox` named itself crashed `ImportPage`, `WriteTo` and `ConvertToPDFA`, and opening, `ConvertToPDFA`, text extraction, rendering and `TextParagraphAbsorber` could take seconds and gigabytes on small files (GHSA-rjcr-8c3j-4jpm); crafted fonts could crash or hang the font readers, and text under `/ActualText` stayed in the file after `ReplaceText` (GHSA-5497-vcm7-rxqr). Also new: editing found text (links, removal, `ShiftRestOfLine`, paragraph re-wrapping, rotated text), `Document.Language`, and `SubsetFonts` for OpenType-CFF fonts; issues #27 to #30 fixed.
+
 ### Changed
 
 - **`TextSegment.Hyperlink` is a `Hyperlink`, not a string** (breaking, `pdf-go-xe2v`). Mirroring Aspose.PDF for .NET, a link is a `*WebHyperlink` (a URI) or a `*LocalHyperlink` (a page of the same document, drawn as a GoTo link to the page's top). Replace `s.Hyperlink = "https://…"` with `s.Hyperlink = asposepdf.NewWebHyperlink("https://…")`.
@@ -826,7 +830,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.15.1...v0.16.0
