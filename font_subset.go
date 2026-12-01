@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"sort"
 )
 
@@ -87,7 +88,7 @@ func subsetTTF(f *ttfFont, used map[uint16]bool) (*subsetResult, error) {
 	newLocaBytes := encodeLocaLong(newLoca)
 	newPost := buildPost30(f)
 
-	program := assembleSFNT(map[string][]byte{
+	tbls := map[string][]byte{
 		"head": newHead,
 		"hhea": newHhea,
 		"maxp": newMaxp,
@@ -95,7 +96,17 @@ func subsetTTF(f *ttfFont, used map[uint16]bool) (*subsetResult, error) {
 		"loca": newLocaBytes,
 		"glyf": newGlyf,
 		"post": newPost,
-	})
+	}
+	// The instruction tables stay: ISO 32000-1 §9.9 requires them in an
+	// embedded program whenever the original has them, and the glyphs kept
+	// call the functions fpgm defines (GitHub issue #30). They do not name
+	// glyph IDs, so renumbering leaves them as they are.
+	for _, tag := range hintingTables {
+		if b := tableSlice(f.data, tables, tag); len(b) > 0 {
+			tbls[tag] = b
+		}
+	}
+	program := assembleSFNT(tbls)
 
 	// CIDToGIDMap: indexed by CID (== original glyph ID), 2 bytes each.
 	maxOld := oldGIDs[len(oldGIDs)-1]
@@ -110,6 +121,26 @@ func subsetTTF(f *ttfFont, used map[uint16]bool) (*subsetResult, error) {
 		oldSize:  len(f.data),
 		newSize:  len(program),
 	}, nil
+}
+
+// hintingTables are the TrueType instruction tables a subset keeps.
+var hintingTables = []string{"cvt ", "fpgm", "prep"}
+
+// subsetFontName prefixes name with a subset tag (ISO 32000-1 §9.6.4): six
+// upper-case letters and a plus sign, taken from a hash of the subset
+// program, so the same subset is named alike in every run and different
+// subsets of one font get different tags (GitHub issue #30). name is the
+// font's own PostScript name, never an already tagged one.
+func subsetFontName(name string, program []byte) string {
+	h := fnv.New64a()
+	_, _ = h.Write(program)
+	v := h.Sum64()
+	tag := make([]byte, 6, 7+len(name))
+	for i := range tag {
+		tag[i] = 'A' + byte(v%26)
+		v /= 26
+	}
+	return string(append(append(tag, '+'), name...))
 }
 
 // readTableDirectory parses an sfnt table directory into tag→record.

@@ -154,7 +154,7 @@ func verticalDoc(t *testing.T, x, y float64, text string) (*Document, *Page) {
 	gf.dict["/Encoding"] = pdfName("/Identity-V")
 	var b strings.Builder
 	for _, r := range text {
-		gid := gf.rf.prog.glyphID(r)
+		gid := testFontGID(t, r)
 		b.WriteByte(byte(gid >> 8))
 		b.WriteByte(byte(gid))
 	}
@@ -207,8 +207,7 @@ func TestVerticalExtractionPositions(t *testing.T) {
 
 func TestVerticalTJAndRendering(t *testing.T) {
 	d, p := verticalDoc(t, 100, 150, "A")
-	gf := d.glyphFontsInUse()[0]
-	gid := gf.rf.prog.glyphID('A')
+	gid := testFontGID(t, 'A')
 	code := string([]byte{byte(gid >> 8), byte(gid)})
 	res := p.pageResources()
 	fonts, _ := resolveRefToDict(d.objects, res["/Font"])
@@ -332,9 +331,8 @@ func TestVerticalBasesReadSingles(t *testing.T) {
 // is, or it stays when it should go.
 func TestRedactVerticalAcrossShowOperators(t *testing.T) {
 	d, p := verticalDoc(t, 100, 180, "A")
-	gf := d.glyphFontsInUse()[0]
 	code := func(r rune) string {
-		g := gf.rf.prog.glyphID(r)
+		g := testFontGID(t, r)
 		return string([]byte{byte(g >> 8), byte(g)})
 	}
 	fonts, _ := resolveRefToDict(d.objects, p.pageResources()["/Font"])
@@ -439,3 +437,19 @@ func TestVerticalFormsPickTheGlyph(t *testing.T) {
 }
 
 func osReadFontForTest() ([]byte, error) { return os.ReadFile(glyphTestFont) }
+
+// testFontGID is r's glyph in glyphTestFont, read from the font file: the
+// embedded program of a CIDFont has no cmap (ISO 32000-1 §9.9), and keeps
+// the file's glyph IDs.
+func testFontGID(t *testing.T, r rune) uint16 {
+	t.Helper()
+	data, err := os.ReadFile(glyphTestFont)
+	if err != nil {
+		t.Skip(err)
+	}
+	f, err := parseTTF(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f.glyphID(r)
+}

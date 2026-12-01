@@ -17,6 +17,27 @@ func buildFontFile2Stream(f *ttfFont) *pdfStream {
 	return buildFontFile2StreamBytes(f.data)
 }
 
+// buildCIDFontFile2Stream is buildFontFile2Stream for a CIDFontType2's
+// program: the cmap table is left out, as with a CIDFont it shall not be
+// present (ISO 32000-1 §9.9, GitHub issue #30); /CIDToGIDMap leads to the
+// glyphs. A simple TrueType font keeps its cmap (buildFontFile2Stream).
+func buildCIDFontFile2Stream(f *ttfFont) *pdfStream {
+	dir, err := readTableDirectory(f.data)
+	if err != nil {
+		return buildFontFile2Stream(f)
+	}
+	if _, ok := dir["cmap"]; !ok {
+		return buildFontFile2Stream(f)
+	}
+	tbls := make(map[string][]byte, len(dir))
+	for tag := range dir {
+		if b := tableSlice(f.data, dir, tag); tag != "cmap" && len(b) > 0 {
+			tbls[tag] = b
+		}
+	}
+	return buildFontFile2StreamBytes(assembleSFNT(tbls))
+}
+
 // buildFontFile2StreamBytes wraps an arbitrary (full or subset) TTF
 // program as a FlateDecode-compressed /FontFile2 stream.
 func buildFontFile2StreamBytes(program []byte) *pdfStream {
@@ -313,7 +334,7 @@ func (d *Document) refreshShapedText() {
 // embedFont adds all required PDF objects for the embedded TTF to doc.objects
 // and returns the object ID of the Type0 font dict.
 func embedFont(d *Document, f *ttfFont) int {
-	fontFile2ID := d.addObject(buildFontFile2Stream(f))
+	fontFile2ID := d.addObject(buildCIDFontFile2Stream(f))
 	descriptor := buildFontDescriptor(f, "/FontFile2", fontFile2ID, true)
 	descriptorID := d.addObject(descriptor)
 
@@ -422,8 +443,16 @@ func (d *Document) SubsetFonts() (int, error) {
 			continue
 		}
 
-		// Replace the embedded font program.
+		// Replace the embedded font program, and name it a subset.
 		d.objects[fontFile2ID].Value = buildFontFile2StreamBytes(res.program)
+		name := pdfName("/" + subsetFontName(ef.ttf.postScriptName, res.program))
+		cidFont["/BaseFont"] = name
+		if fd, ok := resolveRefToDict(d.objects, cidFont["/FontDescriptor"]); ok {
+			fd["/FontName"] = name
+		}
+		if type0, ok := d.objects[ef.fontObjectID].Value.(pdfDict); ok {
+			type0["/BaseFont"] = name
+		}
 
 		// /CIDToGIDMap stream (CID == original GID → subset GID).
 		cidMapID := d.addObject(buildFlateStream(res.cidToGID))
