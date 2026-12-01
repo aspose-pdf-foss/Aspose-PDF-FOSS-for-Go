@@ -274,7 +274,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 		return nil
 	}
 	f := &TextFragment{Text: sm.text}
-	var drawn []QuadPoint
+	var drawn, bands []QuadPoint
 	noEdit := ""
 	var union Rectangle
 	haveUnion := false
@@ -325,12 +325,37 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			if !ok {
 				continue
 			}
-			if math.Abs(g.src.Rotation) > 1 && noEdit == "" {
-				noEdit = fmt.Sprintf("text on a rotated baseline (%.0f degrees)", g.src.Rotation)
-			}
 			// The run's visual left edge on its baseline, for either
 			// direction of text.
-			x := rect.LLX
+			x, y := rect.LLX, g.src.Y
+			length, rot := rect.URX-rect.LLX, 0.0
+			quad := QuadPoint{X1: rect.LLX, Y1: rect.URY, X2: rect.URX, Y2: rect.URY,
+				X3: rect.LLX, Y3: rect.LLY, X4: rect.URX, Y4: rect.LLY}
+			// Upright text may lean by less than the half degree extraction
+			// rounds away; its baseline is where the glyphs are, which on a
+			// long line can be points from the fragment's Y (pdf-go-0g79).
+			yR, lean := y, 0.0
+			if g.src.Rotation == 0 {
+				if _, st, en, ok := matchQuad(frags, sp.m.owner, sp.m.local, sp.m.runeCounts, g.a, g.b); ok && en[0] != st[0] {
+					slope := (en[1] - st[1]) / (en[0] - st[0])
+					y, yR = st[1]+slope*(rect.LLX-st[0]), st[1]+slope*(rect.URX-st[0])
+					// Below a hundredth of a degree (0.17pt over 1000pt) the
+					// text is drawn level, as it was before.
+					if a := math.Atan(slope) * 180 / math.Pi; math.Abs(a) >= 0.01 {
+						lean = a
+					}
+				}
+			}
+			if g.src.Rotation != 0 {
+				// On a rotated baseline the box follows the baseline,
+				// from the first glyph's start (pdf-go-0g79).
+				if q, st, en, ok := matchQuad(frags, sp.m.owner, sp.m.local, sp.m.runeCounts, g.a, g.b); ok {
+					quad, rect, rot = q, quadBounds(q), g.src.Rotation
+					x, y = st[0], st[1]
+					sin, cos := math.Sincos(rot * math.Pi / 180)
+					length = (en[0]-st[0])*cos + (en[1]-st[1])*sin
+				}
+			}
 			// A negative Tf size (or Tz) mirrors the glyphs and reports a
 			// negative effective size; the state carries its magnitude,
 			// as a size to draw with must be positive, so a mirrored run
@@ -340,6 +365,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 				FontSize:        math.Abs(g.src.FontSize),
 				ForegroundColor: copyColor(&g.color),
 				Rotation:        g.src.Rotation,
+				lean:            lean,
 			}
 			foundRunState(&st, g.src.CharSpacing, g.run)
 			if g.src.Bold {
@@ -357,8 +383,8 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 				st.BackgroundColor = backgroundAt(ff, (rect.LLX+rect.URX)/2, (rect.LLY+rect.URY)/2)
 			}
 			seg := &TextSegment{Text: string(g.text), TextState: st,
-				Position: Position{XIndent: x, YIndent: g.src.Y}, Rectangle: rect,
-				glyphX: segmentGlyphX(sp, frags, g.a, g.b)}
+				Position: Position{XIndent: x, YIndent: y}, Rectangle: rect,
+				glyphX: segmentGlyphX(sp, frags, g.a, g.b, x, y, rot)}
 			if len(f.Segments) == 0 {
 				src := *g.src
 				f.X, f.Y, f.FontName, f.FontSize, f.Height = x, src.Y, src.FontName, src.FontSize, src.Height
@@ -374,8 +400,12 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 				}
 			}
 			f.Segments = append(f.Segments, seg)
-			drawn = append(drawn, QuadPoint{X1: rect.LLX, Y1: rect.URY, X2: rect.URX, Y2: rect.URY,
-				X3: rect.LLX, Y3: rect.LLY, X4: rect.URX, Y4: rect.LLY})
+			drawn = append(drawn, quad)
+			if rot == 0 {
+				bands = append(bands, bandBetween(x, y, x+length, yR, g.src.FontSize))
+			} else {
+				bands = append(bands, glyphBand(x, y, length, g.src.FontSize, rot))
+			}
 			if !haveUnion {
 				union, haveUnion = rect, true
 			} else {
@@ -403,7 +433,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 			noEdit = "match spans several pages"
 		}
 	}
-	f.bind = &fragmentBinding{page: pg, drawn: drawn, noEdit: noEdit, found: true, noChar: a.TextEditOptions.NoCharacterAction}
+	f.bind = &fragmentBinding{page: pg, drawn: drawn, bands: bands, noEdit: noEdit, found: true, noChar: a.TextEditOptions.NoCharacterAction}
 	f.ReplaceOptions = a.TextReplaceOptions
 	f.bind.rtlLine = bidiBaseLevel(sm.spans[0].line.Text, false) == 1
 	// The cell of a ruled table the fragment is in bounds its line
@@ -417,7 +447,7 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 	if len(c) == 0 {
 		f.bind.gapLo, f.bind.gapHi = gapBounds(first.line, firstLine.LLX, firstLine.URX)
 	}
-	if len(c) > 0 {
+	if len(c) > 0 && f.Rotation == 0 {
 		b := f.bind
 		b.colLo, b.colHi = c.cell(firstLine.LLX, f.Position.YIndent)
 		if rtl, ok := cellRTL(first.line, b.colLo, b.colHi); ok {
@@ -436,6 +466,8 @@ func (a *TextFragmentAbsorber) build(sm spanMatch, byNum map[int]*Page, fills ma
 					b.full = append([]QuadPoint(nil), b.drawn...)
 				}
 				b.drawn[i] = rectAsQuadPoint(c)
+				bq := &b.bands[i]
+				bq.X1, bq.X3, bq.X2, bq.X4 = c.LLX, c.LLX, c.URX, c.URX
 			}
 		}
 	}
@@ -512,7 +544,11 @@ func descriptorEmbedded(objs map[int]*pdfObject, fd pdfDict) bool {
 // fragments; nil when the positions are unknown, do not increase (a
 // ligature's characters share one glyph) or the line reads right to left.
 // An edit keeping the segment's text and metrics redraws each glyph there.
-func segmentGlyphX(sp *lineSpan, frags []TextFragment, a, b int) []float64 {
+//
+// On a rotated baseline (rot ≠ 0) a position is x0 plus the distance of
+// the glyph's start from (x0, y0) along the baseline: for upright text the
+// same thing as its X.
+func segmentGlyphX(sp *lineSpan, frags []TextFragment, a, b int, x0, y0, rot float64) []float64 {
 	if bidiHasStrongRTL(string(sp.m.text)) {
 		return nil
 	}
@@ -526,10 +562,23 @@ func segmentGlyphX(sp *lineSpan, frags []TextFragment, a, b int) []float64 {
 		}
 		f := &frags[fi]
 		li := sp.m.local[k]
-		if li < 0 || li >= len(f.runeX) || math.Abs(f.Rotation) > 0.5 || f.runeX[li] <= last {
+		if li < 0 || li >= len(f.runeX) {
 			return nil
 		}
-		last = f.runeX[li]
+		pos := f.runeX[li]
+		if rot != 0 {
+			if li >= len(f.runeY) || math.Abs(f.Rotation-rot) > 0.01 {
+				return nil
+			}
+			sin, cos := math.Sincos(rot * math.Pi / 180)
+			pos = x0 + (f.runeX[li]-x0)*cos + (f.runeY[li]-y0)*sin
+		} else if math.Abs(f.Rotation) > 0.5 {
+			return nil
+		}
+		if pos <= last {
+			return nil
+		}
+		last = pos
 		xs = append(xs, last)
 	}
 	return xs

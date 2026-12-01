@@ -31,6 +31,9 @@ type TextFragment struct {
 	// count of Text). Unexported: used by SearchText for precise sub-fragment
 	// match rectangles. Empty when positions were not recorded.
 	runeX []float64
+	// runeY holds each rune's start Y alongside runeX: on a rotated
+	// baseline a glyph's start is (runeX, runeY).
+	runeY []float64
 	// runeColor holds each rune's fill colour when it changes inside the
 	// fragment (nil otherwise: every rune has Color). Unexported: the
 	// TextFragmentAbsorber splits segments by it.
@@ -219,7 +222,107 @@ func chainRotatedFragments(frags []textFragment) (chains [][]textFragment, rest 
 		cur = append(cur, f)
 	}
 	flush()
-	return chains, rest
+	return joinRotatedRuns(chains, rest)
+}
+
+// joinRotatedRuns joins a rotated run an edit drew (a fragment in a
+// /AsposeTextEdit section, textEditTag) into the line it continues on its
+// baseline: chaining goes by drawing order, and an edit draws its new text
+// after the page's own, so the edited line read backwards. Runs join in
+// order along the baseline when turned alike (within a degree), set within
+// half an em across it, sized within a fifth, each starting at most an em
+// past where those before it end (a longer replacement may overlap what
+// follows), and one of each joined pair drawn by an edit; a run starting
+// within half an em of the one before it (overprinted text) starts a line
+// of its own. Pages no edit drew on are left as chaining made them.
+func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFragment, []textFragment) {
+	type run struct {
+		frags         []textFragment
+		rot, em       float64
+		along, across float64
+		edited        bool
+	}
+	var runs []run
+	kept := rest[:0:0]
+	add := func(fs []textFragment) {
+		f := fs[0]
+		sin, cos := math.Sincos(f.rotation * math.Pi / 180)
+		r := run{frags: fs, rot: f.rotation, em: f.fontSize,
+			along: f.x*cos + f.y*sin, across: f.y*cos - f.x*sin}
+		for i := range fs {
+			r.edited = r.edited || fs[i].edited
+		}
+		runs = append(runs, r)
+	}
+	for _, c := range chains {
+		add(c)
+	}
+	for _, f := range rest {
+		if f.text.Len() > 0 && math.Abs(f.rotation) > 1 && f.fontSize > 0 {
+			add([]textFragment{f})
+		} else {
+			kept = append(kept, f)
+		}
+	}
+	anyEdited := false
+	for _, r := range runs {
+		anyEdited = anyEdited || r.edited
+	}
+	if len(runs) < 2 || !anyEdited {
+		return chains, rest
+	}
+	used := make([]bool, len(runs))
+	var out [][]textFragment
+	for i := range runs {
+		if used[i] {
+			continue
+		}
+		used[i] = true
+		group := []int{i}
+		base := runs[i]
+		sin, cos := math.Sincos(base.rot * math.Pi / 180)
+		for j := i + 1; j < len(runs); j++ {
+			r := runs[j]
+			if used[j] || math.Abs(math.Mod(r.rot-base.rot+540, 360)-180) > 1 || math.Abs(r.em-base.em) > 0.2*base.em {
+				continue
+			}
+			f := r.frags[0]
+			if math.Abs((f.y*cos-f.x*sin)-base.across) > 0.5*base.em {
+				continue
+			}
+			used[j] = true
+			group = append(group, j)
+		}
+		along := func(k int) float64 {
+			f := runs[k].frags[0]
+			return f.x*cos + f.y*sin
+		}
+		sort.SliceStable(group, func(a, b int) bool { return along(group[a]) < along(group[b]) })
+		var line []textFragment
+		prev, end := math.Inf(-1), math.Inf(-1)
+		lastEdited := false
+		for _, k := range group {
+			if len(line) > 0 && (along(k) < prev+0.5*base.em || along(k) > end+base.em ||
+				!(runs[k].edited || lastEdited)) {
+				out = append(out, line)
+				line, end = nil, math.Inf(-1)
+			}
+			line = append(line, runs[k].frags...)
+			prev, lastEdited = along(k), runs[k].edited
+			last := runs[k].frags[len(runs[k].frags)-1]
+			end = math.Max(end, last.endX*cos+last.endY*sin)
+		}
+		out = append(out, line)
+	}
+	var chainsOut [][]textFragment
+	for _, l := range out {
+		if len(l) > 1 {
+			chainsOut = append(chainsOut, l)
+		} else {
+			kept = append(kept, l...)
+		}
+	}
+	return chainsOut, kept
 }
 
 // baselineGap splits the step from a fragment's end point to the next
@@ -345,6 +448,7 @@ func lineFromOrdered(frags []textFragment) TextLine {
 			Color:       Color{R: f.colorR, G: f.colorG, B: f.colorB, A: 1},
 			Rotation:    f.rotation,
 			runeX:       f.runeX,
+			runeY:       f.runeY,
 			runeColor:   f.runeColor,
 			runeHidden:  f.runeHidden,
 			runeRef:     f.runeRef,

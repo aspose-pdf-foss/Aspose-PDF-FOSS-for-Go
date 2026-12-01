@@ -121,3 +121,40 @@ func TestSteepTextWordGap(t *testing.T) {
 		t.Errorf("lines = %q, want [\"Up word\"]", got)
 	}
 }
+
+// TestRotatedShadowStaysSeparate: the same rotated words drawn twice a point
+// apart (a shadow) stay two lines rather than interleaving.
+func TestRotatedShadowStaysSeparate(t *testing.T) {
+	content := "BT /F1 24 Tf 0 1 -1 0 100 100 Tm (Shadow) Tj ET " +
+		"BT /F1 24 Tf 0 1 -1 0 101 101 Tm (Shadow) Tj ET "
+	lines, err := curvedPage(t, content).ExtractTextWithLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range lines {
+		got = append(got, l.Text)
+	}
+	if len(lines) != 2 || got[0] != "Shadow" || got[1] != "Shadow" {
+		t.Errorf("lines = %q, want two lines of Shadow", got)
+	}
+}
+
+// TestRotatedOutOfOrderUneditedStaysApart: rotated runs on one baseline
+// drawn out of order join only where an edit drew one of them; a page no
+// edit touched reads as chaining in drawing order made it (pdf-go-0g79).
+func TestRotatedOutOfOrderUneditedStaysApart(t *testing.T) {
+	content := "BT /F1 24 Tf 0 1 -1 0 100 130 Tm (Cd) Tj ET " +
+		"BT /F1 24 Tf 0 1 -1 0 100 100 Tm (Ab) Tj ET "
+	lines, err := curvedPage(t, content).ExtractTextWithLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 {
+		var got []string
+		for _, l := range lines {
+			got = append(got, l.Text)
+		}
+		t.Errorf("lines = %q, want two", got)
+	}
+}

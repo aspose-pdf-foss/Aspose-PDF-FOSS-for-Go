@@ -202,9 +202,11 @@ func TestAppendTextRotation(t *testing.T) {
 	p := mustPage(t, d)
 	f := NewTextFragment("a")
 	f.TextState.Rotation = 90
-	f.Segments = append(f.Segments, NewTextSegment("b"))
-	if err := NewTextBuilder(p).AppendText(f); err == nil {
-		t.Fatal("rotated multi-segment accepted")
+	b := NewTextSegment("b")
+	b.TextState.Rotation = 45
+	f.Segments = append(f.Segments, b)
+	if err := NewTextBuilder(p).AppendText(f); err == nil || !strings.Contains(err.Error(), "different rotations") {
+		t.Fatalf("segments turned differently: %v, want a refusal", err)
 	}
 	g := NewTextFragment("rot")
 	g.TextState.Rotation = 90
@@ -212,15 +214,23 @@ func TestAppendTextRotation(t *testing.T) {
 	if err := NewTextBuilder(p).AppendText(g); err != nil {
 		t.Fatalf("single rotated: %v", err)
 	}
-	// a rotated segment's background is not painted as an upright box
+	// A rotated segment's background is turned with it: at 90 degrees it
+	// lies along the baseline, which runs up the page, and covers the side
+	// below the baseline (+x) but not the space before the text starts.
 	img, err := p.RenderImage(RenderOptions{DPI: 72})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := g.Segments[0].Rectangle
-	cx, cy := int((r.LLX+r.URX)/2), int(841.89-(r.LLY+r.URY)/2)
-	if cr, cg, _, _ := img.At(cx, cy).RGBA(); cr > 0xC000 && cg < 0x4000 {
-		t.Fatal("rotated segment painted an upright background box")
+	pos, r := g.Segments[0].Position, g.Segments[0].Rectangle
+	red := func(x, y float64) bool {
+		cr, cg, _, _ := img.At(int(x), int(841.89-y)).RGBA()
+		return cr > 0xC000 && cg < 0x4000
+	}
+	if !red(pos.XIndent+1.5, (r.LLY+r.URY)/2) {
+		t.Error("rotated segment's background not painted along its baseline")
+	}
+	if red(pos.XIndent+1.5, r.LLY-3) {
+		t.Error("rotated segment's background painted before the text starts")
 	}
 	if err := NewTextBuilder(p).AppendText(nil); err == nil {
 		t.Fatal("nil fragment accepted")
@@ -354,5 +364,34 @@ func TestAppendTextAdvanceMatchesDrawing(t *testing.T) {
 	// and the third segment, scaled to 50%, ends before the unscaled width would
 	if c.URX-c.LLX > 0.75*(w1-1.5*5) {
 		t.Fatalf("segment 3 not scaled: width %v", c.URX-c.LLX)
+	}
+}
+
+// A rotated fragment's segments follow one another along its baseline.
+func TestAppendTextRotatedSegments(t *testing.T) {
+	d := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d)
+	f := &TextFragment{Position: Position{XIndent: 200, YIndent: 300}, TextState: TextState{Rotation: 90}}
+	first := NewTextSegment("first ")
+	first.TextState.Font = FontHelvetica
+	second := NewTextSegment("second")
+	second.TextState.Font = FontTimesBold
+	f.Segments = []*TextSegment{first, second}
+	if err := NewTextBuilder(p).AppendText(f); err != nil {
+		t.Fatal(err)
+	}
+	w, err := TextState{Font: FontHelvetica, FontSize: 12}.MeasureString("first ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pos := f.Segments[1].Position; math.Abs(pos.XIndent-200) > 0.5 || math.Abs(pos.YIndent-(300+w)) > 0.5 {
+		t.Errorf("second segment at %+v, want (200, %.2f)", pos, 300+w)
+	}
+	txt, err := mustPage(t, reopenDoc(t, d)).ExtractText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(txt, "first second") {
+		t.Errorf("page reads %q", txt)
 	}
 }

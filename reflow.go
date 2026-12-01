@@ -568,7 +568,7 @@ func (lay *reflowLayout) draw(p *Page) ([]QuadPoint, error) {
 				// own it has no context to be mirrored by.
 				text = mirrorBrackets(text)
 			}
-			_, quad, _, err := drawTextPiece(p, r.st.resolved(), lay.styles[pc.run], nil, text, x, baseline, pc.w, lay.asc[pc.run], lay.desc[pc.run])
+			_, quad, _, _, err := drawTextPiece(p, r.st.resolved(), lay.styles[pc.run], nil, text, x, baseline, pc.w, lay.asc[pc.run], lay.desc[pc.run])
 			if err != nil {
 				return nil, err
 			}
@@ -691,7 +691,7 @@ func applyReflowToPage(p *Page, matches []replaceMatch, replacement string, lay 
 			}
 		}
 	}
-	data, err := stripTextInRegions(p, regions, nil)
+	data, err := stripTextInRegions(p, regions, nil, nil)
 	if err != nil {
 		return 0, err
 	}

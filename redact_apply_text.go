@@ -2,7 +2,11 @@
 
 package asposepdf
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+	"unicode"
+)
 
 // rewriteTextOperatorsInStream removes glyphs whose test point falls
 // inside any region from text-rendering operators (Tj, TJ, ', "),
@@ -159,7 +163,7 @@ import "fmt"
 // resolves as known (font.go's resolveFont), instead of being refused
 // by the unknown-font check below.
 func rewriteTextOperatorsInStream(data []byte, regions []QuadPoint, fontMap map[string]fontInfo, objects map[int]*pdfObject, resources pdfDict, initial *textGState) ([]byte, error) {
-	return rewriteTextOperatorsHidden(data, regions, nil, fontMap, objects, resources, initial)
+	return rewriteTextOperatorsHidden(data, regions, nil, nil, fontMap, objects, resources, initial)
 }
 
 // rewriteTextOperatorsHidden is rewriteTextOperatorsInStream that also
@@ -167,8 +171,8 @@ func rewriteTextOperatorsInStream(data []byte, regions []QuadPoint, fontMap map[
 // leaves those it shows (pdf-go-64zt): beyond a table cell's rule a match's
 // hidden glyphs go while the next cell's own glyphs drawn there stay. Only a
 // page's content passes hiddenOnly (the clip is tracked in page space).
-func rewriteTextOperatorsHidden(data []byte, regions, hiddenOnly []QuadPoint, fontMap map[string]fontInfo, objects map[int]*pdfObject, resources pdfDict, initial *textGState) ([]byte, error) {
-	if len(regions) == 0 && len(hiddenOnly) == 0 {
+func rewriteTextOperatorsHidden(data []byte, regions, hiddenOnly, keepSpace []QuadPoint, fontMap map[string]fontInfo, objects map[int]*pdfObject, resources pdfDict, initial *textGState) ([]byte, error) {
+	if len(regions) == 0 && len(hiddenOnly) == 0 && len(keepSpace) == 0 {
 		return data, nil
 	}
 
@@ -444,6 +448,7 @@ func rewriteTextOperatorsHidden(data []byte, regions, hiddenOnly []QuadPoint, fo
 					ctm:        ctm,
 					rise:       rise,
 					hiddenOnly: hiddenOnly,
+					keepSpace:  keepSpace,
 					clip:       &clipT,
 				}
 				newOps, totalAdvance, dropped, err := filterTjString(op.Operands[0], state, regions)
@@ -473,6 +478,7 @@ func rewriteTextOperatorsHidden(data []byte, regions, hiddenOnly []QuadPoint, fo
 					ctm:        ctm,
 					rise:       rise,
 					hiddenOnly: hiddenOnly,
+					keepSpace:  keepSpace,
 					clip:       &clipT,
 				}
 				newOps, totalAdvance, dropped, err := filterTJArray(op.Operands[0], state, regions)
@@ -506,6 +512,7 @@ func rewriteTextOperatorsHidden(data []byte, regions, hiddenOnly []QuadPoint, fo
 					ctm:        ctm,
 					rise:       rise,
 					hiddenOnly: hiddenOnly,
+					keepSpace:  keepSpace,
 					clip:       &clipT,
 				}
 				newOps, totalAdvance, dropped, err := filterTjString(op.Operands[0], state, regions)
@@ -541,6 +548,7 @@ func rewriteTextOperatorsHidden(data []byte, regions, hiddenOnly []QuadPoint, fo
 					ctm:        ctm,
 					rise:       rise,
 					hiddenOnly: hiddenOnly,
+					keepSpace:  keepSpace,
 					clip:       &clipT,
 				}
 				newOps, totalAdvance, dropped, err := filterTjString(op.Operands[2], state, regions)
@@ -754,12 +762,20 @@ type glyphFilterState struct {
 	// (rewriteTextOperatorsHidden); nil for every other caller.
 	hiddenOnly []QuadPoint
 	clip       *clipTracker
+	// keepSpace are regions whose white-space glyphs stay (an edited
+	// fragment with no white space of its own: a space set over its first
+	// glyph, as OCR layers do, is its neighbour's); nil for other callers.
+	keepSpace []QuadPoint
 }
 
 // drops reports whether the glyph at page point (x, y) is removed: inside
-// regions, or inside hiddenOnly and hidden by the clip.
-func (st glyphFilterState) drops(x, y float64, regions []QuadPoint) bool {
+// regions, inside keepSpace unless it is white space, or inside hiddenOnly
+// and hidden by the clip.
+func (st glyphFilterState) drops(x, y float64, regions []QuadPoint, space bool) bool {
 	if pointInAnyQuad(x, y, regions) {
+		return true
+	}
+	if !space && pointInAnyQuad(x, y, st.keepSpace) {
 		return true
 	}
 	return len(st.hiddenOnly) > 0 && st.clip != nil && st.clip.hides(x, y) && pointInAnyQuad(x, y, st.hiddenOnly)
@@ -888,7 +904,7 @@ func filterTjStringSingleByte(s string, state glyphFilterState, regions []QuadPo
 		// Glyph center in text space: (runningX + adv/2, 0).
 		cx := runningX + adv/2.0
 		ux, uy := matApplyPoint(matMul(state.tm, state.ctm), cx, state.rise)
-		dropped := state.drops(ux, uy, regions)
+		dropped := state.drops(ux, uy, regions, state.font.spaceCode(uint16(code), uint16(code), true))
 
 		glyphs[i] = singleByteGlyph{code: code, advance: adv, dropped: dropped}
 		runningX += adv
@@ -1043,11 +1059,11 @@ func decodeCIDGlyphs(s string, state glyphFilterState, localTM [6]float64, regio
 
 	if state.font.cidCMap != nil {
 		for len(b) > 0 {
-			_, cid, n := state.font.cidCMap.next(b)
+			code, cid, n := state.font.cidCMap.next(b)
 			adv := glyphAdvanceCID(state.font, cid, n, state.fontSize, state.charSpace, state.wordSpace, state.horizScale)
 			cx := runningX + adv/2.0
 			ux, uy := glyphCentre(state.font, matMul(localTM, state.ctm), cx, state.rise)
-			dropped := state.drops(ux, uy, regions)
+			dropped := state.drops(ux, uy, regions, state.font.spaceCode(uint16(code), cid, n == 1))
 			glyphs = append(glyphs, cidGlyph{raw: b[:n], advance: adv, dropped: dropped})
 			runningX += adv
 			totalAdvance += adv
@@ -1061,7 +1077,7 @@ func decodeCIDGlyphs(s string, state glyphFilterState, localTM [6]float64, regio
 		adv := glyphAdvanceCID(state.font, cid, 2, state.fontSize, state.charSpace, state.wordSpace, state.horizScale)
 		cx := runningX + adv/2.0
 		ux, uy := glyphCentre(state.font, matMul(localTM, state.ctm), cx, state.rise)
-		dropped := state.drops(ux, uy, regions)
+		dropped := state.drops(ux, uy, regions, state.font.spaceCode(cid, cid, false))
 		glyphs = append(glyphs, cidGlyph{raw: b[i : i+2], advance: adv, dropped: dropped})
 		runningX += adv
 		totalAdvance += adv
@@ -1201,7 +1217,7 @@ func filterTJArray(operand pdfValue, state glyphFilterState, regions []QuadPoint
 					adv := glyphAdvance(state.font, code, state.fontSize, state.charSpace, state.wordSpace, state.horizScale)
 					cx := lx + adv/2.0
 					ux, uy := matApplyPoint(matMul(localTM, state.ctm), cx, state.rise)
-					dropped := state.drops(ux, uy, regions)
+					dropped := state.drops(ux, uy, regions, state.font.spaceCode(uint16(code), uint16(code), true))
 					glyphs = append(glyphs, singleByteGlyph{code: code, advance: adv, dropped: dropped})
 					lx += adv
 					stringAdvance += adv
@@ -1369,20 +1385,70 @@ func advanceOnlyTJ(advance float64, state glyphFilterState) []contentOp {
 	return []contentOp{{Operator: "TJ", Operands: []pdfValue{pdfArray{-advance * 1000 / unit}}}}
 }
 
-// pointInAnyQuad reports whether (x, y) lies inside the axis-aligned
-// bounding box of any quad in regions. Acceptable for the MVP since
-// redact quads are typically rectangular.
+// pointInAnyQuad reports whether (x, y) lies inside any quad in regions
+// (boundary included). A quad is the convex polygon UL, UR, LR, LL; a
+// removal region on a rotated baseline is not its bounding box.
 func pointInAnyQuad(x, y float64, regions []QuadPoint) bool {
 	for _, q := range regions {
-		minX := minF(minF(q.X1, q.X2), minF(q.X3, q.X4))
-		maxX := maxF(maxF(q.X1, q.X2), maxF(q.X3, q.X4))
-		minY := minF(minF(q.Y1, q.Y2), minF(q.Y3, q.Y4))
-		maxY := maxF(maxF(q.Y1, q.Y2), maxF(q.Y3, q.Y4))
-		if x >= minX && x <= maxX && y >= minY && y <= maxY {
+		if pointInQuad(x, y, q) {
 			return true
 		}
 	}
 	return false
+}
+
+// pointInQuad reports whether (x, y) lies inside q, boundary included.
+// Producers write the four points in more than one order — Acrobat's
+// UL, UR, LL, LR, and the counter-clockwise order ISO 32000-1 Table 179's
+// text gives — so the polygon is whichever cyclic order of them is convex;
+// four points with none (collinear, or one inside the others) fall back to
+// their bounding box, the test this replaced.
+func pointInQuad(x, y float64, q QuadPoint) bool {
+	pts := [4][2]float64{{q.X1, q.Y1}, {q.X2, q.Y2}, {q.X3, q.Y3}, {q.X4, q.Y4}}
+	for _, ord := range [3][4]int{{0, 1, 3, 2}, {0, 1, 2, 3}, {0, 2, 1, 3}} {
+		var poly [4][2]float64
+		for k, i := range ord {
+			poly[k] = pts[i]
+		}
+		if inside, convex := pointInConvex(x, y, poly); convex {
+			return inside
+		}
+	}
+	minX := minF(minF(q.X1, q.X2), minF(q.X3, q.X4))
+	maxX := maxF(maxF(q.X1, q.X2), maxF(q.X3, q.X4))
+	minY := minF(minF(q.Y1, q.Y2), minF(q.Y3, q.Y4))
+	maxY := maxF(maxF(q.Y1, q.Y2), maxF(q.Y3, q.Y4))
+	return x >= minX && x <= maxX && y >= minY && y <= maxY
+}
+
+// pointInConvex reports whether poly, in this order, is a convex polygon
+// with area (every turn the same way) and, when it is, whether (x, y) lies
+// on the inner side of every edge or on one.
+func pointInConvex(x, y float64, poly [4][2]float64) (inside, convex bool) {
+	const eps = 1e-9
+	turn := 0.0
+	for i := 0; i < 4; i++ {
+		a, b, c := poly[i], poly[(i+1)%4], poly[(i+2)%4]
+		cr := (b[0]-a[0])*(c[1]-b[1]) - (b[1]-a[1])*(c[0]-b[0])
+		if math.Abs(cr) <= eps {
+			continue
+		}
+		if turn != 0 && (cr > 0) != (turn > 0) {
+			return false, false
+		}
+		turn = cr
+	}
+	if turn == 0 {
+		return false, false
+	}
+	for i := 0; i < 4; i++ {
+		a, b := poly[i], poly[(i+1)%4]
+		c := (b[0]-a[0])*(y-a[1]) - (b[1]-a[1])*(x-a[0])
+		if (turn > 0 && c < -eps) || (turn < 0 && c > eps) {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 func minF(a, b float64) float64 {
@@ -1397,4 +1463,26 @@ func maxF(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// spaceCode reports whether a glyph shows white space: code is the
+// character code, cid the CID a composite font gives it, single whether the
+// font is single-byte (or the code one byte long in a mixed CMap).
+func (fi *fontInfo) spaceCode(code, cid uint16, single bool) bool {
+	if fi == nil {
+		return false
+	}
+	if r, ok := fi.toUnicode[code]; ok {
+		return unicode.IsSpace(r)
+	}
+	if fi.isType0 {
+		if r, ok := fi.cidToUni[cid]; ok {
+			return unicode.IsSpace(r)
+		}
+		return single && code == 0x20
+	}
+	if code < 256 {
+		return unicode.IsSpace(fi.encoding[code])
+	}
+	return false
 }

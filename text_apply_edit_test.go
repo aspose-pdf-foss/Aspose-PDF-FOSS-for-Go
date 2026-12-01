@@ -218,13 +218,14 @@ func TestApplyRotatedRefused(t *testing.T) {
 	d := openBytes(t, src)
 	before := writeBytes(t, openBytes(t, src))
 	tilt := absorbOne(t, d, "tilted")
-	tilt.TextState.FontSize = 20
+	tilt.ReplaceOptions.Adjustment = ReplaceAdjustmentShiftRestOfLine
+	tilt.Text = "slanted"
 	err := d.ApplyTextChanges()
 	if err == nil || !strings.Contains(err.Error(), "page 1") || !strings.Contains(err.Error(), `"tilted"`) ||
 		!strings.Contains(err.Error(), "rotated") {
 		t.Fatalf("err %v", err)
 	}
-	tilt.TextState = copyState(tilt.bind.snap.state)
+	tilt.Text = "tilted"
 	if !bytes.Equal(writeBytes(t, d), before) {
 		t.Fatal("refused edit changed the page")
 	}

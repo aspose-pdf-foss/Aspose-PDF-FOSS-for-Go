@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"unicode/utf8"
@@ -513,7 +514,73 @@ func searchLine(line *TextLine, re *regexp.Regexp, pageNum int) []TextMatch {
 // fragment falls back to the fragment end (X+Width). When runeX is absent the
 // extent is interpolated uniformly from the fragment width. Inserted-space
 // runes (owner < 0) contribute nothing.
+// matchQuad is matchRect for text on a rotated baseline: the text box of
+// runes r0..r1 along the baseline, from the first glyph's start to the end of
+// the last (the next glyph's start, or the fragment's end), descender to
+// ascender across it, turned by the first fragment's Rotation; start and end
+// are the baseline's ends. ok is false when no rune has a fragment.
+func matchQuad(frags []TextFragment, owner, local, runeCounts []int, r0, r1 int) (q QuadPoint, start, end [2]float64, ok bool) {
+	var first *TextFragment
+	var height, descent, sin, cos, lo, hi float64
+	for k := r0; k < r1 && k < len(owner); k++ {
+		fi := owner[k]
+		if fi < 0 || runeCounts[fi] <= 0 {
+			continue
+		}
+		f := &frags[fi]
+		n, li := runeCounts[fi], local[k]
+		at := func(i int) [2]float64 {
+			if i >= n {
+				return [2]float64{f.X + f.Width, f.endY}
+			}
+			if len(f.runeX) == n && len(f.runeY) == n {
+				return [2]float64{f.runeX[i], f.runeY[i]}
+			}
+			t := float64(i) / float64(n)
+			return [2]float64{f.X + t*f.Width, f.Y + t*(f.endY-f.Y)}
+		}
+		if first == nil {
+			first = f
+			height, descent = f.Height, f.descent
+			sin, cos = math.Sincos(f.Rotation * math.Pi / 180)
+			lo, hi = math.Inf(1), math.Inf(-1)
+		}
+		height = math.Max(height, f.Height)
+		descent = math.Min(descent, f.descent)
+		// The run's ends along the baseline, whatever order its runes
+		// come in: a right-to-left run's first rune is its far end.
+		for _, pt := range [2][2]float64{at(li), at(li + 1)} {
+			if t := pt[0]*cos + pt[1]*sin; t < lo {
+				lo, start = t, pt
+			}
+			if t := pt[0]*cos + pt[1]*sin; t > hi {
+				hi, end = t, pt
+			}
+		}
+	}
+	if first == nil {
+		return QuadPoint{}, start, end, false
+	}
+	length := hi - lo
+	x0, y0 := start[0], start[1]
+	q = QuadPoint{X1: x0, Y1: y0 + descent + height, X2: x0 + length, Y2: y0 + descent + height,
+		X3: x0, Y3: y0 + descent, X4: x0 + length, Y4: y0 + descent}
+	return rotateQuad(q, x0, y0, first.Rotation), start, end, true
+}
+
 func matchRect(frags []TextFragment, owner, local, runeCounts []int, r0, r1 int) (Rectangle, bool) {
+	// Text turned more than a degree is measured along its baseline: X
+	// alone says nothing about vertical text (pdf-go-0g79).
+	for k := r0; k < r1 && k < len(owner); k++ {
+		if fi := owner[k]; fi >= 0 {
+			if math.Abs(frags[fi].Rotation) > 1 {
+				if q, _, _, ok := matchQuad(frags, owner, local, runeCounts, r0, r1); ok {
+					return quadBounds(q), true
+				}
+			}
+			break
+		}
+	}
 	var (
 		minX, minY, maxX, maxY float64
 		found                  bool

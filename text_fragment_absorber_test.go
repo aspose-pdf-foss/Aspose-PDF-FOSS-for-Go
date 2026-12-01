@@ -3,6 +3,7 @@
 package asposepdf
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -155,7 +156,9 @@ func TestAbsorberColors(t *testing.T) {
 	}
 }
 
-func TestAbsorberRotatedNotEditable(t *testing.T) {
+// Text on a rotated baseline is found where it starts, and its text can be
+// changed (pdf-go-0g79).
+func TestAbsorberRotatedEditable(t *testing.T) {
 	d := NewDocumentFromFormat(PageFormatA4)
 	p := mustPage(t, d)
 	f := NewTextFragment("tilted")
@@ -164,12 +167,29 @@ func TestAbsorberRotatedNotEditable(t *testing.T) {
 	if err := NewTextBuilder(p).AppendText(f); err != nil {
 		t.Fatal(err)
 	}
+	d = reopenDoc(t, d)
 	a := NewTextFragmentAbsorber("tilted")
-	if err := a.Visit(mustPage(t, reopenDoc(t, d))); err != nil {
+	if err := a.Visit(mustPage(t, d)); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.TextFragments()) != 1 || a.TextFragments()[0].bind.noEdit == "" {
-		t.Fatal("rotated match not flagged")
+	if len(a.TextFragments()) != 1 {
+		t.Fatalf("%d matches", len(a.TextFragments()))
+	}
+	g := a.TextFragments()[0]
+	if g.bind.noEdit != "" {
+		t.Fatalf("rotated match not editable: %s", g.bind.noEdit)
+	}
+	if math.Abs(g.Position.XIndent-200) > 0.5 || math.Abs(g.Position.YIndent-400) > 0.5 {
+		t.Errorf("position %+v, want (200, 400)", g.Position)
+	}
+	g.Text = "slanted"
+	out := reopenDoc(t, d)
+	h := absorbOne(t, out, "slanted")
+	if math.Abs(h.Rotation-45) > 0.5 || math.Abs(h.Position.XIndent-200) > 0.5 || math.Abs(h.Position.YIndent-400) > 0.5 {
+		t.Errorf("redrawn at %+v, %.2f degrees", h.Position, h.Rotation)
+	}
+	if n := absorbCount(t, out, "tilted"); n != 0 {
+		t.Errorf("old text found %d times", n)
 	}
 }
 

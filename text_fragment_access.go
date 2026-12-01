@@ -76,6 +76,7 @@ func (f *TextFragment) CloneWithSegments() *TextFragment {
 		c.ReplaceOptions.Rectangle = &rc
 	}
 	c.runeX = append([]float64(nil), f.runeX...)
+	c.runeY = append([]float64(nil), f.runeY...)
 	c.runeColor = append([]Color(nil), f.runeColor...)
 	c.runeHidden = append([]bool(nil), f.runeHidden...)
 	c.runeRef = append([]int(nil), f.runeRef...)

@@ -59,3 +59,44 @@ func TestRedactionKeepsFollowingTextInPlace(t *testing.T) {
 		})
 	}
 }
+
+// A removal region is the quad itself: a point in the corner of a rotated
+// quad's bounding box but outside the quad is not in it (pdf-go-0g79).
+func TestPointInAnyQuadRotated(t *testing.T) {
+	sq := QuadPoint{X1: 45, Y1: 55, X2: 55, Y2: 55, X3: 45, Y3: 45, X4: 55, Y4: 45}
+	rot := []QuadPoint{rotateQuad(sq, 50, 50, 45)}
+	if !pointInAnyQuad(50, 50, rot) {
+		t.Error("centre of a rotated quad not inside")
+	}
+	if pointInAnyQuad(50+4.9, 50+4.9, rot) {
+		t.Error("a corner of the rotated quad's bounding box counted as inside")
+	}
+	up := []QuadPoint{sq}
+	for _, p := range [][2]float64{{45, 55}, {55, 55}, {45, 45}, {55, 45}, {50, 50}} {
+		if !pointInAnyQuad(p[0], p[1], up) {
+			t.Errorf("(%v, %v) of an upright quad not inside", p[0], p[1])
+		}
+	}
+	if pointInAnyQuad(55.01, 50, up) {
+		t.Error("a point beyond an upright quad counted as inside")
+	}
+}
+
+// Quad points as ISO 32000-1 Table 179's text gives them — counter-
+// clockwise, LL LR UR UL — and as Acrobat writes them — UL UR LL LR — are
+// the same region.
+func TestPointInAnyQuadVertexOrder(t *testing.T) {
+	ccw := []QuadPoint{{X1: 0, Y1: 0, X2: 10, Y2: 0, X3: 10, Y3: 10, X4: 0, Y4: 10}}
+	z := []QuadPoint{{X1: 0, Y1: 10, X2: 10, Y2: 10, X3: 0, Y3: 0, X4: 10, Y4: 0}}
+	for _, p := range [][2]float64{{5, 2.5}, {5, 7.5}, {1, 1}, {9, 9}} {
+		if !pointInAnyQuad(p[0], p[1], ccw) {
+			t.Errorf("(%v, %v) not in a counter-clockwise quad", p[0], p[1])
+		}
+		if !pointInAnyQuad(p[0], p[1], z) {
+			t.Errorf("(%v, %v) not in a Z-ordered quad", p[0], p[1])
+		}
+	}
+	if pointInAnyQuad(11, 5, ccw) {
+		t.Error("a point outside counted as inside")
+	}
+}

@@ -75,6 +75,10 @@ func NewTextBuilder(p *Page) *TextBuilder { return &TextBuilder{page: p} }
 type fragmentBinding struct {
 	page  *Page
 	drawn []QuadPoint
+	// bands, parallel to drawn, are each segment's glyph band (glyphBand):
+	// the region its glyphs are removed by. nil for a binding that has none,
+	// which is then removed by drawn.
+	bands []QuadPoint
 	snap  fragmentSnapshot
 	// noEdit, when set, is why edits to this fragment must be refused (a
 	// found fragment on a rotated baseline).
@@ -320,43 +324,136 @@ func quadBounds(q QuadPoint) Rectangle {
 	return r
 }
 
+// glyph band extent across the baseline, in units of the font size: the
+// content rewriter tests a glyph at its advance centre on the baseline
+// (raised by Ts, which extraction does not see), so a band from just below
+// the baseline to half an em above it holds every glyph of its line and no
+// glyph of a line set at the tightest pitch found in practice.
+const (
+	bandBelow = 0.25
+	bandAbove = 0.5
+)
+
+// glyphBand is the region a run's glyphs are removed by: from (x0, y0) on
+// the baseline for length along it, bandBelow·size below to bandAbove·size
+// above, rotated by rotation degrees about (x0, y0).
+func glyphBand(x0, y0, length, size, rotation float64) QuadPoint {
+	size = math.Abs(size)
+	q := QuadPoint{X1: x0, Y1: y0 + bandAbove*size, X2: x0 + length, Y2: y0 + bandAbove*size,
+		X3: x0, Y3: y0 - bandBelow*size, X4: x0 + length, Y4: y0 - bandBelow*size}
+	if rotation != 0 {
+		q = rotateQuad(q, x0, y0, rotation)
+	}
+	return q
+}
+
+// bandBetween is the glyph band of a baseline from (x0, y0) to (x1, y1), a
+// glyphBand turned to run along it.
+func bandBetween(x0, y0, x1, y1, size float64) QuadPoint {
+	if y0 == y1 {
+		return glyphBand(x0, y0, x1-x0, size, 0)
+	}
+	return glyphBand(x0, y0, math.Hypot(x1-x0, y1-y0), size, math.Atan2(y1-y0, x1-x0)*180/math.Pi)
+}
+
+// bandBaseline returns the baseline of glyph band q: its start and end.
+func bandBaseline(q QuadPoint) (x0, y0, x1, y1 float64) {
+	f := bandBelow / (bandBelow + bandAbove)
+	x0, y0 = q.X3+f*(q.X1-q.X3), q.Y3+f*(q.Y1-q.Y3)
+	x1, y1 = q.X4+f*(q.X2-q.X4), q.Y4+f*(q.Y2-q.Y4)
+	return
+}
+
+// baselinesIn reports whether a glyph of a band in bands can lie in a
+// region: a point of its baseline, sampled every half point from a quarter
+// em in from either end, lies in a region. A glyph is tested at its advance
+// centre, so the ends are left out: runs that only touch, or whose ends
+// overlap as words of an OCR layer do, share no glyph. A baseline no longer
+// than half an em is tested at its middle; as the test is made both ways
+// (bandsConflict), a short run sharing a glyph with a long one is caught by
+// its own middle.
+func baselinesIn(bands, regions []QuadPoint) bool {
+	if len(regions) == 0 {
+		return false
+	}
+	for _, q := range bands {
+		x0, y0, x1, y1 := bandBaseline(q)
+		n := math.Hypot(x1-x0, y1-y0)
+		inset := 0.25 * math.Hypot(q.X1-q.X3, q.Y1-q.Y3) / (bandBelow + bandAbove)
+		if n <= 2*inset {
+			if pointInAnyQuad((x0+x1)/2, (y0+y1)/2, regions) {
+				return true
+			}
+			continue
+		}
+		at := func(t float64) bool {
+			return pointInAnyQuad(x0+(x1-x0)*t/n, y0+(y1-y0)*t/n, regions)
+		}
+		for t := inset; t < n-inset; t += 0.5 {
+			if at(t) {
+				return true
+			}
+		}
+		if at(n - inset) {
+			return true
+		}
+	}
+	return false
+}
+
+// bandsConflict reports whether glyphs of either band list can lie in the
+// other's: removing one would remove glyphs of the other.
+func bandsConflict(a, b []QuadPoint) bool {
+	return baselinesIn(a, b) || baselinesIn(b, a)
+}
+
+// removal is the regions b's glyphs are removed by: its glyph bands, or its
+// drawn boxes when it has none.
+func (b *fragmentBinding) removal() []QuadPoint {
+	if len(b.bands) == len(b.drawn) && b.bands != nil {
+		return b.bands
+	}
+	return b.drawn
+}
+
 // drawTextPiece draws text at baseline (x, y): its background box, the text
 // itself and, when hyperlink is set, a link over the box. It returns the box,
 // its quad (rotated with the state's Rotation about (x, y)) and what it drew
 // besides the glyphs. Shared by AppendText and AppendParagraph so both bind
 // what they draw alike.
-func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, text string, x, y, width, asc, desc float64) (Rectangle, QuadPoint, ownedPiece, error) {
+func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, text string, x, y, width, asc, desc float64) (Rectangle, QuadPoint, QuadPoint, ownedPiece, error) {
 	var own ownedPiece
+	band := glyphBand(x, y, width, st.FontSize, st.angle())
 	box := Rectangle{LLX: x, LLY: y + desc, URX: x + width, URY: y + asc}
 	quad := QuadPoint{X1: box.LLX, Y1: box.URY, X2: box.URX, Y2: box.URY, X3: box.LLX, Y3: box.LLY, X4: box.URX, Y4: box.LLY}
-	if st.Rotation != 0 {
-		quad = rotateQuad(quad, x, y, st.Rotation)
+	if st.angle() != 0 {
+		quad = rotateQuad(quad, x, y, st.angle())
 		box = quadBounds(quad)
 	}
-	if st.BackgroundColor != nil && text != "" && st.Rotation == 0 {
-		id, err := p.drawTextBackground(box, st.BackgroundColor)
+	if st.BackgroundColor != nil && text != "" {
+		id, err := p.drawTextBackground(quad, st.BackgroundColor)
 		if err != nil {
-			return box, quad, own, err
+			return box, quad, band, own, err
 		}
 		own.bg = id
 	}
 	style.Background = nil // drawn above, as the piece's text box
 	if err := p.AddTextAt(text, style, x, y); err != nil {
-		return box, quad, own, err
+		return box, quad, band, own, err
 	}
 	if t := targetOf(hyperlink); !t.none() && text != "" {
 		act, err := t.action(p.doc)
 		if err != nil {
-			return box, quad, own, err
+			return box, quad, band, own, err
 		}
 		link := NewLinkAnnotation(p, box)
 		link.SetAction(act)
 		if err := p.Annotations().Add(link); err != nil {
-			return box, quad, own, err
+			return box, quad, band, own, err
 		}
 		own.link = link
 	}
-	return box, quad, own, nil
+	return box, quad, band, own, nil
 }
 
 type resolvedSegment struct {
@@ -386,11 +483,11 @@ func (b *TextBuilder) AppendText(f *TextFragment) error {
 	if f.Position == (Position{}) && len(place) > 0 && place[0] != (Position{}) {
 		f.Position = place[0] // the first segment's Position starts the fragment
 	}
-	drawn, owned, err := drawFragment(b.page, f, place)
+	drawn, bands, owned, err := drawFragment(b.page, f, place)
 	if err != nil {
 		return err
 	}
-	f.bind = &fragmentBinding{page: b.page, drawn: drawn, owned: owned, placed: placedFlags(place)}
+	f.bind = &fragmentBinding{page: b.page, drawn: drawn, bands: bands, owned: owned, placed: placedFlags(place)}
 	f.bind.snap = snapshotOf(f)
 	b.page.doc.bindFragment(f)
 	return nil
@@ -431,15 +528,8 @@ func placedFlags(place []Position) []bool {
 // and what was drawn with it besides its glyphs. place[i], when set (i > 0),
 // is where segment i starts instead of the end of the segment before it. It
 // does not bind f (ApplyTextChanges redraws through it).
-func drawFragment(p *Page, f *TextFragment, place []Position) ([]QuadPoint, []ownedPiece, error) {
+func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []QuadPoint, owned []ownedPiece, err error) {
 	segs := f.segmentsToDraw()
-	if len(segs) > 1 {
-		for _, s := range segs {
-			if s.TextState.Rotation != 0 {
-				return nil, nil, errors.New("text builder: rotated multi-segment fragments are not supported")
-			}
-		}
-	}
 
 	rs := make([]resolvedSegment, len(segs))
 	maxAsc := 0.0
@@ -448,11 +538,11 @@ func drawFragment(p *Page, f *TextFragment, place []Position) ([]QuadPoint, []ow
 		style := st.style()
 		asc, desc, err := textBox(style.Font, st.FontSize)
 		if err != nil {
-			return nil, nil, fmt.Errorf("text builder: %w", err)
+			return nil, nil, nil, fmt.Errorf("text builder: %w", err)
 		}
 		w, err := st.MeasureString(s.Text)
 		if err != nil {
-			return nil, nil, fmt.Errorf("text builder: %w", err)
+			return nil, nil, nil, fmt.Errorf("text builder: %w", err)
 		}
 		if first, last, ok := glyphSpan(s.glyphX, s.Text); ok {
 			// Every glyph goes back where it was, with the character
@@ -465,10 +555,13 @@ func drawFragment(p *Page, f *TextFragment, place []Position) ([]QuadPoint, []ow
 			}
 			tail, err := st.MeasureString(string([]rune(s.Text)[last:]))
 			if err != nil {
-				return nil, nil, fmt.Errorf("text builder: %w", err)
+				return nil, nil, nil, fmt.Errorf("text builder: %w", err)
 			}
 			w = s.glyphX[last] - s.glyphX[first] + tail
 			style.glyphX = s.glyphX
+		}
+		if i > 0 && math.Abs(st.angle()-rs[0].st.angle()) > 0.01 {
+			return nil, nil, nil, errors.New("text builder: segments with different rotations")
 		}
 		rs[i] = resolvedSegment{st, style, asc, desc, w}
 		if asc > maxAsc {
@@ -480,14 +573,18 @@ func drawFragment(p *Page, f *TextFragment, place []Position) ([]QuadPoint, []ow
 	if f.Position == (Position{}) {
 		crop, err := p.CropBox()
 		if err != nil {
-			return nil, nil, fmt.Errorf("text builder: %w", err)
+			return nil, nil, nil, fmt.Errorf("text builder: %w", err)
 		}
 		x, y = crop.LLX+72, crop.URY-72-maxAsc
 	}
 	startX, startY := x, y
+	// Segments follow one another along the baseline, turned by the
+	// first segment's rotation.
+	var sin, cos float64 = 0, 1
+	if len(rs) > 0 && rs[0].st.angle() != 0 {
+		sin, cos = math.Sincos(rs[0].st.angle() * math.Pi / 180)
+	}
 
-	var drawn []QuadPoint
-	var owned []ownedPiece
 	var all strings.Builder
 	for i, s := range segs {
 		r := rs[i]
@@ -495,25 +592,40 @@ func drawFragment(p *Page, f *TextFragment, place []Position) ([]QuadPoint, []ow
 			x, y = place[i].XIndent, place[i].YIndent
 		}
 		if first, _, ok := glyphSpan(s.glyphX, s.Text); ok {
-			x = s.glyphX[first]
+			if r.st.angle() == 0 {
+				x = s.glyphX[first]
+			} else {
+				// A found glyph position on a rotated baseline is the
+				// segment start's X plus its distance along the baseline
+				// from that start (segmentGlyphX); (x, y) is that start,
+				// the first glyph's, and the glyphs are placed in the
+				// turned frame, whose origin it is.
+				shifted := make([]float64, len(s.glyphX))
+				for k, g := range s.glyphX {
+					shifted[k] = g - s.glyphX[first]
+				}
+				r.style.glyphX = shifted
+			}
 		}
-		box, quad, own, err := drawTextPiece(p, r.st, r.style, s.Hyperlink, s.Text, x, y, r.width, r.asc, r.desc)
+		box, quad, band, own, err := drawTextPiece(p, r.st, r.style, s.Hyperlink, s.Text, x, y, r.width, r.asc, r.desc)
 		if err != nil {
-			return nil, nil, fmt.Errorf("text builder: %w", err)
+			return nil, nil, nil, fmt.Errorf("text builder: %w", err)
 		}
 		owned = append(owned, own)
+		bands = append(bands, band)
 		if i < len(f.Segments) {
 			f.Segments[i].Position = Position{XIndent: x, YIndent: y}
 			f.Segments[i].Rectangle = box
 		}
 		drawn = append(drawn, quad)
 		all.WriteString(s.Text)
-		x += r.width
+		x += r.width * cos
+		y += r.width * sin
 	}
 
 	f.Text = all.String()
 	f.Position = Position{XIndent: startX, YIndent: startY}
-	return drawn, owned, nil
+	return drawn, bands, owned, nil
 }
 
 // glyphSpan returns the first and last characters of text with a known
