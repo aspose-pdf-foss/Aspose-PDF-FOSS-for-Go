@@ -171,3 +171,32 @@ func TestPNGPredictorEmptyData(t *testing.T) {
 		t.Errorf("opening four empty predictor streams allocated %d bytes", n)
 	}
 }
+
+// GHSA-rjcr-8c3j-4jpm point 7: RemoveAllText gave the page a copy of its
+// indirect resources without /ActualText, but the replaced dictionary,
+// which held it inline, was still written.
+func TestRemoveAllTextDropsReplacedResources(t *testing.T) {
+	for _, c := range []struct{ name, res, five, seven string }{
+		{"resources", "5 0 R", "<< /Font << /F1 6 0 R >> /Properties << /Caption << /ActualText (Removed text) >> >> >>", "null"},
+		{"properties", "<< /Font << /F1 6 0 R >> /Properties 7 0 R >>", "null", "<< /Caption << /ActualText (Removed text) >> >>"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			objs := pageWith("", "", c.res, "/Span /Caption BDC BT /F1 12 Tf 30 100 Td (Sample) Tj ET EMC")
+			objs = append(objs, c.five, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", c.seven)
+			d, err := openCrafted(t, hardeningPDF(objs...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.RemoveAllText(); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if _, err := d.WriteTo(&out); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(out.Bytes(), []byte("Removed text")) {
+				t.Error("the removed /ActualText is still in the saved file")
+			}
+		})
+	}
+}
