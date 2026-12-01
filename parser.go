@@ -638,7 +638,7 @@ func flateDecodeLimit(data []byte, limit int) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = r.Close() }()
-	out, rerr := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	out, rerr := readAllLimit(r, limit+1)
 	if len(out) > limit {
 		return nil, errDecodedTooLarge
 	}
@@ -651,6 +651,33 @@ func flateDecodeLimit(data []byte, limit int) ([]byte, error) {
 		return out, nil
 	}
 	return out, rerr
+}
+
+// readAllLimit reads r to its end or to most bytes, whichever comes first.
+// It doubles its buffer and never grows it past most, so what it allocates
+// stays within about twice most on every Go version: io.ReadAll grows by a
+// quarter at a time before Go 1.26, and reading up to the decode limit
+// allocated several times the limit.
+func readAllLimit(r io.Reader, most int) ([]byte, error) {
+	b := make([]byte, 0, min(512, most))
+	for {
+		if len(b) == cap(b) {
+			if cap(b) >= most {
+				return b, nil
+			}
+			nb := make([]byte, len(b), min(2*cap(b), most))
+			copy(nb, b)
+			b = nb
+		}
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if err == io.EOF {
+			return b, nil
+		}
+		if err != nil {
+			return b, err
+		}
+	}
 }
 
 func asciiHexDecode(data []byte) ([]byte, error) {
