@@ -273,17 +273,34 @@ func collectObjDeps(objects map[int]*pdfObject, num int, deps map[int]*pdfObject
 // stream, confidentiality-impacting for a document split one page per
 // recipient) that the page never actually used.
 func collectValueDepsDoc(objects map[int]*pdfObject, v pdfValue, deps map[int]*pdfObject, visited map[int]bool) {
+	collectValueDepsDepth(objects, v, deps, visited, 0)
+}
+
+// maxDirectDepth bounds how deep the walks over direct values go. The
+// parser stops at maxValueNesting; only a value containing itself goes
+// deeper, and a walk stops there rather than overflow the stack
+// (GHSA-rjcr-8c3j-4jpm).
+const maxDirectDepth = 4 * maxValueNesting
+
+func collectValueDepsDepth(objects map[int]*pdfObject, v pdfValue, deps map[int]*pdfObject, visited map[int]bool, depth int) {
+	if depth > maxDirectDepth {
+		return
+	}
 	switch val := v.(type) {
 	case pdfRef:
 		collectObjDeps(objects, val.Num, deps, visited)
 	case pdfDict:
-		collectDictDeps(objects, val, deps, visited)
+		for _, dv := range val {
+			collectValueDepsDepth(objects, dv, deps, visited, depth+1)
+		}
 	case pdfArray:
 		for _, av := range val {
-			collectValueDepsDoc(objects, av, deps, visited)
+			collectValueDepsDepth(objects, av, deps, visited, depth+1)
 		}
 	case *pdfStream:
-		collectDictDeps(objects, val.Dict, deps, visited)
+		for _, dv := range val.Dict {
+			collectValueDepsDepth(objects, dv, deps, visited, depth+1)
+		}
 	}
 }
 
@@ -369,23 +386,32 @@ func cloneObjects(in map[int]*pdfObject) map[int]*pdfObject {
 // with the original. Immutable kinds (int, float, bool, pdfName, pdfRef,
 // pdfNull, string) are returned unchanged.
 func deepCopyValue(v pdfValue) pdfValue {
+	return deepCopyDepth(v, 0)
+}
+
+// deepCopyDepth is deepCopyValue below maxDirectDepth; deeper, a value can
+// only be one containing itself, and the copy ends in null there.
+func deepCopyDepth(v pdfValue, depth int) pdfValue {
+	if depth > maxDirectDepth {
+		return pdfNull{}
+	}
 	switch val := v.(type) {
 	case pdfDict:
 		out := make(pdfDict, len(val))
 		for k, vv := range val {
-			out[k] = deepCopyValue(vv)
+			out[k] = deepCopyDepth(vv, depth+1)
 		}
 		return out
 	case pdfArray:
 		out := make(pdfArray, len(val))
 		for i, vv := range val {
-			out[i] = deepCopyValue(vv)
+			out[i] = deepCopyDepth(vv, depth+1)
 		}
 		return out
 	case *pdfStream:
 		nd := make(pdfDict, len(val.Dict))
 		for k, dv := range val.Dict {
-			nd[k] = deepCopyValue(dv)
+			nd[k] = deepCopyDepth(dv, depth+1)
 		}
 		data := append([]byte(nil), val.Data...)
 		return &pdfStream{Dict: nd, Data: data, Decoded: val.Decoded}

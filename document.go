@@ -867,13 +867,15 @@ func resolveIndirectStreamFilters(objects map[int]*pdfObject) {
 			if !ok {
 				continue
 			}
-			if rv, didChange := resolveValueShallow(objects, v); didChange {
+			if rv, didChange := resolveValueShallow(objects, v); didChange && filterValueOK(key, rv) {
 				st.Dict[key] = rv
 				changed = true
 			}
 		}
 		if changed {
-			if decoded, err := decodeStream(st.Dict, st.Data); err == nil {
+			// As at parse time: a stream decoding past maxEagerDecode stays
+			// encoded and is decoded when used (GHSA-rjcr-8c3j-4jpm).
+			if decoded, err := decodeStreamLimit(st.Dict, st.Data, maxEagerDecode); err == nil {
 				st.Data, st.Decoded = decoded, true
 			}
 		}
@@ -902,14 +904,70 @@ func resolveIndirectStreamKeys(objects map[int]*pdfObject, d pdfDict) {
 			}
 		}
 		rv, changed := resolveValueShallow(objects, v)
-		if !changed {
+		if !changed || !streamKeyValueOK(key, rv) {
 			continue
 		}
-		switch rv.(type) {
-		case pdfName, int, float64, pdfArray:
-			d[key] = rv
-		}
+		d[key] = rv
 	}
+}
+
+// streamKeyValueOK reports whether a resolved value has the type its key
+// takes all the way down: a name for /Type and /Subtype, a number for
+// /FormType, an array of four or six numbers for /BBox and /Matrix.
+// Anything else stays a reference: taking a dictionary or a stream in,
+// the stream itself among them, made a value that contains itself, and
+// every walk over it overflowed the stack (GHSA-rjcr-8c3j-4jpm).
+func streamKeyValueOK(key string, v pdfValue) bool {
+	switch key {
+	case "/Type", "/Subtype":
+		_, ok := v.(pdfName)
+		return ok
+	case "/FormType":
+		return isPDFNumber(v)
+	case "/BBox", "/Matrix":
+		arr, ok := v.(pdfArray)
+		if !ok || (key == "/BBox" && len(arr) != 4) || (key == "/Matrix" && len(arr) != 6) {
+			return false
+		}
+		for _, el := range arr {
+			if !isPDFNumber(el) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// filterValueOK is streamKeyValueOK for /Filter (a name or names) and
+// /DecodeParms (a dictionary or null, or an array of them).
+func filterValueOK(key string, v pdfValue) bool {
+	one := func(el pdfValue) bool {
+		switch el.(type) {
+		case pdfName:
+			return key == "/Filter"
+		case pdfDict, pdfNull:
+			return key != "/Filter"
+		}
+		return false
+	}
+	if arr, ok := v.(pdfArray); ok {
+		for _, el := range arr {
+			if !one(el) {
+				return false
+			}
+		}
+		return true
+	}
+	return one(v)
+}
+
+func isPDFNumber(v pdfValue) bool {
+	switch v.(type) {
+	case int, int64, float64:
+		return true
+	}
+	return false
 }
 
 func arrayHasRef(a pdfArray) bool {

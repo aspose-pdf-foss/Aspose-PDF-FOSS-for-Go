@@ -354,6 +354,19 @@ func nameByteNeedsEscape(c byte) bool {
 // writeValue serialises a PDF value to buf, remapping object reference numbers via remapFn.
 // encFn, if non-nil, is called to encrypt string and stream data for the current object.
 func writeValue(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func([]byte) ([]byte, error)) error {
+	return writeValueDepth(buf, v, remapFn, encFn, 0)
+}
+
+// maxWriteDepth bounds the nesting writeValue follows. The parser stops at
+// maxValueNesting, so only a value that contains itself (which nothing
+// should build) goes deeper; it is refused instead of overflowing the
+// stack, which ends the process (GHSA-rjcr-8c3j-4jpm).
+const maxWriteDepth = 4 * maxValueNesting
+
+func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func([]byte) ([]byte, error), depth int) error {
+	if depth > maxWriteDepth {
+		return errors.New("write PDF value: nested too deeply (a value containing itself)")
+	}
 	switch val := v.(type) {
 	case pdfNull:
 		buf.WriteString("null")
@@ -433,7 +446,7 @@ func writeValue(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func
 				return err
 			}
 			buf.WriteString(" ")
-			if err := writeValue(buf, val[k], remapFn, encFn); err != nil {
+			if err := writeValueDepth(buf, val[k], remapFn, encFn, depth+1); err != nil {
 				return err
 			}
 		}
@@ -444,7 +457,7 @@ func writeValue(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func
 			if i > 0 {
 				buf.WriteString(" ")
 			}
-			if err := writeValue(buf, item, remapFn, encFn); err != nil {
+			if err := writeValueDepth(buf, item, remapFn, encFn, depth+1); err != nil {
 				return err
 			}
 		}
@@ -479,7 +492,7 @@ func writeValue(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func
 			data = enc
 		}
 		d["/Length"] = len(data)
-		if err := writeValue(buf, d, remapFn, nil); err != nil { // dict keys are not encrypted
+		if err := writeValueDepth(buf, d, remapFn, nil, depth+1); err != nil { // dict keys are not encrypted
 			return err
 		}
 		buf.WriteString("\nstream\n")
