@@ -39,6 +39,9 @@ type cffFont struct {
 
 	unitsPerEm float64
 	numGlyphs  int
+	// charStringsOff is where the CharStrings INDEX starts in the CFF data
+	// (subsetting rewrites the charstrings of glyphs not drawn).
+	charStringsOff int
 }
 
 // cffWidths holds a Private DICT's defaultWidthX and nominalWidthX (Technical
@@ -130,6 +133,7 @@ func parseCFF(data []byte) (f *cffFont, err error) {
 	if err != nil {
 		return nil, err
 	}
+	f.charStringsOff = csOff
 	f.numGlyphs = len(f.charStrings)
 
 	_, f.isCID = top[cffOp(12, 30)] // ROS operator → CID-keyed
@@ -329,6 +333,30 @@ func (f *cffFont) glyphAdvance(gid uint16) (w float64, ok bool) {
 	return widths.def, true
 }
 
+// usesSeac reports whether glyph gid's charstring ends in an endchar with
+// accent arguments (the deprecated seac form), which draws two glyphs named
+// by their standard codes: a subset cannot tell which, so it keeps all.
+func (f *cffFont) usesSeac(gid uint16) (seac bool) {
+	defer func() {
+		if recover() != nil {
+			seac = true
+		}
+	}()
+	if int(gid) >= len(f.charStrings) {
+		return false
+	}
+	local := f.localSubrs
+	if f.isCID && len(f.fdLocalSubrs) > 0 && int(gid) < len(f.fdSelect) {
+		if fd := int(f.fdSelect[gid]); fd < len(f.fdLocalSubrs) {
+			local = f.fdLocalSubrs[fd]
+		}
+	}
+	in := &t2interp{font: f, local: local, lbias: subrBias(len(local)), gbias: subrBias(len(f.globalSubrs)),
+		fl: newFlattener(f.unitsPerEm / 400)}
+	in.run(f.charStrings[gid], 0)
+	return in.seac
+}
+
 func (f *cffFont) glyphContours(gid uint16) (contours []glyphContour) {
 	defer func() {
 		if recover() != nil {
@@ -390,6 +418,7 @@ type t2interp struct {
 	x, y         float64
 	nStems       int
 	widthParsed  bool
+	seac         bool // an endchar with accent arguments: it draws two other glyphs
 	width        float64 // the leading width operand, relative to nominalWidthX
 	hasWidth     bool
 	open         bool
@@ -479,6 +508,9 @@ func (in *t2interp) run(cs []byte, depth int) {
 		case 11: // return
 			return
 		case 14: // endchar
+			if len(in.stack) >= 4 {
+				in.seac = true
+			}
 			in.takeWidth(0)
 			in.done = true
 		case 12: // escape — two-byte operators

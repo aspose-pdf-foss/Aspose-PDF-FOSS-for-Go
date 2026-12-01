@@ -429,9 +429,10 @@ func (d *Document) SubsetFonts() (int, error) {
 		if ef == nil || len(ef.usedGlyphs) == 0 {
 			continue
 		}
-		// CFF (OpenType) subsetting is not supported; the whole /FontFile3
-		// is kept. Only TrueType (glyf) fonts are subset here.
 		if ef.ttf.cff != nil {
+			if d.subsetCFF(ef) {
+				count++
+			}
 			continue
 		}
 		res, err := subsetTTF(ef.ttf, ef.usedGlyphs)
@@ -476,10 +477,47 @@ func (d *Document) SubsetFonts() (int, error) {
 	return count, nil
 }
 
+// subsetCFF subsets an embedded OpenType-CFF font in place (subsetCFFProgram):
+// the /FontFile3 program, the subset tag in its names, /W and /ToUnicode.
+// A font it cannot subset keeps its whole program.
+func (d *Document) subsetCFF(ef *embeddedFont) bool {
+	program, err := subsetCFFProgram(ef.ttf, ef.usedGlyphs)
+	if err != nil {
+		return false
+	}
+	cidFont, ff3ID, ok := d.embeddedFontFile(ef, "/FontFile3")
+	if !ok {
+		return false
+	}
+	st := buildFontFile3Stream(&ttfFont{data: program})
+	d.objects[ff3ID].Value = st
+	name := pdfName("/" + subsetFontName(ef.ttf.postScriptName, program))
+	cidFont["/BaseFont"] = name
+	if fd, ok := resolveRefToDict(d.objects, cidFont["/FontDescriptor"]); ok {
+		fd["/FontName"] = name
+	}
+	cidFont["/W"] = buildSubsetWArray(ef.ttf, ef.usedGlyphs)
+	if type0, ok := d.objects[ef.fontObjectID].Value.(pdfDict); ok {
+		type0["/BaseFont"] = name
+		if tuRef, ok := type0["/ToUnicode"].(pdfRef); ok {
+			if obj, ok := d.objects[tuRef.Num]; ok {
+				obj.Value = buildSubsetToUnicode(ef.ttf, ef.usedGlyphs, ef.glyphText)
+			}
+		}
+	}
+	ef.textDirty = false
+	return true
+}
+
 // embeddedFontObjs resolves an embedded font's CIDFont dict and the
 // object ID of its /FontFile2 stream by walking Type0 → DescendantFonts
 // → FontDescriptor → FontFile2.
 func (d *Document) embeddedFontObjs(ef *embeddedFont) (cidFont pdfDict, fontFile2ID int, ok bool) {
+	return d.embeddedFontFile(ef, "/FontFile2")
+}
+
+// embeddedFontFile is embeddedFontObjs for the program under key.
+func (d *Document) embeddedFontFile(ef *embeddedFont, key string) (cidFont pdfDict, fileID int, ok bool) {
 	type0, ok := d.objects[ef.fontObjectID].Value.(pdfDict)
 	if !ok {
 		return nil, 0, false
@@ -512,11 +550,11 @@ func (d *Document) embeddedFontObjs(ef *embeddedFont) (cidFont pdfDict, fontFile
 	if !ok {
 		return nil, 0, false
 	}
-	ff2Ref, ok := fd["/FontFile2"].(pdfRef)
+	ffRef, ok := fd[key].(pdfRef)
 	if !ok {
 		return nil, 0, false
 	}
-	return cidFont, ff2Ref.Num, true
+	return cidFont, ffRef.Num, true
 }
 
 // sortedUsedGlyphs returns the used glyph IDs in ascending order.

@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"bytes"
+	"image"
 	"os"
 	"regexp"
 	"testing"
@@ -102,4 +103,70 @@ func TestIssue30SubsetHintingAndTag(t *testing.T) {
 	if txt, err := mustPage(t, reopenDoc(t, d)).ExtractText(); err != nil || !regexp.MustCompile(`Hello[\s\S]*World`).MatchString(txt) {
 		t.Errorf("page reads %q, %v", txt, err)
 	}
+}
+
+// GitHub issue #30 point 4: an OpenType-CFF font was never subset, so its
+// whole program stayed in the file.
+func TestIssue30CFFSubset(t *testing.T) {
+	data, err := os.ReadFile("testdata/SourceSerif4-Regular.otf")
+	if err != nil {
+		t.Skip(err)
+	}
+	build := func() *Document {
+		d := NewDocument(300, 200)
+		f, err := d.LoadFontFromStream(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mustPage(t, d).AddTextAt("Hello", TextStyle{Font: f, Size: 40}, 20, 100); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	whole, sub := build(), build()
+	if n, err := sub.SubsetFonts(); err != nil || n != 1 {
+		t.Fatalf("SubsetFonts: %d, %v", n, err)
+	}
+	var wb, sb bytes.Buffer
+	if _, err := whole.WriteTo(&wb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sub.WriteTo(&sb); err != nil {
+		t.Fatal(err)
+	}
+	if sb.Len() > wb.Len()/2 {
+		t.Errorf("subset file %d bytes, whole %d", sb.Len(), wb.Len())
+	}
+	back := reopenDoc(t, sub)
+	if txt, err := mustPage(t, back).ExtractText(); err != nil || txt != "Hello" {
+		t.Errorf("page reads %q, %v", txt, err)
+	}
+	a, err := mustPage(t, reopenDoc(t, whole)).RenderImage(RenderOptions{DPI: 72})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mustPage(t, back).RenderImage(RenderOptions{DPI: 72})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a.(*image.RGBA).Pix, b.(*image.RGBA).Pix) {
+		t.Error("the subset renders differently from the whole font")
+	}
+	cid, _, _ := back.embeddedFontFile(&embeddedFont{fontObjectID: fontObjOf(t, back)}, "/FontFile3")
+	if n, _ := cid["/BaseFont"].(pdfName); !regexp.MustCompile(`^/[A-Z]{6}\+`).MatchString(string(n)) {
+		t.Errorf("BaseFont %v carries no subset tag", cid["/BaseFont"])
+	}
+}
+
+// fontObjOf is the object number of the page's one Type0 font.
+func fontObjOf(t *testing.T, d *Document) int {
+	t.Helper()
+	fonts, _ := resolveRefToDict(d.objects, mustPage(t, d).pageResources()["/Font"])
+	for _, v := range fonts {
+		if r, ok := v.(pdfRef); ok {
+			return r.Num
+		}
+	}
+	t.Fatal("no font")
+	return 0
 }

@@ -469,3 +469,56 @@ func tableChecksum(b []byte) uint32 {
 	}
 	return sum
 }
+
+// layoutTables are the OpenType tables a CFF subset leaves out: glyph
+// selection in a PDF goes through the CIDs, so substitution and positioning
+// data serve no reader of the embedded program.
+var layoutTables = map[string]bool{"GSUB": true, "GPOS": true, "GDEF": true, "BASE": true, "JSTF": true, "MATH": true, "kern": true}
+
+// subsetCFFProgram is the OpenType-CFF program of f with the charstrings
+// of glyphs not in used (nor .notdef) replaced by an endchar padded with
+// zeros, and the layout tables left out (GitHub issue #30). Glyph IDs,
+// subroutines and the CFF table's layout stay as they are, so nothing that
+// points into it moves, and the zeros cost next to nothing once the stream
+// is compressed. A font whose kept glyphs compose others (seac), or that is
+// CID-keyed, is refused: the caller keeps the whole program.
+func subsetCFFProgram(f *ttfFont, used map[uint16]bool) ([]byte, error) {
+	if f.cff == nil || f.cff.isCID || f.cff.charStringsOff <= 0 || len(f.data) < 4 {
+		return nil, fmt.Errorf("subset: not a name-keyed OpenType-CFF font")
+	}
+	for g := range used {
+		if f.cff.usesSeac(g) {
+			return nil, fmt.Errorf("subset: glyph %d composes others (seac)", g)
+		}
+	}
+	prog := append([]byte(nil), f.data...)
+	tables, err := readTableDirectory(prog)
+	if err != nil {
+		return nil, err
+	}
+	cff := tableSlice(prog, tables, "CFF ")
+	if cff == nil {
+		return nil, fmt.Errorf("subset: no CFF table")
+	}
+	css, _, err := readCFFIndex(cff, f.cff.charStringsOff)
+	if err != nil {
+		return nil, err
+	}
+	for gid, cs := range css {
+		if gid == 0 || used[uint16(gid)] || len(cs) == 0 {
+			continue
+		}
+		cs[0] = 14 // endchar
+		clear(cs[1:])
+	}
+	tbls := make(map[string][]byte, len(tables))
+	for tag := range tables {
+		if layoutTables[tag] {
+			continue
+		}
+		if b := tableSlice(prog, tables, tag); len(b) > 0 {
+			tbls[tag] = b
+		}
+	}
+	return assembleSFNTFlavor(binary.BigEndian.Uint32(prog[:4]), tbls), nil
+}
