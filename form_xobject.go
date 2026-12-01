@@ -75,7 +75,12 @@ func (d *Document) liveFormGraph() map[int]bool {
 func (x *XForm) Canvas() *Page { return x.canvas }
 
 // Size returns the form's width and height in points.
-func (x *XForm) Size() (width, height float64) { return x.bbox.URX, x.bbox.URY }
+// A form whose box does not start at the origin (a page imported with
+// ImportPage whose CropBox does not) has the box's extent, not its corner
+// (GitHub issue #29).
+func (x *XForm) Size() (width, height float64) {
+	return x.bbox.URX - x.bbox.LLX, x.bbox.URY - x.bbox.LLY
+}
 
 // ensureBuilt materialises the /Form XObject object in x.doc (once) from the
 // canvas content, returning its object number. A form obtained from Page.Forms

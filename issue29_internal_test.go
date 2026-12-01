@@ -75,3 +75,30 @@ func TestIssue29GenerationNotKept(t *testing.T) {
 		t.Errorf("after an incremental save the form is not found (%v)", err)
 	}
 }
+
+// GitHub issue #29 point 2: Size of an imported page whose CropBox does not
+// start at the origin was the box's upper-right corner.
+func TestIssue29ImportedSizeIsExtent(t *testing.T) {
+	src := NewDocument(240, 140)
+	if err := mustPage(t, src).SetCropBox(Rectangle{LLX: 10, LLY: 20, URX: 210, URY: 120}); err != nil {
+		t.Fatal(err)
+	}
+	src = reopenDoc(t, src)
+	for _, rot := range []RotationAngle{Rotate0, Rotate90} {
+		if err := src.SetRotation(rot, 1); err != nil {
+			t.Fatal(err)
+		}
+		f, err := NewDocument(300, 200).ImportPage(src, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, h := f.Size()
+		want := [2]float64{200, 100}
+		if rot == Rotate90 {
+			want = [2]float64{100, 200}
+		}
+		if w != want[0] || h != want[1] {
+			t.Errorf("rotation %d: Size %v x %v, want %v x %v", rot, w, h, want[0], want[1])
+		}
+	}
+}
