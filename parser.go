@@ -434,6 +434,11 @@ func applyPNGPredictor(data []byte, rowBytes, bpp int) ([]byte, error) {
 		return nil, fmt.Errorf("PNG predictor: data length %d not divisible by stride %d", len(data), stride)
 	}
 	rows := len(data) / stride
+	if rows == 0 {
+		// No row at all: nothing to allocate a row buffer for, which /Columns
+		// can make a gigabyte (GHSA-rjcr-8c3j-4jpm point 4).
+		return []byte{}, nil
+	}
 	out := make([]byte, rows*rowBytes)
 	prev := make([]byte, rowBytes)
 

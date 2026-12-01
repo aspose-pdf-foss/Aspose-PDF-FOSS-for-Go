@@ -155,3 +155,19 @@ func TestEagerDecodeBounded(t *testing.T) {
 		}
 	})
 }
+
+// GHSA-rjcr-8c3j-4jpm point 4: the PNG predictor allocated a row of up to
+// a gigabyte before finding the data had no row at all.
+func TestPNGPredictorEmptyData(t *testing.T) {
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	_ = w.Close()
+	empty := z.String()
+	objs := pageWith("", "", "<< >>", "")
+	for range 4 {
+		objs = append(objs, "<< /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 16777216 /Colors 32 /BitsPerComponent 16 >> /Length 0 >> stream\n"+empty+"\nendstream")
+	}
+	if n := allocatedBy(func() { _, _ = openCrafted(t, hardeningPDF(objs...)) }); n > 64<<20 {
+		t.Errorf("opening four empty predictor streams allocated %d bytes", n)
+	}
+}
