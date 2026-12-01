@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -39,11 +40,21 @@ func TestParagraphSetTextHugeFontSize(t *testing.T) {
 }
 
 // manyParagraphs is a page of n two-line paragraphs set far apart.
-func manyParagraphs(n int) []byte {
+func manyParagraphs(n int) []byte { return manyParagraphsTall(n, 0) }
+
+// manyParagraphsTall is manyParagraphs with m fragments turned on their side
+// in a font as tall as the page, each spanning every paragraph.
+func manyParagraphsTall(n, m int) []byte {
 	var content strings.Builder
 	content.WriteString("BT /F0 10 Tf\n")
 	for i := 0; i < n; i++ {
 		fmt.Fprintf(&content, "1 0 0 1 10 %d Tm (Paragraph %d) Tj 1 0 0 1 10 %d Tm (goes on) Tj\n", 32+40*i, i, 20+40*i)
+	}
+	if m > 0 {
+		fmt.Fprintf(&content, "/F0 %d Tf\n", 40*n+40)
+		for j := 0; j < m; j++ {
+			fmt.Fprintf(&content, "0 1 -1 0 %d 0 Tm (WW) Tj\n", 20+(j*7)%40)
+		}
 	}
 	content.WriteString("ET")
 	objs := pageWith("", "", "<< /Font << /F0 5 0 R >> >>", content.String())
@@ -70,6 +81,38 @@ func TestTextParagraphAbsorberManyParagraphsStaysLinear(t *testing.T) {
 			t.Fatalf("%d paragraphs, want %d", got, n)
 		}
 	})
+}
+
+// GHSA-rjcr-8c3j-4jpm point 6: a fragment as tall as the page was a
+// candidate for every paragraph's rectangle, and many made a visit
+// quadratic again.
+func TestTextParagraphAbsorberTallFragmentsStaysLinear(t *testing.T) {
+	const n = 500
+	d, err := OpenStream(bytes.NewReader(manyParagraphsTall(n, n)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := mustPage(t, d)
+	frags, err := p.extractFragments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := newFragmentIndex(frags)
+	total := 0
+	for i := 0; i < n; i++ {
+		r := Rectangle{LLX: 5, LLY: float64(15 + 40*i), URX: 100, URY: float64(45 + 40*i)}
+		total += len(ix.candidates(r))
+	}
+	if total > 4*n {
+		t.Errorf("%d paragraph rectangles took %d candidate fragments; the tall ones were candidates for each", n, total)
+	}
+	a := NewTextParagraphAbsorber()
+	if err := a.Visit(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(a.TextParagraphs()); got < n {
+		t.Errorf("%d paragraphs, want at least %d", got, n)
+	}
 }
 
 // The index hands clipFragments every fragment that can have a glyph inside
@@ -101,6 +144,14 @@ func TestFragmentIndexMatchesClipFragments(t *testing.T) {
 		frags = append(frags, f)
 	}
 	ix := newFragmentIndex(frags)
+	box := func(f *textFragment) Rectangle {
+		b := Rectangle{LLX: math.Min(f.x, f.endX), LLY: math.Min(f.y, f.endY), URX: math.Max(f.x, f.endX), URY: math.Max(f.y, f.endY)}
+		for k := range f.runeX {
+			b.LLX, b.URX = math.Min(b.LLX, f.runeX[k]), math.Max(b.URX, f.runeX[k])
+			b.LLY, b.URY = math.Min(b.LLY, f.runeY[k]), math.Max(b.URY, f.runeY[k])
+		}
+		return b
+	}
 	var rects []Rectangle
 	for i := 0; i < 500; i++ {
 		x, y := rng.Float64()*520-10, rng.Float64()*720-10
@@ -110,7 +161,7 @@ func TestFragmentIndexMatchesClipFragments(t *testing.T) {
 	// tolerance clipFragments allows.
 	const near = 0.005
 	for i := range frags {
-		b := ix.box[i]
+		b := box(&frags[i])
 		rects = append(rects,
 			Rectangle{LLX: b.URX + near, LLY: b.LLY - 1, URX: b.URX + 50, URY: b.URY + 1},
 			Rectangle{LLX: b.LLX - 50, LLY: b.LLY - 1, URX: b.LLX - near, URY: b.URY + 1},
@@ -129,19 +180,19 @@ func TestFragmentIndexMatchesClipFragments(t *testing.T) {
 			}
 		}
 	}
-	// A rectangle over one fragment's box reaches only the fragments whose
-	// boxes meet it, not the whole page.
+	// A rectangle over one fragment's box reaches no more than the fragments
+	// whose boxes meet it, not the whole page.
 	for i := range frags {
 		var meet int
-		b := ix.box[i]
+		b := box(&frags[i])
 		for j := range frags {
-			o := ix.box[j]
+			o := box(&frags[j])
 			if o.URX >= b.LLX-0.01 && o.LLX <= b.URX+0.01 && o.URY >= b.LLY-0.01 && o.LLY <= b.URY+0.01 {
 				meet++
 			}
 		}
-		if got := len(ix.candidates(b)); got != meet {
-			t.Fatalf("fragment %d: %d candidates, want the %d boxes meeting its own", i, got, meet)
+		if got := len(ix.candidates(b)); got > meet || got == 0 {
+			t.Fatalf("fragment %d: %d candidates, want 1 to the %d boxes meeting its own", i, got, meet)
 		}
 	}
 }
