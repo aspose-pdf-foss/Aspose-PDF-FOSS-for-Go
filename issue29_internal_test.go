@@ -134,3 +134,36 @@ func TestIssue29ConcurrentReads(t *testing.T) {
 		t.Errorf("%d forms, %d annotations; want 1 and 1", len(p.Forms()), p.Annotations().Count())
 	}
 }
+
+// GitHub issue #29 point 1: a form without resources drawn by two forms
+// that agree on its font, one of which also has a /DefaultRGB the form
+// never paints in, was reported as a conflict and kept from the font.
+func TestIssue29UnusedDefaultRGBNoConflict(t *testing.T) {
+	mk := func(label string) []byte {
+		objs := pageWith("", "", "<< /XObject << /L 6 0 R /R 7 0 R >> >>", "q /L Do Q q 1 0 0 1 80 0 cm /R Do Q")
+		return hardeningPDF(append(objs,
+			"<< /Type /XObject /Subtype /Form /BBox [0 0 160 90] /Length 0 >> stream\n"+label+"\nendstream",
+			"<< /Type /XObject /Subtype /Form /BBox [0 0 160 90] /Resources << /XObject << /Label 5 0 R >> /Font << /Body 8 0 R >> /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> >> /Length 0 >> stream\n/Label Do\nendstream",
+			"<< /Type /XObject /Subtype /Form /BBox [0 0 160 90] /Resources << /XObject << /Label 5 0 R >> /Font << /Body 8 0 R >> >> /Length 0 >> stream\n/Label Do\nendstream",
+			"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")...)
+	}
+	for _, c := range []struct {
+		name, label string
+		conflict    bool
+	}{
+		{"gray only", "0 g BT /Body 12 Tf 12 25 Td (Sample) Tj ET", false},
+		{"paints in RGB", "1 0 0 rg BT /Body 12 Tf 12 25 Td (Sample) Tj ET", true},
+	} {
+		d, err := openCrafted(t, mk(c.label))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep, err := d.ConvertToPDFA(PDFA2B)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := hasPDFARule(rep, "INHERITED_RESOURCES"); got != c.conflict {
+			t.Errorf("%s: INHERITED_RESOURCES %v, want %v (%v)", c.name, got, c.conflict, rep.Issues)
+		}
+	}
+}

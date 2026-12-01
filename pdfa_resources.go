@@ -103,9 +103,10 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 	// every form at once they took memory in proportion to all the forms,
 	// and each caller context walked them again (GHSA-rjcr-8c3j-4jpm point 3).
 	type parsedForm struct {
-		calls []formCall
-		uses  []resourceUse
-		ok    bool
+		calls    []formCall
+		uses     []resourceUse
+		defaults []resourceUse // the default colour spaces it can paint in
+		ok       bool
 	}
 	parsed := map[*pdfStream]*parsedForm{}
 	parse := func(form *pdfStream) *parsedForm {
@@ -119,6 +120,7 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 			return pf
 		}
 		pf.calls, pf.ok = formCalls(ops), true
+		pf.defaults = defaultSpacesUsed(ops)
 		seenUse := map[resourceUse]bool{}
 		for _, u := range contentResourceUses(ops) {
 			if !seenUse[u] {
@@ -150,7 +152,7 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 		// 6); a caller without them adds nothing.
 		uses := pf.uses
 		if !hasOwn {
-			uses = append(slices.Clip(uses), defaultColorSpaceUses...)
+			uses = append(slices.Clip(uses), pf.defaults...)
 		}
 		for _, u := range uses {
 			if lookup(own, u) != nil {
@@ -224,6 +226,42 @@ func (d *Document) formsInheritingResources() map[*pdfStream]*inheritedResources
 				}
 			}
 		}
+	}
+	return out
+}
+
+// defaultSpacesUsed lists the default colour spaces (defaultColorSpaceUses)
+// ops can paint in: /DefaultGray always, as the initial colour is gray;
+// /DefaultRGB and /DefaultCMYK when an operator selects that device space,
+// and for anything it does not inspect (a Do, a shading, an inline image).
+// A caller's default a form never paints in cannot change it, and comparing
+// it made two callers that differ only there a conflict that kept the form
+// from the names they agree on (GitHub issue #29).
+func defaultSpacesUsed(ops []contentOp) []resourceUse {
+	rgb, cmyk := false, false
+	for _, op := range ops {
+		switch op.Operator {
+		case "rg", "RG":
+			rgb = true
+		case "k", "K":
+			cmyk = true
+		case "cs", "CS":
+			switch operandName(at(op, 0)) {
+			case "/DeviceRGB", "/RGB":
+				rgb = true
+			case "/DeviceCMYK", "/CMYK":
+				cmyk = true
+			}
+		case "Do", "sh", "BI":
+			rgb, cmyk = true, true
+		}
+	}
+	out := []resourceUse{defaultColorSpaceUses[0]}
+	if rgb {
+		out = append(out, defaultColorSpaceUses[1])
+	}
+	if cmyk {
+		out = append(out, defaultColorSpaceUses[2])
 	}
 	return out
 }
