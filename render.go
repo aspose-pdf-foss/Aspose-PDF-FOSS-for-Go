@@ -60,6 +60,8 @@ func (rd *renderer) effectiveClip() []float32 {
 
 // renderer interprets a page's content stream and paints onto img.
 type renderer struct {
+	// tints keeps each colour space's tintFunc for the walk (tintCache).
+	tints tintCache
 	page *Page
 	img  *image.RGBA
 	w, h int

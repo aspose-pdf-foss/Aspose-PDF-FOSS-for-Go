@@ -82,7 +82,7 @@ func resolveFont(objects map[int]*pdfObject, fontDict pdfDict) fontInfo {
 	if tuVal, ok := fontDict["/ToUnicode"]; ok {
 		resolved := resolveRef(objects, tuVal)
 		if stream, ok := resolved.(*pdfStream); ok {
-			fi.toUnicode, fi.toUnicodeSeq = parseCMapFull(stream.Data)
+			fi.toUnicode, fi.toUnicodeSeq = parseCMapFull(decodedStreamData(stream))
 			if len(fi.toUnicode) > 0 {
 				fi.known = true
 			}

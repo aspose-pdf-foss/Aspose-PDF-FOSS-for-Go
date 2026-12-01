@@ -200,3 +200,43 @@ func TestRemoveAllTextDropsReplacedResources(t *testing.T) {
 		})
 	}
 }
+
+// GHSA-rjcr-8c3j-4jpm point 5a: a colour space whose ICC profile was left
+// encoded at open (past maxEagerDecode) was decoded again at every cs, in
+// text extraction and in rendering.
+func TestLargeICCDecodedOncePerWalk(t *testing.T) {
+	icc := string(flateTwice(t, make([]byte, maxEagerDecode+1)))
+	content := "BT /F0 10 Tf 10 10 Td " + strings.Repeat("/CS0 cs 0.5 0.5 0.5 sc ", 16) + "(Hi) Tj ET"
+	objs := pageWith("", "", "<< /Font << /F0 5 0 R >> /ColorSpace << /CS0 [/ICCBased 6 0 R] >> >>", content)
+	objs = append(objs, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		"<< /N 3 /Filter [/FlateDecode /FlateDecode] /Length 0 >> stream\n"+icc+"\nendstream")
+	d, err := openCrafted(t, hardeningPDF(objs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := mustPage(t, d)
+	if n := allocatedBy(func() { _, _ = p.ExtractText() }); n > 8*maxEagerDecode {
+		t.Errorf("ExtractText allocated %d bytes", n)
+	}
+	_, _ = p.RenderImage(RenderOptions{DPI: 10}) // indexes the system fonts once
+	if n := allocatedBy(func() { _, _ = p.RenderImage(RenderOptions{DPI: 10}) }); n > 8*maxEagerDecode {
+		t.Errorf("RenderImage allocated %d bytes", n)
+	}
+}
+
+// GHSA-rjcr-8c3j-4jpm point 5b: text in a form left encoded at open was
+// read from the encoded bytes, so it was not found.
+func TestTextInLargeFormFound(t *testing.T) {
+	form := string(flateTwice(t, []byte("BT /F0 10 Tf 10 10 Td (Secret) Tj ET"+strings.Repeat("\n", maxEagerDecode))))
+	objs := pageWith("", "", "<< /XObject << /X 5 0 R >> >>", "/X Do")
+	objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F0 6 0 R >> >> /Filter [/FlateDecode /FlateDecode] /Length 0 >> stream\n"+form+"\nendstream",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	d, err := openCrafted(t, hardeningPDF(objs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, err := mustPage(t, d).ExtractText()
+	if err != nil || !strings.Contains(txt, "Secret") {
+		t.Errorf("page reads %q, %v; want the form's text", txt, err)
+	}
+}

@@ -2,6 +2,8 @@
 
 package asposepdf
 
+import "reflect"
+
 // Separation and DeviceN colour spaces (ISO 32000-1 §8.6.6.4) name one or more
 // colorants whose tint values are mapped, through a tint-transform function,
 // into an alternate device space. The renderer resolves the space set by cs/CS
@@ -26,7 +28,41 @@ func (rd *renderer) namedColorSpace(name string) pdfValue {
 // tintConverter builds a tintFunc for a /Separation or /DeviceN colour space, or
 // nil for any other space (the caller then uses device colour by operand count).
 func (rd *renderer) tintConverter(csVal pdfValue) tintFunc {
-	return csTintConverter(rd.page.doc.objects, csVal)
+	return rd.tints.get(rd.page.doc.objects, csVal)
+}
+
+// tintCache keeps the tintFunc built for each colour space during one walk
+// of a page. Building one decodes and parses the space's function or ICC
+// profile, and a content stream may select the space before every colour:
+// with a profile left encoded at open (larger than maxEagerDecode) each
+// selection decoded it again (GHSA-rjcr-8c3j-4jpm point 5).
+type tintCache map[any]tintFunc
+
+// get is csTintConverter, built once per colour space value.
+func (c *tintCache) get(objects map[int]*pdfObject, csVal pdfValue) tintFunc {
+	var key any
+	switch v := csVal.(type) {
+	case pdfName:
+		key = v
+	case pdfRef:
+		key = v.Num
+	case pdfArray:
+		if len(v) > 0 {
+			key = reflect.ValueOf(v).Pointer()
+		}
+	}
+	if key == nil {
+		return csTintConverter(objects, csVal)
+	}
+	if f, ok := (*c)[key]; ok {
+		return f
+	}
+	if *c == nil {
+		*c = tintCache{}
+	}
+	f := csTintConverter(objects, csVal)
+	(*c)[key] = f
+	return f
 }
 
 // csTintConverter builds the tintFunc for an array-defined /Separation or
