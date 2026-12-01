@@ -350,7 +350,7 @@ func decodeStreamLimit(d pdfDict, raw []byte, limit int) ([]byte, error) {
 	for i, f := range filters {
 		var err error
 		if f == "/CCITTFaxDecode" || f == "/CCF" {
-			data, err = ccittFilter(data, params[i], d)
+			data, err = ccittFilter(data, params[i], d, limit)
 			if err != nil {
 				return nil, err
 			}

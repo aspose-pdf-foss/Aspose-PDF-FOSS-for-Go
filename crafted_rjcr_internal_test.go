@@ -276,3 +276,13 @@ func TestPDFAFormPassPerContext(t *testing.T) {
 		d.formsInheritingResources()
 	})
 }
+
+// A CCITT stream of white rows, a bit or so each, decoded past the limit the
+// other filters keep: 2 KB of data could decode to gigabytes at open.
+func TestCCITTDecodeBounded(t *testing.T) {
+	data := bytes.Repeat([]byte{0xFF}, 2048) // V0 codes: one white row per bit
+	out, err := ccittDecode(data, ccittParams{k: -1, columns: 1 << 20, limit: 8 << 20})
+	if err == nil || len(out) > 8<<20 {
+		t.Errorf("decoded %d bytes, err %v; want refused past 8 MB", len(out), err)
+	}
+}

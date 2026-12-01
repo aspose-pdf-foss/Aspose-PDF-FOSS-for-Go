@@ -18,12 +18,16 @@ type ccittParams struct {
 	rows      int
 	blackIs1  bool
 	byteAlign bool
+	// limit bounds the decoded bytes (0: maxDecodedStream). A row of white
+	// takes a bit or so, so a kilobyte of data could decode to a gigabyte
+	// past any limit the other filters keep (GHSA-rjcr-8c3j-4jpm).
+	limit int
 }
 
 // ccittFilter reads the /DecodeParms (and the image /Height as a fallback for
 // /Rows) and runs the decoder.
-func ccittFilter(data []byte, parms, streamDict pdfDict) ([]byte, error) {
-	p := ccittParams{columns: 1728}
+func ccittFilter(data []byte, parms, streamDict pdfDict, limit int) ([]byte, error) {
+	p := ccittParams{columns: 1728, limit: limit}
 	if parms != nil {
 		if v, ok := parms["/K"]; ok {
 			p.k = toInt(v)
@@ -104,6 +108,13 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 			for i := range row {
 				row[i] = ^row[i]
 			}
+		}
+		limit := p.limit
+		if limit <= 0 {
+			limit = maxDecodedStream
+		}
+		if len(out)+len(row) > limit {
+			return nil, errDecodedTooLarge
 		}
 		out = append(out, row...)
 		rowsDone++
