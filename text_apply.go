@@ -131,11 +131,10 @@ func (d *Document) ApplyTextChanges() error {
 		if err != nil {
 			return refuse(fmt.Errorf("apply text changes: page %d: %w", idx+1, err))
 		}
-		frs, err := p.extractFragments()
+		glyphs, err := d.pageEditGlyphs(p)
 		if err != nil {
 			return refuse(fmt.Errorf("apply text changes: page %d: %w", idx+1, err))
 		}
-		glyphs := editGlyphs(frs)
 		for _, pl := range byPage[idx] {
 			if pl.boxRegions || pl.group != nil {
 				continue
@@ -1074,6 +1073,61 @@ func removeQuads(qs, drop []QuadPoint) []QuadPoint {
 type editGlyph struct {
 	x, y float64
 	r    rune
+}
+
+// editGlyphKey identifies a page's content as the glyph check read it: the
+// page, its content generation (whole rewrites) and its /Contents value's
+// shape (appends add an entry).
+type editGlyphKey struct {
+	obj      *pdfObject
+	gen      int
+	contents string
+}
+
+// pageEditGlyphs is editGlyphs of the page's text, kept while the page's
+// content stays as it was: an application trying edit after edit on a
+// large page, each refused, extracted it again every time.
+func (d *Document) pageEditGlyphs(p *Page) ([]editGlyph, error) {
+	obj := p.pageObj()
+	var key editGlyphKey
+	if obj != nil {
+		key = editGlyphKey{obj: obj, gen: obj.contentGen}
+		if dict, ok := obj.Value.(pdfDict); ok {
+			switch c := dict["/Contents"].(type) {
+			case pdfRef:
+				key.contents = fmt.Sprintf("r%d", c.Num)
+			case pdfArray:
+				key.contents = fmt.Sprintf("a%d", len(c))
+				if len(c) > 0 {
+					if r, ok := c[len(c)-1].(pdfRef); ok {
+						key.contents += fmt.Sprintf(":%d", r.Num)
+					} else {
+						key.contents += fmt.Sprintf(":%p", c[len(c)-1])
+					}
+				}
+			}
+		}
+		if g, ok := d.editGlyphCache[key]; ok {
+			return g, nil
+		}
+	}
+	frs, err := p.extractFragments()
+	if err != nil {
+		return nil, err
+	}
+	glyphs := editGlyphs(frs)
+	if obj != nil {
+		if d.editGlyphCache == nil {
+			d.editGlyphCache = map[editGlyphKey][]editGlyph{}
+		}
+		for k := range d.editGlyphCache {
+			if k.obj == obj {
+				delete(d.editGlyphCache, k)
+			}
+		}
+		d.editGlyphCache[key] = glyphs
+	}
+	return glyphs, nil
 }
 
 // editGlyphs lists the glyphs of frs, white space and glyphs hidden by a

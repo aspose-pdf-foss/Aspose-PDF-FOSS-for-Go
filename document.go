@@ -87,6 +87,9 @@ type Document struct {
 	// boundFragments are the text fragments drawn by a TextBuilder or found
 	// by an absorber, whose edits are applied on save.
 	boundFragments []*TextFragment
+	// editGlyphCache keeps the glyph check's reading of a page between
+	// applications while its content is unchanged (pageEditGlyphs).
+	editGlyphCache map[editGlyphKey][]editGlyph
 	boundSet       map[*TextFragment]struct{}
 	// textBgNext is, per page (or form canvas) dictionary, the next id for
 	// the marked-content section of a background a TextBuilder draws.

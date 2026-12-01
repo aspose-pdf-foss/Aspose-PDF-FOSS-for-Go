@@ -215,3 +215,41 @@ func TestEditOverprintedWord(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The glyph check's reading of a page is kept while the page is unchanged,
+// and read again once text is appended to it or its content is replaced.
+func TestPageEditGlyphsCacheFollowsContent(t *testing.T) {
+	d := NewDocumentFromFormat(PageFormatA4)
+	p := mustPage(t, d)
+	if err := p.AddTextAt("S", TextStyle{Font: FontHelvetica, Size: 20}, 100, 600); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		t.Helper()
+		g, err := d.pageEditGlyphs(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(g)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("%d glyphs, want 1", n)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("%d glyphs read again, want 1", n)
+	}
+	for i := 0; i < 2; i++ { // the first append also wraps the old content
+		if err := p.AddTextAt("50", TextStyle{Font: FontHelvetica, Size: 9}, 110, 594+float64(i)*20); err != nil {
+			t.Fatal(err)
+		}
+		if n, want := count(), 3+2*i; n != want {
+			t.Fatalf("after append %d: %d glyphs, want %d", i+1, n, want)
+		}
+	}
+	if err := replacePageContents(p, []byte("BT /F0 12 Tf 50 50 Td (x) Tj ET")); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("after replacing the content: %d glyphs, want 1", n)
+	}
+}
