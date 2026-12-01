@@ -454,7 +454,9 @@ func remapRefs(v pdfValue, idMap map[int]int, nullMissing bool) pdfValue {
 	switch val := v.(type) {
 	case pdfRef:
 		if newID, ok := idMap[val.Num]; ok {
-			return pdfRef{Num: newID, Gen: val.Gen}
+			// The object is written under its new number as generation 0
+			// (GitHub issue #29: the source's generation was kept).
+			return pdfRef{Num: newID}
 		}
 		if nullMissing {
 			return pdfNull{}

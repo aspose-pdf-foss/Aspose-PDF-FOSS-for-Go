@@ -354,7 +354,16 @@ func nameByteNeedsEscape(c byte) bool {
 // writeValue serialises a PDF value to buf, remapping object reference numbers via remapFn.
 // encFn, if non-nil, is called to encrypt string and stream data for the current object.
 func writeValue(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func([]byte) ([]byte, error)) error {
-	return writeValueDepth(buf, v, remapFn, encFn, 0)
+	return writeValueDepth(buf, v, remapFn, encFn, false, 0)
+}
+
+// writeValueKeepGen is writeValue for an appended revision, whose objects
+// keep their numbers and generations: a reference keeps its generation. A
+// full save writes every object as generation 0, so there a reference is
+// written with 0 (GitHub issue #29: "3 1 R" named "3 0 obj", and readers
+// that check the generation found nothing).
+func writeValueKeepGen(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func([]byte) ([]byte, error)) error {
+	return writeValueDepth(buf, v, remapFn, encFn, true, 0)
 }
 
 // maxWriteDepth bounds the nesting writeValue follows. The parser stops at
@@ -363,7 +372,7 @@ func writeValue(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func
 // stack, which ends the process (GHSA-rjcr-8c3j-4jpm).
 const maxWriteDepth = 4 * maxValueNesting
 
-func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func([]byte) ([]byte, error), depth int) error {
+func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn func([]byte) ([]byte, error), keepGen bool, depth int) error {
 	if depth > maxWriteDepth {
 		return errors.New("write PDF value: nested too deeply (a value containing itself)")
 	}
@@ -417,9 +426,13 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 			buf.WriteString("null")
 			return nil
 		}
+		gen := 0
+		if keepGen {
+			gen = val.Gen
+		}
 		buf.WriteString(strconv.Itoa(out))
 		buf.WriteByte(' ')
-		buf.WriteString(strconv.Itoa(val.Gen))
+		buf.WriteString(strconv.Itoa(gen))
 		buf.WriteString(" R")
 	case pdfDirectRef:
 		// Already in new object space — write as-is, no remapping.
@@ -446,7 +459,7 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 				return err
 			}
 			buf.WriteString(" ")
-			if err := writeValueDepth(buf, val[k], remapFn, encFn, depth+1); err != nil {
+			if err := writeValueDepth(buf, val[k], remapFn, encFn, keepGen, depth+1); err != nil {
 				return err
 			}
 		}
@@ -457,7 +470,7 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 			if i > 0 {
 				buf.WriteString(" ")
 			}
-			if err := writeValueDepth(buf, item, remapFn, encFn, depth+1); err != nil {
+			if err := writeValueDepth(buf, item, remapFn, encFn, keepGen, depth+1); err != nil {
 				return err
 			}
 		}
@@ -492,7 +505,7 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 			data = enc
 		}
 		d["/Length"] = len(data)
-		if err := writeValueDepth(buf, d, remapFn, nil, depth+1); err != nil { // dict keys are not encrypted
+		if err := writeValueDepth(buf, d, remapFn, nil, keepGen, depth+1); err != nil { // dict keys are not encrypted
 			return err
 		}
 		buf.WriteString("\nstream\n")
