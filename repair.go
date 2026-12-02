@@ -36,13 +36,17 @@ type RepairReport struct {
 	// /Type /Catalog object because the file's own trailer was missing or
 	// carried no /Root.
 	TrailerRecovered bool
+	// PageTreeRecovered is set when the page tree reached no page (its root
+	// cut short or without /Kids) and the pages were collected from the file's
+	// /Type /Page objects instead, in object-number order.
+	PageTreeRecovered bool
 }
 
 // NeedsRepair reports whether the document was recovered rather than read as
 // written. Saving it writes a clean file, so this is the moment to warn a
 // user that the input was damaged.
 func (d *Document) NeedsRepair() bool {
-	return d.repair.XRefReconstructed
+	return d.repair.XRefReconstructed || d.repair.PageTreeRecovered
 }
 
 // RepairReport returns what had to be reconstructed to open the document.

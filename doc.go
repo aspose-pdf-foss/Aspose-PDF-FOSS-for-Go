@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"slices"
 )
 
 // toIntBytes converts a byte slice of ASCII digits to int.
@@ -65,6 +66,58 @@ func resolvePageTree(objects map[int]*pdfObject, catalog pdfDict) ([]*pdfObject,
 		return nil, err
 	}
 	return result, nil
+}
+
+// recoverPagesWithoutTree collects the /Type /Page objects in object-number
+// order, for a page tree that reached none: its root cut short or without
+// /Kids (pdf-go-ibfx; a corpus file's root read "<</Type/Pages/Count 1/" and
+// stopped). Each takes the inheritable attributes its /Parent chain still
+// provides, nearest first, as walking the tree would have given it. Viewers
+// rebuild a page list the same way.
+func recoverPagesWithoutTree(objects map[int]*pdfObject) []*pdfObject {
+	var nums []int
+	for num, obj := range objects {
+		if d, ok := obj.Value.(pdfDict); ok && dictGetName(d, "/Type") == "/Page" {
+			nums = append(nums, num)
+		}
+	}
+	slices.Sort(nums)
+	pages := make([]*pdfObject, 0, len(nums))
+	for _, num := range nums {
+		obj := objects[num]
+		page := obj.Value.(pdfDict)
+		parent, seen := page["/Parent"], map[int]bool{}
+		for range 64 {
+			ref, ok := parent.(pdfRef)
+			if !ok || seen[ref.Num] {
+				break
+			}
+			seen[ref.Num] = true
+			node, ok := resolveRefToDict(objects, ref)
+			if !ok {
+				break
+			}
+			for _, key := range []string{"/Resources", "/MediaBox", "/CropBox", "/Rotate"} {
+				setIfMissing(page, key, node[key])
+			}
+			parent = node["/Parent"]
+		}
+		pages = append(pages, obj)
+	}
+	return pages
+}
+
+// pageTreeDeclaredEmpty reports whether the catalog's page-tree root is a
+// dictionary whose /Kids is an empty array: a document that says it has no
+// pages, which recoverPagesWithoutTree must not overrule with page objects
+// nothing lists (a corpus file keeps five under /Kids []).
+func pageTreeDeclaredEmpty(objects map[int]*pdfObject, catalog pdfDict) bool {
+	root, ok := resolveRefToDict(objects, catalog["/Pages"])
+	if !ok {
+		return false
+	}
+	kids, ok := resolveRefToArray(objects, root["/Kids"])
+	return ok && len(kids) == 0
 }
 
 // inheritedPageAttrs tracks the inheritable page attributes per

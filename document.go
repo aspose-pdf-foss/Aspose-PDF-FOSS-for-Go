@@ -315,11 +315,9 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 	doc.linearized = fileIsLinearized(data)
 	// The file did not parse as written; record what it took to open it so
 	// the caller can report the damage (see repair.go).
-	doc.repair = RepairReport{
-		XRefReconstructed: true,
-		ObjectsRecovered:  len(xref.entries),
-		TrailerRecovered:  trailerSynthesised,
-	}
+	doc.repair.XRefReconstructed = true
+	doc.repair.ObjectsRecovered = len(xref.entries)
+	doc.repair.TrailerRecovered = trailerSynthesised
 	return doc, nil
 }
 
@@ -426,6 +424,12 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 	if err != nil {
 		return nil, fmt.Errorf("read pages: %w", err)
 	}
+	pageTreeRecovered := false
+	if len(pages) == 0 && !pageTreeDeclaredEmpty(objects, catalog) {
+		if pages = recoverPagesWithoutTree(objects); len(pages) > 0 {
+			pageTreeRecovered = true
+		}
+	}
 
 	// Remove structural page-tree and catalog objects — the writer rebuilds them.
 	// Keeping them would produce orphaned /Pages nodes that fail validation.
@@ -446,6 +450,7 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 		nextID:    maxObjectID(objects) + 1,
 		encrypt:   pendingEncrypt,
 		preserved: pendingPreserved,
+		repair:    RepairReport{PageTreeRecovered: pageTreeRecovered},
 	}
 	// Capture trailer facts needed for incremental save (Document.Sign on an
 	// existing PDF appends a revision rather than rewriting).
