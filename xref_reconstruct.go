@@ -27,9 +27,10 @@ func isAlphaNum(b byte) bool {
 // dictionary or, failing that, its last /XRef stream; /Root otherwise comes
 // from the first object whose /Type is /Catalog.
 //
-// Limitation: objects stored inside compressed object streams (ObjStm)
-// have no top-level header and are not recovered, so a file that both
-// uses object streams and has a broken xref may still fail to open.
+// Objects stored inside object streams have no header of their own; they are
+// found by reading the header of every /Type /ObjStm stream the scan finds
+// (recoverObjectStreamMembers), so a file whose catalog or page tree lives
+// only there still opens with its pages.
 func reconstructXRef(data []byte, trailerSynthesised *bool) (*xrefTable, pdfDict, error) {
 	table := &xrefTable{entries: map[int]xrefEntry{}}
 	for _, loc := range objHeaderRE.FindAllSubmatchIndex(data, -1) {
@@ -52,6 +53,7 @@ func reconstructXRef(data []byte, trailerSynthesised *bool) (*xrefTable, pdfDict
 	if len(table.entries) == 0 {
 		return nil, nil, fmt.Errorf("reconstruct xref: no objects found")
 	}
+	recoverObjectStreamMembers(data, table)
 
 	trailer, synthesised := reconstructTrailer(data, table)
 	if synthesised {
@@ -61,6 +63,124 @@ func reconstructXRef(data []byte, trailerSynthesised *bool) (*xrefTable, pdfDict
 		return nil, nil, fmt.Errorf("reconstruct xref: no /Root catalog found")
 	}
 	return table, trailer, nil
+}
+
+// recoverObjectStreamMembers adds to table the objects stored in object
+// streams, which have no header of their own for the scan to find. The file's
+// cross-reference streams say which numbers are stored where, and their
+// compressed entries are usually intact when only the offsets are wrong (a file
+// edited after it was written), so they decide: among them a later stream wins,
+// and one overrides a header only when the header comes before it, as an
+// incremental update supersedes what it follows. Numbers no cross-reference
+// stream mentions are taken from the object streams' own headers, but only
+// where the scan found no header: an object stream may hold an old revision of
+// an object written again at the top level, and lie later in the file than it.
+// Each object stream decodes within maxEagerDecode, all of them within
+// maxEagerTotal.
+func recoverObjectStreamMembers(data []byte, table *xrefTable) {
+	raw := newRawDocument(data, table, pdfDict{})
+	var objStms, xrefs []int
+	for num, e := range table.entries {
+		head := data[e.Offset:min(len(data), int(e.Offset)+512)]
+		if bytes.Contains(head, []byte("/ObjStm")) {
+			objStms = append(objStms, num)
+		}
+		if bytes.Contains(head, []byte("/XRef")) {
+			xrefs = append(xrefs, num)
+		}
+	}
+	byOffset := func(a, b int) int { return int(table.entries[a].Offset - table.entries[b].Offset) }
+	slices.SortFunc(objStms, byOffset)
+	slices.SortFunc(xrefs, byOffset)
+
+	// What the cross-reference streams say, a later stream winning.
+	type stored struct {
+		stream int
+		pos    int64
+	}
+	listed := map[int]stored{}
+	for _, num := range xrefs {
+		pos := table.entries[num].Offset
+		xt := newXrefTable()
+		if _, err := parseXRefStream(data, pos, xt); err != nil {
+			continue
+		}
+		for m, e := range xt.entries {
+			switch {
+			case e.Compressed:
+				listed[m] = stored{stream: e.StreamObjNum, pos: pos}
+			default:
+				delete(listed, m) // written at the top level from this revision on
+			}
+		}
+	}
+
+	members := map[int]int{}
+	budget := maxEagerTotal
+	for _, num := range objStms {
+		obj, err := raw.getObject(num)
+		if err != nil {
+			continue
+		}
+		st, ok := obj.Value.(*pdfStream)
+		if !ok || dictGetName(st.Dict, "/Type") != "/ObjStm" {
+			continue
+		}
+		body := st.Data
+		if !st.Decoded {
+			if budget <= 0 {
+				break
+			}
+			if body, err = decodeStreamLimit(st.Dict, st.Data, min(maxEagerDecode, budget)); err != nil {
+				continue
+			}
+			budget -= len(body)
+		}
+		n, first := dictGetInt(st.Dict, "/N"), dictGetInt(st.Dict, "/First")
+		if n <= 0 || first <= 0 || first > len(body) {
+			continue
+		}
+		hl := newLexer(body[:first])
+		for range n {
+			t1, _ := hl.Next()
+			t2, _ := hl.Next()
+			if t1.kind != tokInt || t2.kind != tokInt {
+				break
+			}
+			if m := toIntBytes(t1.raw); m > 0 && m != num {
+				members[m] = num // a later stream wins
+			}
+		}
+	}
+
+	headers := map[int]int64{}
+	for m, e := range table.entries {
+		if !e.Compressed {
+			headers[m] = e.Offset
+		}
+	}
+	isStream := func(s int) bool {
+		e, ok := table.entries[s]
+		return ok && !e.Compressed
+	}
+	for m, s := range members {
+		if _, ok := listed[m]; ok {
+			continue
+		}
+		if _, ok := headers[m]; ok || !isStream(s) {
+			continue
+		}
+		table.entries[m] = xrefEntry{Compressed: true, StreamObjNum: s}
+	}
+	for m, l := range listed {
+		if off, ok := headers[m]; ok && off > l.pos {
+			continue // written again after this cross-reference stream
+		}
+		if !isStream(l.stream) {
+			continue
+		}
+		table.entries[m] = xrefEntry{Compressed: true, StreamObjNum: l.stream}
+	}
 }
 
 // reconstructTrailer recovers a trailer dictionary. It prefers the file's

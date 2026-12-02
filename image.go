@@ -740,13 +740,16 @@ func decodeSoftMaskData(objects map[int]*pdfObject, smaskVal pdfValue) (alpha []
 }
 
 // expandGraySamples expands packed grayscale samples (1/2/4/8 bpc, rows padded
-// to byte boundaries) into one byte per pixel scaled to 0–255.
+// to byte boundaries) into one byte per pixel scaled to 0–255. The result is
+// always a buffer of its own: data is often a stream's decoded bytes, and a
+// caller inverting the samples for /Decode [1 0] used to invert the document's
+// mask with them (pdf-go-2a12).
 func expandGraySamples(data []byte, w, h, bpc int) []byte {
 	if bpc == 8 {
 		if len(data) < w*h {
 			return nil
 		}
-		return data[:w*h]
+		return append([]byte(nil), data[:w*h]...)
 	}
 	if bpc != 1 && bpc != 2 && bpc != 4 {
 		return nil
