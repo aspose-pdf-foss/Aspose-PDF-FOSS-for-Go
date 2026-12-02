@@ -44,7 +44,7 @@ func parseXRef(data []byte, startOffset int64) (*xrefTable, pdfDict, error) {
 		if isXRefStream(data, off) {
 			t, err = parseXRefStream(data, off, table)
 		} else {
-			t, err = parseXRefTable(data, off, table)
+			t, err = parseHybridSection(data, off, table)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -109,6 +109,39 @@ func sectionIsXRefStream(data []byte, off int64) bool {
 }
 
 // parseXRefTable parses a traditional xref table and returns the trailer dict.
+// parseHybridSection reads a classic cross-reference section and, when its
+// trailer names a cross-reference stream with /XRefStm, that stream too, as
+// one section (ISO 32000-1 §7.5.8.4): a hybrid-reference file lists the
+// objects it keeps in object streams as free in the table, so readers before
+// PDF 1.5 skip them, and gives their real entries in the stream. The stream's
+// entries take the place of free or missing ones in the table; entries of a
+// later section, already in table, still win. /XRefStm was not read, so such
+// objects stayed free and a corpus file's page tree was lost (pdf-go-47d9). A
+// stream that does not parse is ignored, as a pre-1.5 reader would.
+func parseHybridSection(data []byte, offset int64, table *xrefTable) (pdfDict, error) {
+	sec := newXrefTable()
+	t, err := parseXRefTable(data, offset, sec)
+	if err != nil {
+		return nil, err
+	}
+	if at := int64(toInt(t["/XRefStm"])); at > 0 && at < int64(len(data)) {
+		st := newXrefTable()
+		if _, err := parseXRefStream(data, at, st); err == nil {
+			for num, e := range st.entries {
+				if cur, ok := sec.entries[num]; !ok || cur.Free {
+					sec.entries[num] = e
+				}
+			}
+		}
+	}
+	for num, e := range sec.entries {
+		if _, ok := table.entries[num]; !ok {
+			table.entries[num] = e
+		}
+	}
+	return t, nil
+}
+
 func parseXRefTable(data []byte, offset int64, table *xrefTable) (pdfDict, error) {
 	l := newLexerAt(data, int(offset))
 

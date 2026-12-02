@@ -47,11 +47,22 @@ func TestOptimizeImagesRoundTrip(t *testing.T) {
 		}
 	}
 
-	// Verify file size decreased.
-	origInfo, _ := os.Stat("testdata/PdfWithImages.pdf")
+	// Verify file size decreased, against the same document saved without
+	// optimizing: the source file packs its structure tree into object streams
+	// this save does not use, so its own size is no measure. (Comparing with it
+	// passed only while the structure tree was lost on open, pdf-go-47d9.)
+	plain, err := asposepdf.Open("testdata/PdfWithImages.pdf")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	plainPath := filepath.Join(outDir, "plain.pdf")
+	if err := plain.Save(plainPath); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	plainInfo, _ := os.Stat(plainPath)
 	outInfo, _ := os.Stat(outPath)
-	t.Logf("original: %d bytes, optimized: %d bytes", origInfo.Size(), outInfo.Size())
-	if outInfo.Size() >= origInfo.Size() {
+	t.Logf("saved as is: %d bytes, optimized: %d bytes", plainInfo.Size(), outInfo.Size())
+	if outInfo.Size() >= plainInfo.Size() {
 		t.Error("expected smaller file size after optimization")
 	}
 }

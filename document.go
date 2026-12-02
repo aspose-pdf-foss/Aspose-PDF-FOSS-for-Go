@@ -259,29 +259,48 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 	// document, whatever the password.
 	var firstErr error
 	var primaryTrailer pdfDict
-	if startOff, err := findStartXRef(data); err == nil {
-		if xref, trailer, perr := parseXRef(data, startOff); perr == nil {
-			primaryTrailer = trailer
-			doc, derr := buildWithEmptyUserPassword(data, xref, trailer, cred)
-			if derr == nil {
-				doc.source = data
-				doc.version = headerVersion(data)
-				doc.linearized = fileIsLinearized(data)
-				return doc, nil
-			}
-			if errors.Is(derr, ErrEncrypted) {
-				return nil, derr
-			}
-			var setupErr *encryptionSetupError
-			if errors.As(derr, &setupErr) {
-				return nil, setupErr.err
-			}
-			firstErr = derr
-		} else {
-			firstErr = perr
+	// primary builds the document from the file's own cross-reference table;
+	// done reports that the answer, document or error, is final.
+	primary := func(data []byte) (doc *Document, done bool, err error) {
+		startOff, err := findStartXRef(data)
+		if err != nil {
+			return nil, false, err
 		}
-	} else {
-		firstErr = err
+		xref, trailer, err := parseXRef(data, startOff)
+		if err != nil {
+			return nil, false, err
+		}
+		if primaryTrailer == nil {
+			primaryTrailer = trailer
+		}
+		doc, err = buildWithEmptyUserPassword(data, xref, trailer, cred)
+		if err == nil {
+			doc.source = data
+			doc.version = headerVersion(data)
+			doc.linearized = fileIsLinearized(data)
+			return doc, true, nil
+		}
+		if errors.Is(err, ErrEncrypted) {
+			return nil, true, err
+		}
+		var setupErr *encryptionSetupError
+		if errors.As(err, &setupErr) {
+			return nil, true, setupErr.err
+		}
+		return nil, false, err
+	}
+	doc, done, err := primary(data)
+	if done {
+		return doc, err
+	}
+	firstErr = err
+	// A file whose header is not at its start, as in a PDF wrapped in a signed
+	// container (.p7m), counts its offsets from %PDF, as readers take them; read
+	// from the start of the file, every offset missed (pdf-go-47d9).
+	if base := pdfHeaderOffset(data); base > 0 {
+		if doc, done, err := primary(data[base:]); done {
+			return doc, err
+		}
 	}
 
 	var trailerSynthesised bool

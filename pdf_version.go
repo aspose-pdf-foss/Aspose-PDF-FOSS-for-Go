@@ -25,6 +25,12 @@ func (v pdfVersion) header() string { return fmt.Sprintf("%%PDF-%d.%d\n", v/10, 
 // which a reader finds anywhere in the first 1024 bytes. Only versions that
 // exist (1.0 to 1.7, 2.0) count, so a damaged or invented number is never
 // carried into the output.
+// pdfHeaderOffset returns where "%PDF-" starts within the first 1024 bytes, as
+// readers accept it there, or -1.
+func pdfHeaderOffset(data []byte) int {
+	return bytes.Index(data[:min(len(data), 1024)], []byte("%PDF-"))
+}
+
 func headerVersion(data []byte) pdfVersion {
 	head := data[:min(len(data), 1024)]
 	i := bytes.Index(head, []byte("%PDF-"))
