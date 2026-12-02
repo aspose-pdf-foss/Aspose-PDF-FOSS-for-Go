@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Rendering refuses a page canvas over 2^28 pixels** (1 GiB in RGBA) with an error asking for a lower DPI, instead of allocating it. A page of 56,880 x 104,688 points, seven times what PDF allows, made `RenderImage` allocate 11 GB at 50 DPI from a 43 KB file, and a larger box ended the process. This applies to `RenderImage` and every device built on it, the graphical comparison, `FlattenTransparency` and the SVG and HTML exporters. An A0 poster at 300 DPI is 139 million pixels.
+- **An image, soft mask or stencil mask over 2^28 pixels is not decoded.** `Extract` returns an error and rendering leaves the image out, as it does any image it cannot read. A 1-bit image of 35,000 x 35,000 pixels compresses to a 12 KB file, and drawing it took 6 GB. The same limit applies to DeviceCMYK images read by `ConvertDeviceCMYKToRGB` (left and reported) and to JBIG2 bitmaps, which were limited by side only.
+
+### Fixed
+
+- **An image with an 8-bit soft mask and `/Decode [1 0]` vanished from a document saved after it was drawn or extracted.** Reading the mask inverted the document's own mask data, so every read or render flipped it, and a save after one wrote it inverted. Three of 1,138 sampled corpus files lost up to 17% of a page on a plain resave.
+- **A damaged file whose page tree lives only in object streams opens with its pages.** When the cross-reference offsets are wrong (a file edited after it was written), the table is rebuilt by scanning for object headers, and objects inside object streams have none, so such files opened with no pages and could not be saved. Those objects are now recovered from the file's own cross-reference streams, whose entries for compressed objects survive when only the offsets are wrong, and failing those from the object streams' headers. Across a 10,789-file corpus 12 files that opened with no pages now open with all of them (507 pages in one), and no other file changed.
+- **A dictionary key that is not a name no longer discards the whole object.** A page whose resources held `<< << >> /XObject … >>` was dropped and the document opened with no pages; the stray value is now skipped and the entries after it are kept.
+
+### Tools
+
+- **`content_sweep` runs each document in a process of its own**, `-jobs` at a time, killing it at `-timeout` or when its heap passes `-memlimit` MiB and listing it under `failed` by name. Run in one process, a timed-out document kept running and holding memory, and parallel sweeps exhausted the machine.
+
 ## [0.19.1] — 2026-12-01
 
 ### Fixed
