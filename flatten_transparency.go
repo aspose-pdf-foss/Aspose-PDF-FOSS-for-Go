@@ -300,8 +300,8 @@ func (p *Page) renderContentForFlatten(dpi float64) (image.Image, Rectangle, err
 	}
 	scale := dpi / 72.0
 	base, w, h := deviceMatrix(box, scale, Rotate0)
-	if w <= 0 || h <= 0 {
-		return nil, Rectangle{}, fmt.Errorf("asposepdf: FlattenTransparency: degenerate page size %dx%d", w, h)
+	if err := checkCanvas(w, h, "asposepdf: FlattenTransparency"); err != nil {
+		return nil, Rectangle{}, err
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

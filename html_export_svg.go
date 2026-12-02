@@ -371,8 +371,8 @@ func renderPageSVGCore(p *Page, dpi float64, suppressText, hideFormWidgets bool,
 	}
 	scale := dpi / 72.0
 	base, w, h := deviceMatrix(box, scale, p.Rotation())
-	if w <= 0 || h <= 0 {
-		return "", fmt.Errorf("render svg: degenerate page size %dx%d", w, h)
+	if err := checkCanvas(w, h, "render svg"); err != nil {
+		return "", err
 	}
 	rd := newRenderer(p, image.NewRGBA(image.Rect(0, 0, w, h)), w, h, base)
 	rd.vec = &svgDevice{sink: sink, resPrefix: fmt.Sprintf("p%d", num)}

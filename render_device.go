@@ -89,8 +89,8 @@ func (p *Page) renderImage(opts RenderOptions, suppressText, hideFormWidgets, sk
 	}
 	scale := opts.dpi() / 72.0
 	base, w, h := deviceMatrix(box, scale, p.Rotation())
-	if w <= 0 || h <= 0 {
-		return nil, fmt.Errorf("render: degenerate page size %dx%d", w, h)
+	if err := checkCanvas(w, h, "render"); err != nil {
+		return nil, err
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -216,7 +216,40 @@ func deviceMatrix(box Rectangle, s float64, rot RotationAngle) (m [6]float64, w,
 	return m, w, h
 }
 
-func roundPx(v float64) int { return int(math.Round(v)) }
+// roundPx rounds a pixel size. A size too large for the canvas check comes back
+// as one past it, and NaN as 0: converting such a float to int gives whatever
+// the platform makes of it, which can wrap to a size that passes.
+func roundPx(v float64) int {
+	switch {
+	case math.IsNaN(v):
+		return 0
+	case v > float64(maxRenderPixels):
+		return maxRenderPixels + 1
+	case v < -float64(maxRenderPixels):
+		return -maxRenderPixels - 1
+	}
+	return int(math.Round(v))
+}
+
+// maxRenderPixels caps a page canvas: 2^28 pixels, 1 GiB in RGBA. An A0 poster
+// at 300 DPI is 139 million pixels; a page large enough to pass this at the
+// chosen DPI is not one a viewer shows at that resolution either. A variable
+// only so tests can lower it.
+var maxRenderPixels = 1 << 28
+
+// checkCanvas refuses a canvas with no area or one over maxRenderPixels,
+// before anything is allocated: a page of 56,880 x 104,688 points took 11 GB
+// at 50 DPI (pdf-go-yymo), and a larger box would take the process down.
+func checkCanvas(w, h int, what string) error {
+	if w <= 0 || h <= 0 {
+		return fmt.Errorf("%s: degenerate page size %dx%d", what, w, h)
+	}
+	// Each side first, so the product cannot overflow.
+	if w > maxRenderPixels || h > maxRenderPixels || int64(w)*int64(h) > int64(maxRenderPixels) {
+		return fmt.Errorf("%s: the page is %dx%d pixels at this resolution, over the limit of %d; render it at a lower DPI", what, w, h, maxRenderPixels)
+	}
+	return nil
+}
 
 func normalizeRotation(r RotationAngle) RotationAngle {
 	n := int(r) % 360
