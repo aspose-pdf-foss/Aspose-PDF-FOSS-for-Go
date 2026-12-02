@@ -159,7 +159,17 @@ func parseDictBody(l *lexer) (pdfDict, error) {
 			return nil, fmt.Errorf("unexpected EOF in dict")
 		}
 		if tok.kind != tokName {
-			return nil, fmt.Errorf("expected name in dict, got %q", tok.raw)
+			// A key that is not a name is skipped with the whole value it opens,
+			// and the entries after it are kept, as readers do: it used to fail
+			// the object, and one stray key in a page's resources lost the page
+			// (pdf-go-2a12). A stray "]" opens nothing.
+			if tok.kind == tokArrayClose {
+				continue
+			}
+			if _, err := parseValueFromToken(tok, l); err != nil {
+				return nil, fmt.Errorf("dict key %q: %w", tok.raw, err)
+			}
+			continue
 		}
 		key := string(tok.raw)
 		val, err := parseValue(l)
