@@ -8,7 +8,7 @@ import "sort"
 type jbig2Bitmap [][]byte
 
 func newJBIG2Bitmap(w, h int) jbig2Bitmap {
-	if w <= 0 || h <= 0 || w > 1<<16 || h > 1<<16 {
+	if w <= 0 || h <= 0 || w > 1<<16 || h > 1<<16 || imageTooLarge(w, h) {
 		return jbig2Bitmap{}
 	}
 	b := make(jbig2Bitmap, h)

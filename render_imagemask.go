@@ -51,7 +51,7 @@ func (rd *renderer) drawInlineMask(dict pdfDict, dataVal pdfValue) {
 // colour where a sample marks paint (per paintWhenOne), modulated by the current
 // alpha, clip and blend mode.
 func (rd *renderer) drawImageMask(data []byte, w, h int, paintWhenOne bool) {
-	if rd.ocHidden > 0 || w <= 0 || h <= 0 || len(data) == 0 {
+	if rd.ocHidden > 0 || w <= 0 || h <= 0 || len(data) == 0 || imageTooLarge(w, h) {
 		return
 	}
 	mt := rd.dmat()

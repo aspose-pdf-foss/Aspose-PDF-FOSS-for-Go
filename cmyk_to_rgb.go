@@ -775,6 +775,10 @@ func (cv *cmykConverter) decodeImage(dict pdfDict, data []byte, decoded, colourK
 		}
 		return cmykImage{rgb: pixels, w: w, h: h}, true
 	}
+	w, h := toInt(resolveRef(objects, dict["/Width"])), toInt(resolveRef(objects, dict["/Height"]))
+	if imageTooLarge(w, h) {
+		return cmykImage{}, false // left and reported, as an image it cannot decode
+	}
 	samples := data
 	if !decoded {
 		var err error
@@ -782,7 +786,6 @@ func (cv *cmykConverter) decodeImage(dict pdfDict, data []byte, decoded, colourK
 			return cmykImage{}, false
 		}
 	}
-	w, h := toInt(resolveRef(objects, dict["/Width"])), toInt(resolveRef(objects, dict["/Height"]))
 	bpc := toInt(resolveRef(objects, dict["/BitsPerComponent"]))
 	if bpc == 0 {
 		bpc = 8

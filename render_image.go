@@ -61,6 +61,9 @@ func (rd *renderer) drawImageXObject(name string, stream *pdfStream) {
 		objects := rd.page.doc.objects
 		w := int(operandFloat(resolveRef(objects, stream.Dict["/Width"])))
 		h := int(operandFloat(resolveRef(objects, stream.Dict["/Height"])))
+		if imageTooLarge(w, h) {
+			return // not decoded, as an image over the limit is not
+		}
 		data := decodedStreamData(stream)
 		// JBIG2 can't be decoded by decodeStream (its globals live in
 		// /DecodeParms), so decodedStreamData returns raw compressed bytes here.

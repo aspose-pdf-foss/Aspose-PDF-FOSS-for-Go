@@ -108,8 +108,23 @@ func (p *Page) ExtractImages() ([]Image, error) {
 	return images, nil
 }
 
+// maxImagePixels caps an image, soft mask or stencil mask the library decodes:
+// 2^28 pixels, as for a page canvas (maxRenderPixels). A bilevel image of
+// 35,000 x 35,000 pixels Flate-compresses to a few kilobytes, and decoding it
+// for drawing took 6 GB (pdf-go-yymo). A variable only so tests can lower it.
+var maxImagePixels = 1 << 28
+
+// imageTooLarge reports whether an image of w x h pixels is over
+// maxImagePixels, each side checked first so the product cannot overflow.
+func imageTooLarge(w, h int) bool {
+	return w > maxImagePixels || h > maxImagePixels || int64(w)*int64(h) > int64(maxImagePixels)
+}
+
 // Extract decodes the image and returns the full Image with pixel data.
 func (info *ImageInfo) Extract() (*Image, error) {
+	if imageTooLarge(info.Width, info.Height) {
+		return nil, fmt.Errorf("image %dx%d is over the limit of %d pixels", info.Width, info.Height, maxImagePixels)
+	}
 	img := &Image{
 		Width:      info.Width,
 		Height:     info.Height,
@@ -477,7 +492,7 @@ func decodeStencilMask(objects map[int]*pdfObject, maskVal pdfValue) (alpha []by
 	}
 	w = int(operandFloat(resolveRef(objects, stream.Dict["/Width"])))
 	h = int(operandFloat(resolveRef(objects, stream.Dict["/Height"])))
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || imageTooLarge(w, h) {
 		return nil, 0, 0, false
 	}
 
@@ -698,7 +713,7 @@ func decodeSoftMaskData(objects map[int]*pdfObject, smaskVal pdfValue) (alpha []
 	}
 	w = int(operandFloat(resolveRef(objects, stream.Dict["/Width"])))
 	h = int(operandFloat(resolveRef(objects, stream.Dict["/Height"])))
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || imageTooLarge(w, h) {
 		return nil, 0, 0, false
 	}
 	bpc := dictGetInt(stream.Dict, "/BitsPerComponent")
