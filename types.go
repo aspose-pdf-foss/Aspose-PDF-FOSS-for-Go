@@ -2,6 +2,8 @@
 
 package asposepdf
 
+import "sync/atomic"
+
 // pdfValue is any PDF value: dict, array, string, name, int, float, bool, null, ref, stream.
 type pdfValue = any
 
@@ -57,6 +59,9 @@ type pdfStream struct {
 	// pass recovers by decrypting these bytes instead. Nil for streams built in
 	// memory and for streams left undecoded.
 	raw []byte
+
+	// memo keeps what was made from Data, such as a parsed CMap (stream_memo.go).
+	memo atomic.Pointer[streamMemo]
 }
 
 // pdfObject is an indirect object "n g obj ... endobj".

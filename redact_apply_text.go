@@ -1404,6 +1404,21 @@ func pointInAnyQuad(x, y float64, regions []QuadPoint) bool {
 // four points with none (collinear, or one inside the others) fall back to
 // their bounding box, the test this replaced.
 func pointInQuad(x, y float64, q QuadPoint) bool {
+	// The bounding box first (GHSA-6246-g7hc-m9qm point 6): most glyphs lie
+	// far from most regions, and the vertex orders below cost ten times as
+	// much. A point outside it (beyond the convex test's tolerance) is
+	// outside; inside it, an axis-aligned rectangle needs nothing more.
+	minX := minF(minF(q.X1, q.X2), minF(q.X3, q.X4))
+	maxX := maxF(maxF(q.X1, q.X2), maxF(q.X3, q.X4))
+	minY := minF(minF(q.Y1, q.Y2), minF(q.Y3, q.Y4))
+	maxY := maxF(maxF(q.Y1, q.Y2), maxF(q.Y3, q.Y4))
+	const slack = 1e-6
+	if x < minX-slack || x > maxX+slack || y < minY-slack || y > maxY+slack {
+		return false
+	}
+	if axisAlignedQuad(q, minX, minY, maxX, maxY) {
+		return x >= minX && x <= maxX && y >= minY && y <= maxY
+	}
 	pts := [4][2]float64{{q.X1, q.Y1}, {q.X2, q.Y2}, {q.X3, q.Y3}, {q.X4, q.Y4}}
 	for _, ord := range [3][4]int{{0, 1, 3, 2}, {0, 1, 2, 3}, {0, 2, 1, 3}} {
 		var poly [4][2]float64
@@ -1414,11 +1429,35 @@ func pointInQuad(x, y float64, q QuadPoint) bool {
 			return inside
 		}
 	}
-	minX := minF(minF(q.X1, q.X2), minF(q.X3, q.X4))
-	maxX := maxF(maxF(q.X1, q.X2), maxF(q.X3, q.X4))
-	minY := minF(minF(q.Y1, q.Y2), minF(q.Y3, q.Y4))
-	maxY := maxF(maxF(q.Y1, q.Y2), maxF(q.Y3, q.Y4))
 	return x >= minX && x <= maxX && y >= minY && y <= maxY
+}
+
+// axisAlignedQuad reports whether q's points are the four corners of its
+// bounding box, with area, in any order.
+func axisAlignedQuad(q QuadPoint, minX, minY, maxX, maxY float64) bool {
+	if minX == maxX || minY == maxY {
+		return false
+	}
+	var seen [4]bool
+	for _, p := range [4][2]float64{{q.X1, q.Y1}, {q.X2, q.Y2}, {q.X3, q.Y3}, {q.X4, q.Y4}} {
+		i := 0
+		switch {
+		case p[0] == minX:
+		case p[0] == maxX:
+			i = 1
+		default:
+			return false
+		}
+		switch {
+		case p[1] == minY:
+		case p[1] == maxY:
+			i += 2
+		default:
+			return false
+		}
+		seen[i] = true
+	}
+	return seen[0] && seen[1] && seen[2] && seen[3]
 }
 
 // pointInConvex reports whether poly, in this order, is a convex polygon

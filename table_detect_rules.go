@@ -280,15 +280,7 @@ func (st *pathVisitState) enterForm(name string, resources pdfDict, ctm [6]float
 	if st.work.exhausted() {
 		return
 	}
-	data := stream.Data
-	if !stream.Decoded {
-		var err error
-		data, err = decodeStream(stream.Dict, stream.Data)
-		if err != nil {
-			return
-		}
-	}
-	ops, err := parseContentStream(data)
+	ops, err := st.work.formOps(stream, true)
 	if err != nil || !st.work.spend(len(ops)) {
 		return
 	}

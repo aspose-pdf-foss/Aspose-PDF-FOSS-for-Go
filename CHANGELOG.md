@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Crafted files no longer multiply decoding, sampling or comparisons** ([GHSA-6246-g7hc-m9qm](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-6246-g7hc-m9qm), gaps in the fixes for GHSA-rjcr-8c3j-4jpm and new paths in v0.19.0, reported by shadowhunter1470-svg). An object stream that does not decode within 64 MiB is tried once, not once per cross-reference entry naming it (a 7.6 KB file took 104 s and 192 GB to open), and a failed decode at open is charged to the open budget. A `/ToUnicode` or `/Encoding` CMap is parsed once for every font naming it (`stream_memo.go`; 16 font dictionaries sharing one 100 MiB stream took 45 GB in `ConvertToPDFA`). A Form XObject, tiling cell or Type3 glyph procedure is decoded and parsed once per walk of a page, however often it is drawn (`formWorkBudget.formOps`; a kilobyte of `Do` over a form of white space took 10 GB). Saving after a text edit no longer loops forever on a page with a glyph at x = 10^17: a glyph band's baseline is sampled at most 65,536 times. An `/ActualText` span's characters are shared out by one sort; joining rotated runs is bounded to about four million comparisons per page; `ReplaceText` with paragraph reflow reads a page's rules and each cell's paragraphs once, not per match; a point is tested against a removal region's bounding box first; overprinted copies are found through a grid. Results are unchanged.
+
 ### Changed
 
 - **Rendering refuses a page canvas over 2^28 pixels** (1 GiB in RGBA) with an error asking for a lower DPI, instead of allocating it. A page of 56,880 x 104,688 points, seven times what PDF allows, made `RenderImage` allocate 11 GB at 50 DPI from a 43 KB file, and a larger box ended the process. This applies to `RenderImage` and every device built on it, the graphical comparison, `FlattenTransparency` and the SVG and HTML exporters. An A0 poster at 300 DPI is 139 million pixels.

@@ -79,7 +79,7 @@ func (rd *renderer) drawType3Glyph(f *renderFont, code uint32) {
 	if rd.formWork.exhausted() {
 		return
 	}
-	ops, err := parseContentStream(decodedStreamData(stream))
+	ops, err := rd.formWork.formOps(stream, false)
 	if err != nil || !rd.formWork.spend(len(ops)) {
 		return
 	}

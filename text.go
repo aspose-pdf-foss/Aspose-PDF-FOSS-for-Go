@@ -202,7 +202,7 @@ func (t *fragText) Len() int             { return len(*t) }
 
 type textExtractor struct {
 	// tints keeps each colour space's tintFunc for the walk (tintCache).
-	tints tintCache
+	tints   tintCache
 	objects map[int]*pdfObject
 	fonts   map[string]fontInfo
 	// fontPtrs interns fonts: e.font and every q/Q snapshot point at one
@@ -423,15 +423,28 @@ func spanShares(runs [][2]int, n int) []int {
 		given += int(exact)
 		rem[i] = exact - float64(int(exact))
 	}
-	for ; given < rest; given++ {
-		best := 0
-		for i := range rem {
-			if rem[i] > rem[best] {
-				best = i
-			}
+	// The characters left go to the largest remainders, the earlier run first
+	// on a tie: one sort, not a search over every run per character
+	// (GHSA-6246-g7hc-m9qm point 5).
+	order := make([]int, len(runs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		switch {
+		case rem[a] > rem[b]:
+			return -1
+		case rem[a] < rem[b]:
+			return 1
 		}
-		share[best]++
-		rem[best] = -1
+		return 0
+	})
+	for k := 0; given < rest; given, k = given+1, k+1 {
+		if k < len(order) {
+			share[order[k]]++
+		} else {
+			share[0]++
+		}
 	}
 	return share
 }
@@ -1374,7 +1387,7 @@ func (e *textExtractor) doFormXObject(operand pdfValue, parentResources pdfDict)
 	}
 	// A form decoding past maxEagerDecode was left encoded at open: its text
 	// was read as nothing (GHSA-rjcr-8c3j-4jpm point 5).
-	ops, err := parseContentStream(decodedStreamData(stream))
+	ops, err := e.formWork.formOps(stream, false)
 	if err != nil || !e.formWork.spend(len(ops)) {
 		return
 	}

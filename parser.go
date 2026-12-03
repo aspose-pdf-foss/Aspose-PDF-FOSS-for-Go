@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -316,6 +317,12 @@ func (b *eagerBudget) decode(st *pdfStream) {
 	}
 	decoded, err := decodeStreamLimit(st.Dict, st.Data, limit)
 	if err != nil {
+		// A stream decoding past the limit cost the limit to find out: charged,
+		// so attempts on streams too large stop once the budget is spent
+		// (GHSA-6246-g7hc-m9qm point 1).
+		if b != nil && errors.Is(err, errDecodedTooLarge) {
+			b.left -= limit
+		}
 		return
 	}
 	if b != nil {

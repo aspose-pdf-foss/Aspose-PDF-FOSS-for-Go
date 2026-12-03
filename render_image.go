@@ -124,7 +124,7 @@ func (rd *renderer) drawFormXObject(stream *pdfStream) {
 	if rd.depth >= 12 || rd.formWork.exhausted() {
 		return
 	}
-	ops, err := parseContentStream(decodedStreamData(stream))
+	ops, err := rd.formWork.formOps(stream, false)
 	if err != nil || !rd.formWork.spend(len(ops)) {
 		return
 	}

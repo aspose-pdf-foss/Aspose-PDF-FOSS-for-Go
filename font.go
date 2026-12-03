@@ -51,8 +51,8 @@ type fontInfo struct {
 	ascent     float64 // from /FontDescriptor /Ascent (in 1/1000 text space)
 	// ref is the number of the font dictionary's object when the resources
 	// name it by reference (resolveFontResources), else 0.
-	ref int
-	descent    float64 // from /FontDescriptor /Descent (negative, in 1/1000 text space)
+	ref     int
+	descent float64 // from /FontDescriptor /Descent (negative, in 1/1000 text space)
 }
 
 // defaultFontInfo returns the fontInfo viewers substitute when a content
@@ -82,7 +82,11 @@ func resolveFont(objects map[int]*pdfObject, fontDict pdfDict) fontInfo {
 	if tuVal, ok := fontDict["/ToUnicode"]; ok {
 		resolved := resolveRef(objects, tuVal)
 		if stream, ok := resolved.(*pdfStream); ok {
-			fi.toUnicode, fi.toUnicodeSeq = parseCMapFull(decodedStreamData(stream))
+			cm := memoized(stream, "tounicode", func(data []byte) [2]any {
+				m, seq := parseCMapFull(data)
+				return [2]any{m, seq}
+			})
+			fi.toUnicode, fi.toUnicodeSeq = cm[0].(map[uint16]rune), cm[1].(map[uint16][]rune)
 			if len(fi.toUnicode) > 0 {
 				fi.known = true
 			}
@@ -213,13 +217,7 @@ func resolveType0Encoding(objects map[int]*pdfObject, type0Dict pdfDict, fi *fon
 			fi.cidCMap = predefinedCMap(strings.TrimPrefix(name, "/"))
 		}
 	case *pdfStream:
-		data := enc.Data
-		if !enc.Decoded {
-			if d, err := decodeStream(enc.Dict, enc.Data); err == nil {
-				data = d
-			}
-		}
-		fi.cidCMap = parseCIDCMap(data, predefinedCMap)
+		fi.cidCMap = memoized(enc, "cidcmap", parseEmbeddedCIDCMap)
 	}
 
 	// CIDSystemInfo /Ordering → CID→Unicode table (Adobe ordering). Valid both
@@ -649,4 +647,10 @@ func nonsymbolicUnembedded(objects map[int]*pdfObject, fontDict pdfDict) bool {
 	}
 	flags, _ := resolveRef(objects, fd["/Flags"]).(int)
 	return flags&(1<<5) != 0 && flags&(1<<2) == 0
+}
+
+// parseEmbeddedCIDCMap parses a CMap stream a font names as its /Encoding,
+// resolving usecmap against the predefined ones.
+func parseEmbeddedCIDCMap(data []byte) *cidCMap {
+	return parseCIDCMap(data, predefinedCMap)
 }

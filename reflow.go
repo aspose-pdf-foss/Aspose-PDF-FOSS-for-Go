@@ -34,15 +34,25 @@ type reflowPara struct {
 // a side with no rule is 0.
 type reflowCell struct{ lo, hi, bottom, top float64 }
 
-// pageReflowCell returns the cell of p's ruled table holding (x, y): the
-// vertical rules either side (as columnRules.cell) and the horizontal rules
-// above and below that cross x.
-func pageReflowCell(p *Page, x, y float64) reflowCell {
+// reflowRules is a page's rules, read once for all the matches on it: each
+// match read the page's content again (GHSA-6246-g7hc-m9qm point 6).
+type reflowRules struct {
+	cols columnRules
+	h    []rule
+}
+
+func pageReflowRules(p *Page) reflowRules {
 	h, v, _ := pageRules(p)
+	return reflowRules{cols: columnRules(normalizeRules(v)), h: normalizeRules(h)}
+}
+
+// cell is the table cell holding (x, y), bounded by the rules either side,
+// above and below.
+func (rr reflowRules) cell(x, y float64) reflowCell {
 	var c reflowCell
-	c.lo, c.hi = columnRules(normalizeRules(v)).cell(x, y)
+	c.lo, c.hi = rr.cols.cell(x, y)
 	top, bottom := math.Inf(1), math.Inf(-1)
-	for _, r := range normalizeRules(h) {
+	for _, r := range rr.h {
 		if x < r.lo-cellTol || x > r.hi+cellTol {
 			continue
 		}
@@ -67,11 +77,10 @@ func pageReflowCell(p *Page, x, y float64) reflowCell {
 // Such a line starts a paragraph of its own, as an item is.
 var reflowItemRe = regexp.MustCompile(`^\s*([()]\s*[\p{L}\p{N}]{1,3}\s*[()]|[\p{L}\p{N}]{1,3}[.)]|[•◦▪‣∙·–—*-])\s`)
 
-// reflowParagraphAt returns the paragraph of frags holding the point (x, y),
-// a baseline point of the replaced text, reading only the fragments that
-// start in cell and that the clip shows. A line opening a list item starts
-// a paragraph. ok is false when no paragraph holds it.
-func reflowParagraphAt(frags []textFragment, x, y float64, cell reflowCell, rtl bool) (reflowPara, bool) {
+// reflowParts returns the paragraphs of a cell: the fragments that start in
+// it and that the clip shows, grouped into paragraphs, a line opening a list
+// item starting one, cut where baselines stand far apart.
+func reflowParts(frags []textFragment, cell reflowCell, rtl bool) [][]TextLine {
 	var in []textFragment
 	for _, f := range frags {
 		if (cell.lo != 0 && f.x < cell.lo-cellTol) || (cell.hi != 0 && f.x >= cell.hi-cellTol) {
@@ -89,19 +98,27 @@ func reflowParagraphAt(frags []textFragment, x, y float64, cell reflowCell, rtl 
 		in = append(in, f)
 	}
 	if len(in) == 0 {
-		return reflowPara{}, false
+		return nil
 	}
-	lines := groupFragmentsIntoLines(in)
-	for _, p := range groupLinesToParagraphs(lines, 0) {
-		for _, part := range splitWideGaps(splitListItems(p.Lines, rtl)) {
-			for _, l := range part {
-				if math.Abs(l.Y-y) > 0.5*lineSize(l) {
-					continue
-				}
-				for _, f := range l.Fragments {
-					if x >= f.X-cellTol && x <= f.X+f.Width+cellTol {
-						return reflowPara{lines: part, box: linesBox(part)}, true
-					}
+	var parts [][]TextLine
+	for _, p := range groupLinesToParagraphs(groupFragmentsIntoLines(in), 0) {
+		parts = append(parts, splitWideGaps(splitListItems(p.Lines, rtl))...)
+	}
+	return parts
+}
+
+// reflowParagraphAt returns the paragraph of parts (reflowParts) holding the
+// point (x, y), a baseline point of the replaced text. ok is false when no
+// paragraph holds it.
+func reflowParagraphAt(parts [][]TextLine, x, y float64) (reflowPara, bool) {
+	for _, part := range parts {
+		for _, l := range part {
+			if math.Abs(l.Y-y) > 0.5*lineSize(l) {
+				continue
+			}
+			for _, f := range l.Fragments {
+				if x >= f.X-cellTol && x <= f.X+f.Width+cellTol {
+					return reflowPara{lines: part, box: linesBox(part)}, true
 				}
 			}
 		}
@@ -616,10 +633,27 @@ type reflowGroup struct {
 func findReflowGroups(p *Page, frags []textFragment, at func(i int) (x, y float64, rtl bool), edits []*reflowEdit) ([]*reflowGroup, []*reflowGroup) {
 	var groups []*reflowGroup
 	byEdit := make([]*reflowGroup, len(edits))
+	if len(edits) == 0 {
+		return groups, byEdit
+	}
+	// The rules, and each cell's paragraphs, once for the page: they were
+	// found again for every match (GHSA-6246-g7hc-m9qm point 6).
+	rules := pageReflowRules(p)
+	type cellKey struct {
+		cell reflowCell
+		rtl  bool
+	}
+	parts := map[cellKey][][]TextLine{}
 	for i, e := range edits {
 		x, y, rtl := at(i)
-		cell := pageReflowCell(p, x, y)
-		para, ok := reflowParagraphAt(frags, x+0.5, y, cell, rtl)
+		cell := rules.cell(x, y)
+		k := cellKey{cell, rtl}
+		ps, done := parts[k]
+		if !done {
+			ps = reflowParts(frags, cell, rtl)
+			parts[k] = ps
+		}
+		para, ok := reflowParagraphAt(ps, x+0.5, y)
 		if !ok {
 			continue
 		}
