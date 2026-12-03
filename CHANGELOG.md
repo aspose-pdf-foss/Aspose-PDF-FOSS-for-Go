@@ -7,19 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2] — 2026-12-03
+
+A security release: two advisories fixed. `ApplyRedactions` left text under the fill of a redaction whose `/QuadPoints` are not an axis-aligned rectangle in the saved file (GHSA-8q3m-xrqx-vhxp, a regression in v0.19.0), and small crafted files could make opening, text extraction, `ConvertToPDFA` and text editing decode the same stream again and again, or loop forever on saving after an edit (GHSA-6246-g7hc-m9qm). Also: issue #31 (font program checksums, a long `/Lang` under PDF/A, `/DefaultRGB` with named colour spaces, the same bytes on every save, refused links drawing nothing), hybrid-reference files (Word, Distiller) keep their structure tree, damaged files open with their pages, Type3 text survives PDF/A-1 conversion, words in rotated text are separated, rendering of repeated images and clips is much faster, and page canvases and images are size-limited.
+
 ### Security
 
 - **Crafted files no longer multiply decoding, sampling or comparisons** ([GHSA-6246-g7hc-m9qm](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-6246-g7hc-m9qm), gaps in the fixes for GHSA-rjcr-8c3j-4jpm and new paths in v0.19.0, reported by shadowhunter1470-svg). An object stream that does not decode within 64 MiB is tried once, not once per cross-reference entry naming it (a 7.6 KB file took 104 s and 192 GB to open), and a failed decode at open is charged to the open budget. A `/ToUnicode` or `/Encoding` CMap is parsed once for every font naming it (`stream_memo.go`; 16 font dictionaries sharing one 100 MiB stream took 45 GB in `ConvertToPDFA`). A Form XObject, tiling cell or Type3 glyph procedure is decoded and parsed once per walk of a page, however often it is drawn (`formWorkBudget.formOps`; a kilobyte of `Do` over a form of white space took 10 GB). Saving after a text edit no longer loops forever on a page with a glyph at x = 10^17: a glyph band's baseline is sampled at most 65,536 times. An `/ActualText` span's characters are shared out by one sort; joining rotated runs is bounded to about four million comparisons per page; `ReplaceText` with paragraph reflow reads a page's rules and each cell's paragraphs once, not per match; a point is tested against a removal region's bounding box first; overprinted copies are found through a grid. Results are unchanged.
+
+- **`ApplyRedactions` removes everything under the fill of a non-rectangular quad** ([GHSA-8q3m-xrqx-vhxp](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-8q3m-xrqx-vhxp), a regression in v0.19.0, reported by shadowhunter1470-svg). The fill, images and paths went by each `/QuadPoints` quad's bounding box, but since v0.19.0 text was removed only where it lay inside the quad itself, so with quads that were not an axis-aligned rectangle (a mark over rotated text, or one another tool wrote) text in the box's corners, on the page, in a Form XObject or in an annotation's appearance, was hidden under the fill and stayed in the saved file. Each redaction quad is again its bounding box for every kind of content, as up to v0.18.0; editing found text still tests the quad.
 
 ### Changed
 
 - **Rendering refuses a page canvas over 2^28 pixels** (1 GiB in RGBA) with an error asking for a lower DPI, instead of allocating it. A page of 56,880 x 104,688 points, seven times what PDF allows, made `RenderImage` allocate 11 GB at 50 DPI from a 43 KB file, and a larger box ended the process. This applies to `RenderImage` and every device built on it, the graphical comparison, `FlattenTransparency` and the SVG and HTML exporters. An A0 poster at 300 DPI is 139 million pixels.
 - **Rendering pages with repeated images and clips is faster.** An image drawn many times in one render (in every cell of a tiling pattern, by a form placed on each row) is decoded once, and to samples directly rather than through a PNG the renderer decoded again; a clip is rasterized and intersected over its path's bounding box instead of the whole page. On corpus documents a page tiling one small image 280 times renders in 0.65 s instead of 17 s, a page holding one 155-megapixel image in 11 s instead of 22 s, and a pattern clipping every cell in 2.0 s instead of 12 s (a cell's clip masks are reused from tile to tile). 8-bit CMYK images convert through a cache of recent colours (two pages of 269 CMYK JPEGs: 21 s instead of 41 s), and `FlattenTransparency` builds the raster image without encoding it as PNG first (converting a 205-page document to PDF/A-1: 22 s instead of 51 s). Output is unchanged.
 - **An image, soft mask or stencil mask over 2^28 pixels is not decoded.** `Extract` returns an error and rendering leaves the image out, as it does any image it cannot read. A 1-bit image of 35,000 x 35,000 pixels compresses to a 12 KB file, and drawing it took 6 GB. The same limit applies to DeviceCMYK images read by `ConvertDeviceCMYKToRGB` (left and reported) and to JBIG2 bitmaps, which were limited by side only.
-
-### Security
-
-- **`ApplyRedactions` removes everything under the fill of a non-rectangular quad** ([GHSA-8q3m-xrqx-vhxp](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-8q3m-xrqx-vhxp), a regression in v0.19.0, reported by shadowhunter1470-svg). The fill, images and paths went by each `/QuadPoints` quad's bounding box, but since v0.19.0 text was removed only where it lay inside the quad itself, so with quads that were not an axis-aligned rectangle (a mark over rotated text, or one another tool wrote) text in the box's corners, on the page, in a Form XObject or in an annotation's appearance, was hidden under the fill and stayed in the saved file. Each redaction quad is again its bounding box for every kind of content, as up to v0.18.0; editing found text still tests the quad.
 
 ### Fixed
 
@@ -872,7 +874,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.17.0...v0.18.0
