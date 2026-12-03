@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"io"
 	"os"
@@ -60,6 +61,15 @@ func createPNGXObject(data []byte) (*pdfStream, *pdfStream, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to decode image: %w", err)
 	}
+	imgStream, smaskStream := imageXObjectFrom(img)
+	return imgStream, smaskStream, nil
+}
+
+// imageXObjectFrom builds an Image XObject (and a soft mask when some pixel is
+// not opaque) from decoded samples. FlattenTransparency hands it the page it
+// rendered: it used to encode it as PNG for createPNGXObject to decode again,
+// which took half of converting a 205-page document to PDF/A-1.
+func imageXObjectFrom(img image.Image) (*pdfStream, *pdfStream) {
 	bounds := img.Bounds()
 	w := bounds.Dx()
 	h := bounds.Dy()
@@ -88,8 +98,9 @@ func createPNGXObject(data []byte) (*pdfStream, *pdfStream, error) {
 		pixels = make([]byte, w*h*3)
 		alpha = make([]byte, w*h)
 		for y := 0; y < h; y++ {
+			row := src.Pix[src.PixOffset(bounds.Min.X, bounds.Min.Y+y):]
 			for x := 0; x < w; x++ {
-				c := src.RGBAAt(x+bounds.Min.X, y+bounds.Min.Y)
+				c := color.RGBA{R: row[4*x], G: row[4*x+1], B: row[4*x+2], A: row[4*x+3]}
 				off := (y*w + x) * 3
 				// Un-premultiply alpha: RGBA stores premultiplied values,
 				// but PDF expects straight (non-premultiplied) color + separate SMask.
@@ -161,7 +172,7 @@ func createPNGXObject(data []byte) (*pdfStream, *pdfStream, error) {
 	}
 
 	if !hasAlpha {
-		return imgStream, nil, nil
+		return imgStream, nil
 	}
 
 	smaskStream := &pdfStream{
@@ -177,7 +188,7 @@ func createPNGXObject(data []byte) (*pdfStream, *pdfStream, error) {
 		Decoded: true,
 	}
 
-	return imgStream, smaskStream, nil
+	return imgStream, smaskStream
 }
 
 // detectImageFormat identifies the image format from the first bytes.

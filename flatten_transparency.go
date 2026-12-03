@@ -3,10 +3,8 @@
 package asposepdf
 
 import (
-	"bytes"
 	"fmt"
 	"image"
-	"image/png"
 )
 
 // FlattenTransparency (flatten_transparency.go) eliminates transparency —
@@ -225,19 +223,10 @@ func (p *Page) flattenTransparency(dpi float64, keepText bool) error {
 		return err
 	}
 
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return fmt.Errorf("asposepdf: FlattenTransparency: encode raster: %w", err)
-	}
-
-	// A rasterized page is always fully opaque (image.RGBA.Opaque() is true
-	// by construction), so Go's PNG encoder drops the alpha channel and
-	// createImageXObject never returns a soft mask here in practice — but
-	// register one if it somehow did, rather than silently dropping it.
-	imgStream, smaskStream, err := createImageXObject(buf.Bytes(), ImageFormatPNG)
-	if err != nil {
-		return fmt.Errorf("asposepdf: FlattenTransparency: embed raster: %w", err)
-	}
+	// A rasterized page is always fully opaque (the background is painted
+	// first), so imageXObjectFrom returns no soft mask here in practice —
+	// but register one if it somehow did, rather than silently dropping it.
+	imgStream, smaskStream := imageXObjectFrom(img)
 	if smaskStream != nil {
 		smaskID := p.doc.nextID
 		p.doc.nextID++
