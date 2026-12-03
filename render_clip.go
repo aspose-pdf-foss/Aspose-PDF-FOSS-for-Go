@@ -17,8 +17,8 @@ func (rd *renderer) applyPendingClip() {
 	if rd.pendingClip == 2 {
 		rule = fillEvenOdd
 	}
-	cov := rd.ras.coverage(rd.fl.path(), rule)
-	rd.gs.clip = intersectClip(rd.gs.clip, cov)
+	cov, bx0, by0, bx1, by1 := rd.ras.coverageBBox(rd.fl.path(), rule)
+	rd.gs.clip = intersectClipBBox(rd.clipMask(), rd.gs.clip, cov, bx0, by0, bx1, by1, rd.w)
 	rd.pendingClip = 0
 	if rd.vec != nil {
 		// Mirror the clip as an SVG <clipPath> chained onto the current one.
@@ -42,4 +42,34 @@ func (rd *renderer) applyTextClip() {
 		rd.gs.vecClip = rd.vec.addClip(devPathData(&devPath{subs: rd.textClip}), fillNonZero, rd.gs.vecClip)
 	}
 	rd.textClip = nil
+}
+
+// maxFreeClips bounds the masks kept for reuse.
+var maxFreeClips = 8 // a variable only so tests can turn reuse off
+
+// clipMask returns a zeroed frame-sized mask, reusing one a finished tiling
+// cell left behind. A cell setting a clip made a mask per tile, and the
+// collector spent most of a page's render (37340_1.pdf) reclaiming them.
+func (rd *renderer) clipMask() []float32 {
+	var m []float32
+	if n := len(rd.clipFree); n > 0 && len(rd.clipFree[n-1]) == rd.w*rd.h {
+		m, rd.clipFree = rd.clipFree[n-1], rd.clipFree[:n-1]
+		clear(m)
+	} else {
+		m = make([]float32, rd.w*rd.h)
+	}
+	if rd.clipLive != nil {
+		*rd.clipLive = append(*rd.clipLive, m)
+	}
+	return m
+}
+
+// releaseClips makes masks nothing refers to any more available for reuse.
+func (rd *renderer) releaseClips(ms [][]float32) {
+	for _, m := range ms {
+		if len(rd.clipFree) >= maxFreeClips {
+			return
+		}
+		rd.clipFree = append(rd.clipFree, m)
+	}
 }

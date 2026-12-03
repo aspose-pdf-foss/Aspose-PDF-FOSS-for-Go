@@ -325,6 +325,30 @@ func intersectClip(a, b []float32) []float32 {
 	return out
 }
 
+// intersectClipBBox is intersectClip with the new coverage given over its
+// bounding box (coverageBBox): outside the box the path covers nothing, so the
+// result is zero there and only the box is multiplied. A clip set in every cell
+// of a tiling pattern used to rasterize and multiply the whole frame per cell
+// (37340_1.pdf: 12 s for one page).
+// out is a zeroed frame-sized mask the result is written into.
+func intersectClipBBox(out, a, cov []float32, bx0, by0, bx1, by1, w int) []float32 {
+	bw := bx1 - bx0
+	if cov == nil || bw <= 0 {
+		return out
+	}
+	for y := by0; y < by1; y++ {
+		row, local := y*w, (y-by0)*bw
+		for x := bx0; x < bx1; x++ {
+			v := cov[local+x-bx0]
+			if a != nil {
+				v *= a[row+x]
+			}
+			out[row+x] = v
+		}
+	}
+	return out
+}
+
 // fillPolygon is a small test/utility helper: it flattens a closed polygon and
 // returns its coverage.
 func (r *rasterizer) fillPolygon(pts []point, rule fillRule) []float32 {

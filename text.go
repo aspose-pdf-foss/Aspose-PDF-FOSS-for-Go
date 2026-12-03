@@ -1089,18 +1089,40 @@ func (e *textExtractor) emitRune(r rune) {
 		(e.edits > 0) != e.curFrag.edited
 
 	if !needNew && e.hasPos {
-		dy := e.lastY - y
+		// Measured along the baseline and across it (pdf-go-lvm2): on a turned
+		// baseline the advance runs along page Y, where a gap read as page X
+		// went unseen. Upright text keeps the page axes exactly.
+		ux, uy := 1.0, 0.0
+		if rotation != 0 {
+			m := matMul(e.tm, e.ctm)
+			if n := math.Hypot(m[0], m[1]); n > 0 {
+				ux, uy = m[0]/n, m[1]/n
+			}
+		}
+		px, py := x-e.lastX, y-e.lastY
+		dy := py*ux - px*uy
 		if math.Abs(dy) > effectiveFontSize*0.5 {
 			needNew = true
 		}
-		dx := x - e.lastX
+		dx := px*ux + py*uy
 		spaceWidth := e.computeSpaceWidth()
 		scale := e.textScaleX()
 		// Forward gap wider than ~a third of a space, or a significant backward
 		// jump (the next glyph sits well left of the previous — out-of-order
 		// content, e.g. text drawn over an erased run), starts a new fragment so
 		// visual ordering stays correct.
-		if dx > spaceWidth*scale*0.3 || dx < -spaceWidth*scale {
+		backward := dx < -spaceWidth*scale
+		if backward && rotation != 0 && !e.font.vertical && e.curFrag != nil && len(e.curFrag.runeX) > 0 {
+			// A turned line is not regrouped by position afterwards as an
+			// upright one is: a glyph tucked back under the advance of the one
+			// before (compressed CJK punctuation) but starting past its start
+			// still goes on along the line.
+			n := len(e.curFrag.runeX) - 1
+			if dx >= -0.75*effectiveFontSize && (x-e.curFrag.runeX[n])*ux+(y-e.curFrag.runeY[n])*uy > 0 {
+				backward = false
+			}
+		}
+		if dx > spaceWidth*scale*0.3 || backward {
 			needNew = true
 		}
 	}

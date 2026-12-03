@@ -10,8 +10,10 @@ import (
 	"strconv"
 )
 
-// objHeaderRE matches an indirect-object header "N G obj".
-var objHeaderRE = regexp.MustCompile(`(\d+)[ \t]+(\d+)[ \t]+obj\b`)
+// objHeaderRE matches an indirect-object header "N G obj", with any white space
+// ISO 32000-1 §7.2.2 allows between the parts (NUL, HT, LF, FF, CR, SP): a file
+// writing "7\n 0 obj" lost that object when its table was rebuilt.
+var objHeaderRE = regexp.MustCompile(`(\d+)[\x00\t\n\f\r ]+(\d+)[\x00\t\n\f\r ]+obj\b`)
 
 // isAlphaNum reports whether b is an ASCII letter or digit.
 func isAlphaNum(b byte) bool {

@@ -115,3 +115,39 @@ func cmykClamp8(v float64) uint8 {
 	}
 	return uint8(v + 0.5)
 }
+
+// cmyk8Cache remembers recent 8-bit CMYK conversions, direct-mapped by the four
+// bytes. An image's neighbouring pixels repeat colours, and each conversion
+// interpolates 16 table points: a page of 269 CMYK JPEGs spent 17 s here. A
+// miss is converted by adobeCMYKToRGB, so the result is the same either way.
+type cmyk8Cache struct {
+	key  [1 << 16]uint32
+	rgb  [1 << 16][3]uint8
+	used [1 << 16]bool
+}
+
+// newCMYK8Cache returns a cache for converting n pixels, or nil (convert each
+// directly) when n is too few to repay the table's 512 KiB.
+func newCMYK8Cache(n int) *cmyk8Cache {
+	if n < 1<<14 {
+		return nil
+	}
+	return new(cmyk8Cache)
+}
+
+// rgb8 converts one 8-bit CMYK pixel (components 0-255, 255 = full ink); a nil
+// cache converts directly.
+func (c *cmyk8Cache) rgb8(cc, m, y, k uint8) (uint8, uint8, uint8) {
+	if c == nil {
+		return adobeCMYKToRGB(float64(cc)/255, float64(m)/255, float64(y)/255, float64(k)/255)
+	}
+	key := uint32(cc)<<24 | uint32(m)<<16 | uint32(y)<<8 | uint32(k)
+	slot := (key * 2654435761) >> 16
+	if c.used[slot] && c.key[slot] == key {
+		v := c.rgb[slot]
+		return v[0], v[1], v[2]
+	}
+	r, g, b := adobeCMYKToRGB(float64(cc)/255, float64(m)/255, float64(y)/255, float64(k)/255)
+	c.key[slot], c.rgb[slot], c.used[slot] = key, [3]uint8{r, g, b}, true
+	return r, g, b
+}

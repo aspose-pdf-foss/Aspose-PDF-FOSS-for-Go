@@ -14,6 +14,30 @@ import (
 // components: 1=gray, 3=RGB, 4=CMYK (converted to RGB).
 // alpha: optional soft mask bytes (one byte per pixel, same dimensions), nil if no alpha.
 func encodePNG(pixels []byte, width, height, bpc, components int, alpha []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, samplesImage(pixels, width, height, bpc, components, alpha)); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// setSamples stores decoded samples in img: as PNG bytes in Data, or, when the
+// caller asked for samples only, as an image.Image.
+func (img *Image) setSamples(pixels []byte, width, height, bpc, components int, alpha []byte) error {
+	if img.samplesOnly {
+		img.samples = samplesImage(pixels, width, height, bpc, components, alpha)
+		return nil
+	}
+	data, err := encodePNG(pixels, width, height, bpc, components, alpha)
+	if err != nil {
+		return err
+	}
+	img.Data = data
+	return nil
+}
+
+// samplesImage builds the image encodePNG writes.
+func samplesImage(pixels []byte, width, height, bpc, components int, alpha []byte) image.Image {
 	if components == 4 {
 		pixels = cmykToRGB(pixels, width*height)
 		components = 3
@@ -30,12 +54,7 @@ func encodePNG(pixels []byte, width, height, bpc, components int, alpha []byte) 
 	default:
 		img = buildRGB(pixels, width, height)
 	}
-
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return img
 }
 
 func buildRGB(pixels []byte, width, height int) *image.NRGBA {
@@ -167,17 +186,13 @@ func jpegHasAdobeMarker(data []byte) bool {
 // (1-C)(1-K) conversion.
 func cmykToRGB(pixels []byte, pixelCount int) []byte {
 	rgb := make([]byte, pixelCount*3)
+	conv := newCMYK8Cache(pixelCount)
 	for i := 0; i < pixelCount; i++ {
 		off := i * 4
 		if off+3 >= len(pixels) {
 			break
 		}
-		r, g, b := adobeCMYKToRGB(
-			float64(pixels[off])/255.0,
-			float64(pixels[off+1])/255.0,
-			float64(pixels[off+2])/255.0,
-			float64(pixels[off+3])/255.0,
-		)
+		r, g, b := conv.rgb8(pixels[off], pixels[off+1], pixels[off+2], pixels[off+3])
 		rgb[i*3], rgb[i*3+1], rgb[i*3+2] = r, g, b
 	}
 	return rgb
@@ -200,6 +215,7 @@ func decodeJPEGToPixels(data []byte) (pixels []byte, width, height int, err erro
 	// first. Non-CMYK images use the generic RGBA path.
 	if cmyk, ok := img.(*image.CMYK); ok {
 		inv := jpegHasAdobeMarker(data)
+		conv := newCMYK8Cache(width * height)
 		for y := 0; y < height; y++ {
 			for x := 0; x < width; x++ {
 				ci := cmyk.PixOffset(bounds.Min.X+x, bounds.Min.Y+y)
@@ -207,7 +223,7 @@ func decodeJPEGToPixels(data []byte) (pixels []byte, width, height int, err erro
 				if inv {
 					c, m, yy, k = 255-c, 255-m, 255-yy, 255-k
 				}
-				r, g, b := adobeCMYKToRGB(float64(c)/255, float64(m)/255, float64(yy)/255, float64(k)/255)
+				r, g, b := conv.rgb8(c, m, yy, k)
 				off := (y*width + x) * 3
 				pixels[off], pixels[off+1], pixels[off+2] = r, g, b
 			}

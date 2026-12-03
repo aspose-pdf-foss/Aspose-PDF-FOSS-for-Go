@@ -157,7 +157,13 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 	}
 	savedGS, savedRes, savedStack, savedFl := rd.gs, rd.res, len(rd.stack), rd.fl
 	rd.depth++
+	savedLive := rd.clipLive
+	var live [][]float32
 	for _, t := range tiles {
+		// Masks a tile's clips make are dropped with its state at the end
+		// of the tile: reuse them for the next (render_clip.go, clipMask).
+		live = live[:0]
+		rd.clipLive = &live
 		rd.gs = savedGS // each tile starts from the pattern-selection state
 		rd.gs.fillPattern, rd.gs.fillShading, rd.gs.fillTiling = false, nil, nil
 		rd.gs.clip = clip
@@ -167,7 +173,15 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 		}
 		rd.fl = newFlattener(0.2)
 		rd.exec(ops)
+		// An unbalanced q in the cell must not carry this tile's state, or
+		// a mask about to be reused, into the next.
+		if len(rd.stack) > savedStack {
+			rd.stack = rd.stack[:savedStack]
+		}
+		rd.gs = savedGS
+		rd.releaseClips(live)
 	}
+	rd.clipLive = savedLive
 	rd.depth--
 	rd.gs, rd.res, rd.fl = savedGS, savedRes, savedFl
 	if len(rd.stack) > savedStack {
