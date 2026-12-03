@@ -330,8 +330,8 @@ func intersectClip(a, b []float32) []float32 {
 // result is zero there and only the box is multiplied. A clip set in every cell
 // of a tiling pattern used to rasterize and multiply the whole frame per cell
 // (37340_1.pdf: 12 s for one page).
-func intersectClipBBox(a, cov []float32, bx0, by0, bx1, by1, w, h int) []float32 {
-	out := make([]float32, w*h)
+// out is a zeroed frame-sized mask the result is written into.
+func intersectClipBBox(out, a, cov []float32, bx0, by0, bx1, by1, w int) []float32 {
 	bw := bx1 - bx0
 	if cov == nil || bw <= 0 {
 		return out

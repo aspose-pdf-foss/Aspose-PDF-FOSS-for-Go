@@ -131,6 +131,12 @@ type renderer struct {
 	// images keeps the Image XObjects decoded during this render; shared
 	// with sub-renderers as formWork is.
 	images *imageCache
+
+	// clipFree holds clip masks no state refers to any more, for reuse;
+	// clipLive, set while a tiling cell is drawn, collects the masks made
+	// for that tile (render_tiling.go).
+	clipFree [][]float32
+	clipLive *[][]float32
 }
 
 func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer {

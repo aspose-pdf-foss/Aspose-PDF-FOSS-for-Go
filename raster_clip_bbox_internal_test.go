@@ -37,7 +37,7 @@ func TestIntersectClipBBoxMatchesWholeFrame(t *testing.T) {
 		dp, rule := randomPath(), fillRule(i%3%2)
 		want := intersectClip(prior, ras.coverage(dp, rule))
 		cov, bx0, by0, bx1, by1 := ras.coverageBBox(dp, rule)
-		if got := intersectClipBBox(prior, cov, bx0, by0, bx1, by1, w, h); !slices.Equal(got, want) {
+		if got := intersectClipBBox(make([]float32, w*h), prior, cov, bx0, by0, bx1, by1, w); !slices.Equal(got, want) {
 			t.Fatalf("case %d: masks differ", i)
 		}
 	}
