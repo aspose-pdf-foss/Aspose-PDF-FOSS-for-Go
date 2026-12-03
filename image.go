@@ -1166,18 +1166,7 @@ func formXObjectImageInfos(objects map[int]*pdfObject, resources pdfDict, name s
 	if g.work.exhausted() {
 		return nil
 	}
-	var data []byte
-	if stream.Decoded {
-		data = stream.Data
-	} else {
-		var err error
-		data, err = decodeStream(stream.Dict, stream.Data)
-		if err != nil {
-			return nil
-		}
-	}
-
-	ops, err := parseContentStream(data)
+	ops, err := g.work.formOps(stream, true)
 	if err != nil || !g.work.spend(len(ops)) {
 		return nil
 	}

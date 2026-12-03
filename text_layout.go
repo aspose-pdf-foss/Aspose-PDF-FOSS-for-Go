@@ -271,6 +271,19 @@ func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFrag
 	if len(runs) < 2 || !anyEdited {
 		return chains, rest
 	}
+	norm := make([]float64, len(runs)) // angles in [0, 360), to compare without math.Mod
+	for i, r := range runs {
+		norm[i] = math.Mod(math.Mod(r.rot, 360)+360, 360)
+	}
+	turnedAlike := func(i, j int) bool {
+		d := math.Abs(norm[i] - norm[j])
+		return math.Min(d, 360-d) <= 1
+	}
+	// Every run is compared with every later one: a page of tens of thousands
+	// of rotated runs, the tag read from any file, took seconds
+	// (GHSA-6246-g7hc-m9qm point 5). Past maxJoinComparisons the rest are
+	// left as chaining made them.
+	budget := maxJoinComparisons
 	used := make([]bool, len(runs))
 	var out [][]textFragment
 	for i := range runs {
@@ -281,9 +294,10 @@ func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFrag
 		group := []int{i}
 		base := runs[i]
 		sin, cos := math.Sincos(base.rot * math.Pi / 180)
-		for j := i + 1; j < len(runs); j++ {
+		for j := i + 1; j < len(runs) && budget > 0; j++ {
+			budget--
 			r := runs[j]
-			if used[j] || math.Abs(math.Mod(r.rot-base.rot+540, 360)-180) > 1 || math.Abs(r.em-base.em) > 0.2*base.em {
+			if used[j] || !turnedAlike(i, j) || math.Abs(r.em-base.em) > 0.2*base.em {
 				continue
 			}
 			f := r.frags[0]
@@ -324,6 +338,10 @@ func joinRotatedRuns(chains [][]textFragment, rest []textFragment) ([][]textFrag
 	}
 	return chainsOut, kept
 }
+
+// maxJoinComparisons bounds the pairs of runs joinRotatedRuns compares on
+// one page. A variable only so tests can lower it.
+var maxJoinComparisons = 1 << 22
 
 // baselineGap splits the step from a fragment's end point to the next
 // fragment's start into its parts along and across the first one's baseline.

@@ -123,7 +123,7 @@ func newGlyphFont(objects map[int]*pdfObject, num int, dict pdfDict) *glyphFont 
 		gf.name = fmt.Sprintf("object %d", num)
 	}
 	if s, ok := resolveRef(objects, dict["/ToUnicode"]).(*pdfStream); ok {
-		gf.nulls = parseUnicodeMap(decodedStreamData(s)).nulls
+		gf.nulls = memoized(s, "unicodemap-nulls", func(data []byte) map[uint16]bool { return parseUnicodeMap(data).nulls })
 	}
 	gf.latin = cjkASCIIFallback(gf.fi.cidCMap, gf.fi.cidToUni)
 	switch e := resolveRef(objects, dict["/Encoding"]).(type) {
@@ -526,7 +526,7 @@ func (d *Document) cmapSystemInfo(font pdfDict) (registry, ordering string, supp
 			ord, o := info["/Ordering"].(string)
 			return reg, ord, dictGetInt(info, "/Supplement"), r && o
 		}
-		cm = parseCIDCMap(decodedStreamData(v), predefinedCMap)
+		cm = memoized(v, "cidcmap", parseEmbeddedCIDCMap)
 	}
 	if cm == nil || cm.ordering == "" {
 		return "", "", 0, false

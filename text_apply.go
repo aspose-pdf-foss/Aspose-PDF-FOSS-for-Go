@@ -1158,23 +1158,40 @@ func editGlyphs(frs []textFragment) []editGlyph {
 // again over itself (the same character within half a point: a faked bold,
 // a shadow) counted once.
 func glyphsIn(glyphs []editGlyph, regions []QuadPoint) int {
-	var seen []editGlyph
+	// Glyphs counted so far by character and half-point cell: a copy within
+	// half a point lies in the same cell or a neighbouring one. Comparing
+	// each glyph with every one before it took seconds on one long line
+	// (GHSA-6246-g7hc-m9qm point 6).
+	type cell struct {
+		r    rune
+		x, y int64
+	}
+	at := func(v float64) int64 { return int64(math.Floor(v / 0.5)) }
+	seen := map[cell][]editGlyph{}
+	n := 0
 	for _, g := range glyphs {
 		if !pointInAnyQuad(g.x, g.y, regions) {
 			continue
 		}
+		cx, cy := at(g.x), at(g.y)
 		dup := false
-		for _, s := range seen {
-			if s.r == g.r && math.Abs(s.x-g.x) <= 0.5 && math.Abs(s.y-g.y) <= 0.5 {
-				dup = true
-				break
+		for dx := int64(-1); dx <= 1 && !dup; dx++ {
+			for dy := int64(-1); dy <= 1 && !dup; dy++ {
+				for _, s := range seen[cell{g.r, cx + dx, cy + dy}] {
+					if math.Abs(s.x-g.x) <= 0.5 && math.Abs(s.y-g.y) <= 0.5 {
+						dup = true
+						break
+					}
+				}
 			}
 		}
 		if !dup {
-			seen = append(seen, g)
+			k := cell{g.r, cx, cy}
+			seen[k] = append(seen[k], g)
+			n++
 		}
 	}
-	return len(seen)
+	return n
 }
 
 // ownGlyphs is how many glyphs, white space aside, the text the plan

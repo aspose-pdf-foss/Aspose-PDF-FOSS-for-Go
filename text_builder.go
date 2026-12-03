@@ -389,7 +389,11 @@ func baselinesIn(bands, regions []QuadPoint) bool {
 		at := func(t float64) bool {
 			return pointInAnyQuad(x0+(x1-x0)*t/n, y0+(y1-y0)*t/n, regions)
 		}
-		for t := inset; t < n-inset; t += 0.5 {
+		// At most maxBaselineSamples points (GHSA-6246-g7hc-m9qm): the length
+		// comes from the file, and past 2^53 points a half-point step no
+		// longer moved t at all.
+		step := max(0.5, (n-2*inset)/maxBaselineSamples)
+		for t := inset; t < n-inset; t += step {
 			if at(t) {
 				return true
 			}
@@ -400,6 +404,10 @@ func baselinesIn(bands, regions []QuadPoint) bool {
 	}
 	return false
 }
+
+// maxBaselineSamples bounds the points baselinesIn tests along one baseline:
+// every half point up to 32,768 points, more sparsely beyond.
+const maxBaselineSamples = 1 << 16
 
 // bandsConflict reports whether glyphs of either band list can lie in the
 // other's: removing one would remove glyphs of the other.

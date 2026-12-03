@@ -360,10 +360,10 @@ func openDocumentFromBytes(data []byte) (*rawDocument, error) {
 // rawDocument is a parsed PDF used internally by Validate and the
 // password-aware Open path. It is distinct from the public Document type.
 type rawDocument struct {
-	data       []byte
-	xref       *xrefTable
-	trailer    pdfDict
-	cache      map[int]*pdfObject
+	data    []byte
+	xref    *xrefTable
+	trailer pdfDict
+	cache   map[int]*pdfObject
 	// objStreams holds the members of each object stream read so far, by
 	// object number (a linear search made opening m members cost m², GHSA-
 	// rfwg-hxcj-7pp5 point 10).
@@ -450,6 +450,10 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 	data := s.Data
 	if !s.Decoded {
 		if data, err = decodeStreamLimit(s.Dict, s.Data, maxEagerDecode); err != nil {
+			// Remembered as empty: every entry naming this stream decoded it
+			// again, a few bytes of cross-reference stream each
+			// (GHSA-6246-g7hc-m9qm point 1).
+			d.objStreams[streamObjNum] = map[int]*pdfObject{}
 			return nil, fmt.Errorf("object stream %d: %w", streamObjNum, err)
 		}
 	}
@@ -602,4 +606,3 @@ func (d *rawDocument) walkPageTreeNode(nodeRef pdfValue, result *[]*pageInfo, ac
 	}
 	return nil
 }
-
