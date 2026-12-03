@@ -58,7 +58,11 @@ func (d *Document) ValidateRedactions() error {
 }
 
 // collectRedactRegions gathers the /QuadPoints (or /Rect fallback) of
-// every RedactAnnotation on p.
+// every RedactAnnotation on p, each as its axis-aligned bounding box: the
+// area renderRedactOverlay fills, and what images and paths are removed by.
+// The text rewriter tests a point against the quad itself (as editing found
+// text needs), so a quad that is not a rectangle left the text in its corners
+// hidden under the fill but still in the file (GHSA-8q3m-xrqx-vhxp).
 func collectRedactRegions(p *Page) []QuadPoint {
 	var regions []QuadPoint
 	coll := p.Annotations()
@@ -71,7 +75,10 @@ func collectRedactRegions(p *Page) []QuadPoint {
 		if len(qps) == 0 {
 			qps = []QuadPoint{rectAsQuadPoint(ra.Rect())}
 		}
-		regions = append(regions, qps...)
+		for _, q := range qps {
+			minX, minY, maxX, maxY := boundsOfQuad(q)
+			regions = append(regions, rectAsQuadPoint(Rectangle{LLX: minX, LLY: minY, URX: maxX, URY: maxY}))
+		}
 	}
 	return regions
 }

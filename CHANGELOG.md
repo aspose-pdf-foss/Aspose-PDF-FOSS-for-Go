@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rendering refuses a page canvas over 2^28 pixels** (1 GiB in RGBA) with an error asking for a lower DPI, instead of allocating it. A page of 56,880 x 104,688 points, seven times what PDF allows, made `RenderImage` allocate 11 GB at 50 DPI from a 43 KB file, and a larger box ended the process. This applies to `RenderImage` and every device built on it, the graphical comparison, `FlattenTransparency` and the SVG and HTML exporters. An A0 poster at 300 DPI is 139 million pixels.
 - **An image, soft mask or stencil mask over 2^28 pixels is not decoded.** `Extract` returns an error and rendering leaves the image out, as it does any image it cannot read. A 1-bit image of 35,000 x 35,000 pixels compresses to a 12 KB file, and drawing it took 6 GB. The same limit applies to DeviceCMYK images read by `ConvertDeviceCMYKToRGB` (left and reported) and to JBIG2 bitmaps, which were limited by side only.
 
+### Security
+
+- **`ApplyRedactions` removes everything under the fill of a non-rectangular quad** ([GHSA-8q3m-xrqx-vhxp](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-8q3m-xrqx-vhxp), a regression in v0.19.0, reported by shadowhunter1470-svg). The fill, images and paths went by each `/QuadPoints` quad's bounding box, but since v0.19.0 text was removed only where it lay inside the quad itself, so with quads that were not an axis-aligned rectangle (a mark over rotated text, or one another tool wrote) text in the box's corners, on the page, in a Form XObject or in an annotation's appearance, was hidden under the fill and stayed in the saved file. Each redaction quad is again its bounding box for every kind of content, as up to v0.18.0; editing found text still tests the quad.
+
 ### Fixed
 
 - **An image with an 8-bit soft mask and `/Decode [1 0]` vanished from a document saved after it was drawn or extracted.** Reading the mask inverted the document's own mask data, so every read or render flipped it, and a save after one wrote it inverted. Three of 1,138 sampled corpus files lost up to 17% of a page on a plain resave.
