@@ -158,6 +158,9 @@ func (b *TextBuilder) AppendParagraph(tp *TextParagraph) error {
 				return err
 			}
 			style.Background = nil // drawn per piece below
+			if err := checkLink(b.page, s.Hyperlink, s.Text); err != nil {
+				return err
+			}
 			asc, desc, err := textBox(style.Font, st.FontSize)
 			if err != nil {
 				return fmt.Errorf("text builder: %w", err)

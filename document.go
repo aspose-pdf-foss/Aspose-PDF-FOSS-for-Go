@@ -41,8 +41,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -877,7 +879,8 @@ func resolvePageIndices(total int, pageNums []int) ([]int, error) {
 // parse-time pass had to leave raw because the filter chain wasn't visible
 // while the referenced object was still unparsed.
 func resolveIndirectStreamFilters(objects map[int]*pdfObject, budget *eagerBudget) {
-	for _, obj := range objects {
+	for _, num := range slices.Sorted(maps.Keys(objects)) { // as parseAllObjectsFrom: the budget is shared
+		obj := objects[num]
 		st, ok := obj.Value.(*pdfStream)
 		if !ok {
 			continue

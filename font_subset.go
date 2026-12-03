@@ -391,6 +391,21 @@ func assembleSFNTFlavor(flavor uint32, tbls map[string][]byte) []byte {
 	}
 	sort.Strings(tags)
 
+	// Both checksums are taken with head.checkSumAdjustment at 0 (OpenType
+	// 'head'): a head passed through from the original program kept its
+	// value in both sums, so they came out wrong (GitHub issue #31 point 1).
+	// Cleared in a copy, as the caller's tables are its own.
+	if head, ok := tbls["head"]; ok && len(head) >= 12 {
+		h := append([]byte(nil), head...)
+		clear(h[8:12])
+		copied := make(map[string][]byte, len(tbls))
+		for tag, t := range tbls {
+			copied[tag] = t
+		}
+		copied["head"] = h
+		tbls = copied
+	}
+
 	numTables := len(tags)
 	searchRange, entrySelector, rangeShift := sfntSearchParams(numTables)
 

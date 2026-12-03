@@ -893,7 +893,8 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	for _, id := range slices.Sorted(maps.Keys(d.objects)) {
 		walk(d.objects[id].Value)
 	}
-	walk(d.info) // written as an object of its own
+	walk(d.info)    // written as an object of its own
+	walk(d.catalog) // so is the catalog, taken out of the objects on open (GitHub issue #31 point 2)
 	for _, id := range slices.Sorted(maps.Keys(d.pdfaUsedFonts())) {
 		if font, ok := d.objects[id].Value.(pdfDict); ok && badName == "" {
 			if n := dictGetName(font, "/BaseFont"); !utf8.ValidString(n) {

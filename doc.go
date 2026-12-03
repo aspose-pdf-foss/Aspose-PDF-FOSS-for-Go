@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -41,7 +42,11 @@ func newRawDocument(data []byte, xref *xrefTable, trailer pdfDict) *rawDocument 
 // files are unaffected (every object resolves, so nothing is skipped).
 func parseAllObjectsFrom(raw *rawDocument) (map[int]*pdfObject, error) {
 	objects := make(map[int]*pdfObject, len(raw.xref.entries))
-	for num, entry := range raw.xref.entries {
+	// In object-number order: every stream decoded on the way draws on the
+	// open budget, so which ones are left encoded, and so the bytes a save
+	// writes, followed map order (GitHub issue #31 point 4).
+	for _, num := range slices.Sorted(maps.Keys(raw.xref.entries)) {
+		entry := raw.xref.entries[num]
 		if entry.Free {
 			continue
 		}
