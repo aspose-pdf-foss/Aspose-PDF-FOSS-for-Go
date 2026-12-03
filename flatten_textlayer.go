@@ -22,10 +22,11 @@ type textLayerBuilder struct {
 	d      *Document
 	forms  map[textLayerKey]int // the clone's object number; 0 when the form has no text
 	active map[*pdfStream]bool  // guards against a form drawing itself
+	type3  map[uintptr]int      // a Type3 font's silent copy, by its dictionary
 }
 
 func newTextLayerBuilder(d *Document) *textLayerBuilder {
-	return &textLayerBuilder{d: d, forms: map[textLayerKey]int{}, active: map[*pdfStream]bool{}}
+	return &textLayerBuilder{d: d, forms: map[textLayerKey]int{}, active: map[*pdfStream]bool{}, type3: map[uintptr]int{}}
 }
 
 // rewrite returns the text of a content stream as an invisible layer, the resources
@@ -42,17 +43,17 @@ func (b *textLayerBuilder) rewrite(data []byte, res pdfDict, depth int) ([]byte,
 	outFonts, outXObjects, outProperties := pdfDict{}, pdfDict{}, pdfDict{}
 
 	var out []contentOp
-	hasText, inText, showable := false, false, true
-	var saved []bool // showable is part of the graphics state, as the font is
+	hasText, inText := false, false
+	open := 0 // q not yet closed
 	for _, op := range ops {
 		switch op.Operator {
 		case "q":
-			saved = append(saved, showable)
+			open++
 			out = append(out, op)
 		case "Q":
 			// A stray Q would pop what the page around this layer pushed.
-			if n := len(saved); n > 0 {
-				showable, saved = saved[n-1], saved[:n-1]
+			if open > 0 {
+				open--
 				out = append(out, op)
 			}
 		case "cm", "Tc", "Tw", "Tz", "TL", "Ts", "Td", "TD", "Tm", "T*", "BMC", "EMC", "MP":
@@ -84,17 +85,16 @@ func (b *textLayerBuilder) rewrite(data []byte, res pdfDict, depth int) ([]byte,
 			font, known := fonts[string(name)]
 			if dict, ok := resolveRefToDict(objects, font); ok && dictGetName(dict, "/Subtype") == "/Type3" {
 				// A Type3 glyph is a content stream, which mode 3 does not stop
-				// from painting: it would draw over the image.
-				showable = false
-				continue
+				// from painting: the layer draws it in a copy of the font whose
+				// glyphs paint nothing.
+				font = b.silentType3(dict)
 			}
-			showable = true
 			if known {
 				outFonts[string(name)] = font
 			}
 			out = append(out, op)
 		case "Tj", "TJ", "'", "\"":
-			if inText && showable {
+			if inText {
 				hasText = true
 				out = append(out, op)
 			}
@@ -120,7 +120,7 @@ func (b *textLayerBuilder) rewrite(data []byte, res pdfDict, depth int) ([]byte,
 	if !hasText {
 		return nil, nil, false
 	}
-	for range saved {
+	for range open {
 		out = append(out, contentOp{Operator: "Q"})
 	}
 	outRes := pdfDict{}
@@ -168,6 +168,47 @@ func (b *textLayerBuilder) form(st *pdfStream, parent pdfDict, depth int) int {
 	id := b.d.addObject(clone)
 	b.forms[key] = id
 	return id
+}
+
+// silentType3 returns a copy of a Type3 font whose glyph procedures hold only the
+// glyph's metrics (its d0 or d1, ISO 32000-1 §9.6.5) and paint nothing. Widths,
+// encoding and /ToUnicode stay, so the layer's text is placed and read as the
+// page's was. Glyph procedures with the same metrics share one stream; the copy is
+// made once per font.
+func (b *textLayerBuilder) silentType3(dict pdfDict) pdfValue {
+	key := reflect.ValueOf(dict).Pointer()
+	if id, ok := b.type3[key]; ok {
+		return pdfRef{Num: id}
+	}
+	clone := pdfDict{}
+	for k, v := range dict {
+		if k != "/CharProcs" && k != "/Resources" {
+			clone[k] = v
+		}
+	}
+	procs, _ := resolveRefToDict(b.d.objects, dict["/CharProcs"])
+	silent := pdfDict{}
+	shared := map[string]int{}
+	for name, ref := range procs {
+		metrics := "0 0 d0"
+		if st, ok := resolveRef(b.d.objects, ref).(*pdfStream); ok {
+			if ops, err := parseContentStream(decodedStreamData(st)); err == nil && len(ops) > 0 {
+				if op := ops[0]; (op.Operator == "d0" && len(op.Operands) == 2) || (op.Operator == "d1" && len(op.Operands) == 6) {
+					metrics = string(serializeContentOps(ops[:1]))
+				}
+			}
+		}
+		id, ok := shared[metrics]
+		if !ok {
+			id = b.d.addObject(buildFlateStream([]byte(metrics)))
+			shared[metrics] = id
+		}
+		silent[name] = pdfRef{Num: id}
+	}
+	clone["/CharProcs"] = silent
+	id := b.d.addObject(clone)
+	b.type3[key] = id
+	return pdfRef{Num: id}
 }
 
 // textLayerFor builds the invisible layer for a page; ok is false when the page

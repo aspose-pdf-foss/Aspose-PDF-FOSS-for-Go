@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -227,21 +228,67 @@ func TestTextLayerRewrite(t *testing.T) {
 	}
 }
 
-// Mode 3 does not stop a Type3 glyph from painting, so its text stays out, and the
-// font selected before it, restored by Q, comes back.
-func TestTextLayerLeavesType3Out(t *testing.T) {
-	plain := pdfDict{"/Subtype": pdfName("/TrueType")}
-	type3 := pdfDict{"/Subtype": pdfName("/Type3")}
-	res := pdfDict{"/Font": pdfDict{"/F1": plain, "/T3": type3}}
-	if _, _, ok, _ := layerFor(t, res, "BT /T3 12 Tf (a) Tj ET"); ok {
-		t.Error("Type3 text kept")
+// Mode 3 does not stop a Type3 glyph from painting, so Type3 text is drawn in a
+// copy of its font whose glyph procedures hold only their metrics; one copy per
+// font, and glyphs with the same metrics share a stream.
+func TestTextLayerSilencesType3(t *testing.T) {
+	d := NewDocument(300, 200)
+	proc := func(s string) pdfRef { return pdfRef{Num: d.addObject(buildFlateStream([]byte(s)))} }
+	type3 := pdfDict{
+		"/Type": pdfName("/Font"), "/Subtype": pdfName("/Type3"), "/FirstChar": 97, "/LastChar": 99,
+		"/Widths": pdfArray{500, 600, 500}, "/ToUnicode": pdfRef{Num: 99},
+		"/Resources": pdfDict{"/XObject": pdfDict{}},
+		"/CharProcs": pdfDict{
+			"/a": proc("500 0 d0 0 0 1 rg 0 0 400 700 re f"),
+			"/b": proc("600 0 0 0 500 700 d1 0 0 500 700 re f"),
+			"/c": proc("500 0 d0 0 0 1 rg 10 10 300 300 re f"),
+			"/d": proc("0 0 400 700 re f"), // no metrics: an empty glyph of no width
+		},
 	}
-	out, outRes, ok, _ := layerFor(t, res, "BT /F1 12 Tf q /T3 12 Tf (a) Tj Q (b) Tj ET")
-	if !ok || strings.Contains(out, "(a)") || !strings.Contains(out, "(b)") || strings.Contains(out, "/T3") {
-		t.Errorf("%v %s", ok, out)
+	res := pdfDict{"/Font": pdfDict{"/F1": pdfDict{"/Subtype": pdfName("/TrueType")}, "/T3": type3}}
+	b := newTextLayerBuilder(d)
+	data, outRes, ok := b.rewrite([]byte("BT /F1 12 Tf q /T3 12 Tf (ab) Tj Q (x) Tj /T3 9 Tf (c) Tj ET"), res, 0)
+	out := string(data)
+	if !ok || !strings.Contains(out, "(ab)") || !strings.Contains(out, "(c)") || !strings.Contains(out, "(x)") {
+		t.Fatalf("%v %s", ok, out)
 	}
-	if fonts, _ := outRes["/Font"].(pdfDict); fonts["/T3"] != nil {
-		t.Errorf("Type3 font kept: %v", fonts)
+	fonts, _ := outRes["/Font"].(pdfDict)
+	ref, isRef := fonts["/T3"].(pdfRef)
+	if !isRef {
+		t.Fatalf("Type3 font %v", fonts["/T3"])
+	}
+	clone, _ := resolveRefToDict(d.objects, ref)
+	for _, k := range []string{"/Widths", "/ToUnicode", "/FirstChar", "/Subtype"} {
+		if !reflect.DeepEqual(clone[k], type3[k]) {
+			t.Errorf("%s: %v, want %v", k, clone[k], type3[k])
+		}
+	}
+	if clone["/Resources"] != nil {
+		t.Error("resources kept")
+	}
+	procs, _ := clone["/CharProcs"].(pdfDict)
+	glyph := func(name string) string {
+		st, _ := resolveRef(d.objects, procs[name]).(*pdfStream)
+		if st == nil {
+			return ""
+		}
+		return strings.TrimSpace(string(decodedStreamData(st)))
+	}
+	for name, want := range map[string]string{"/a": "500 0 d0", "/b": "600 0 0 0 500 700 d1", "/c": "500 0 d0", "/d": "0 0 d0"} {
+		if got := glyph(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	if procs["/a"] != procs["/c"] {
+		t.Error("same metrics not shared")
+	}
+	// The original font is untouched, and a second use reuses the copy.
+	if s, _ := resolveRef(d.objects, type3["/CharProcs"].(pdfDict)["/a"]).(*pdfStream); !strings.Contains(string(decodedStreamData(s)), "re f") {
+		t.Error("original glyph changed")
+	}
+	_, outRes2, _ := b.rewrite([]byte("BT /T3 12 Tf (a) Tj ET"), res, 0)
+	if f2, _ := outRes2["/Font"].(pdfDict); f2["/T3"] != ref {
+		t.Errorf("copied again: %v", f2["/T3"])
 	}
 }
 
@@ -356,15 +403,6 @@ func TestConvertToPDFA1KeepsRasterizedTextSearchable(t *testing.T) {
 	}
 }
 
-// Selecting an ordinary font after a Type3 one brings the text back.
-func TestTextLayerResumesAfterType3(t *testing.T) {
-	res := pdfDict{"/Font": pdfDict{"/F1": pdfDict{"/Subtype": pdfName("/TrueType")}, "/T3": pdfDict{"/Subtype": pdfName("/Type3")}}}
-	out, _, ok, _ := layerFor(t, res, "BT /T3 12 Tf (a) Tj /F1 12 Tf (b) Tj ET")
-	if !ok || !strings.Contains(out, "(b)") || strings.Contains(out, "(a)") {
-		t.Errorf("%v %s", ok, out)
-	}
-}
-
 // Only a form is read as content: an image's samples could look like anything.
 func TestTextLayerIgnoresImageData(t *testing.T) {
 	img := buildFlateStream([]byte("BT /F1 12 Tf (a) Tj ET"))
@@ -400,5 +438,70 @@ func TestRasterIsAnArtifact(t *testing.T) {
 	data, _ := p.contentStreams()
 	if !strings.HasPrefix(strings.TrimSpace(string(data)), "/Artifact BMC") {
 		t.Errorf("content starts %.40q", data)
+	}
+}
+
+// Type3 text on a rasterized page stays in the layer, drawn in a copy of its font
+// whose glyph procedures paint nothing: mode 3 does not stop a Type3 glyph from
+// painting, so the font itself would draw over the image. Two corpus documents set
+// in Type3 fonts lost all their text in PDF/A-1 conversion.
+func TestRasterizedPageKeepsType3Text(t *testing.T) {
+	d, p := translucentPage(t, func(d *Document, p *Page) {
+		f := d.CreateType3Font()
+		for _, r := range "QZX" {
+			g, err := f.AddGlyph(r, 600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := g.DrawRectangle(Rectangle{LLX: 50, LLY: 0, URX: 550, URY: 700}, ShapeStyle{FillColor: &Color{B: 1, A: 1}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := p.AddTextAt("QZX", TextStyle{Font: f, Size: 20}, 150, 30); err != nil {
+			t.Fatal(err)
+		}
+	})
+	before := inkOf(t, p)
+	if n, err := d.FlattenTransparency(); err != nil || n != 1 {
+		t.Fatalf("%d, %v", n, err)
+	}
+	re, err := OpenStream(bytes.NewReader(mustBytes(t, d)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp, _ := re.Page(1)
+	text, _ := rp.ExtractText()
+	if !strings.Contains(text, "QZX") || !strings.Contains(text, "Hello world") {
+		t.Errorf("text %q", text)
+	}
+	if m, _ := rp.SearchText("QZX"); len(m) != 1 || m[0].Rect.LLX < 140 || m[0].Rect.LLX > 160 {
+		t.Errorf("search %+v", m)
+	}
+	// The glyphs are painted once, by the image: the page's Type3 font paints
+	// nothing (drawn again in place, it would add no ink to count).
+	fonts, _ := resolveRefToDict(re.objects, rp.pageResources()["/Font"])
+	type3s := 0
+	for _, f := range fonts {
+		fd, _ := resolveRefToDict(re.objects, f)
+		if dictGetName(fd, "/Subtype") != "/Type3" {
+			continue
+		}
+		type3s++
+		procs, _ := resolveRefToDict(re.objects, fd["/CharProcs"])
+		for name, ref := range procs {
+			st, _ := resolveRef(re.objects, ref).(*pdfStream)
+			if st == nil || strings.TrimSpace(string(decodedStreamData(st))) != "600 0 d0" {
+				t.Errorf("glyph %s of the layer's font paints", name)
+			}
+		}
+	}
+	if type3s != 1 {
+		t.Errorf("%d Type3 fonts on the page", type3s)
+	}
+	if after := inkOf(t, rp); after > before+before/20 || after < before-before/20 {
+		t.Errorf("ink %d -> %d", before, after)
+	}
+	if pdfaHasRule(re.ValidatePDFA(PDFA1B), "TRANSPARENCY") {
+		t.Error("transparency left")
 	}
 }
