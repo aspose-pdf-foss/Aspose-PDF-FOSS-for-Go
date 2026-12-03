@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"image"
 	"io"
 	"math"
 	"os"
@@ -40,6 +41,12 @@ type Image struct {
 	PageWidth  float64         // display width on page (in points)
 	PageHeight float64         // display height on page (in points)
 	Inline     bool            // true if from inline image (BI/ID/EI)
+
+	// samplesOnly asks the decoders for the samples instead of PNG bytes:
+	// set by the renderer, which would only decode the PNG again. The samples
+	// are left in samples and Data stays empty.
+	samplesOnly bool
+	samples     image.Image
 }
 
 // ImageInfo holds metadata about an image found on a page without decoding pixel data.
@@ -122,20 +129,32 @@ func imageTooLarge(w, h int) bool {
 
 // Extract decodes the image and returns the full Image with pixel data.
 func (info *ImageInfo) Extract() (*Image, error) {
+	return info.extract(false)
+}
+
+// extractSamples decodes the image to samples: Image.samples holds them, unless
+// the image is a JPEG passed through, whose bytes are in Data as Extract gives
+// them.
+func (info *ImageInfo) extractSamples() (*Image, error) {
+	return info.extract(true)
+}
+
+func (info *ImageInfo) extract(samplesOnly bool) (*Image, error) {
 	if imageTooLarge(info.Width, info.Height) {
 		return nil, fmt.Errorf("image %dx%d is over the limit of %d pixels", info.Width, info.Height, maxImagePixels)
 	}
 	img := &Image{
-		Width:      info.Width,
-		Height:     info.Height,
-		BPC:        info.BPC,
-		ColorSpace: info.ColorSpace,
-		Format:     info.Format,
-		X:          info.X,
-		Y:          info.Y,
-		PageWidth:  info.PageWidth,
-		PageHeight: info.PageHeight,
-		Inline:     info.Inline,
+		Width:       info.Width,
+		Height:      info.Height,
+		BPC:         info.BPC,
+		ColorSpace:  info.ColorSpace,
+		Format:      info.Format,
+		X:           info.X,
+		Y:           info.Y,
+		PageWidth:   info.PageWidth,
+		PageHeight:  info.PageHeight,
+		Inline:      info.Inline,
+		samplesOnly: samplesOnly,
 	}
 
 	if info.Inline {
@@ -211,11 +230,9 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 					pixels, alphaMask, img.Width, img.Height = applyStencilMask(pixels, 3, img.Width, img.Height, mAlpha, mw, mh)
 				}
 			}
-			pngData, err := encodePNG(pixels, img.Width, img.Height, 8, 3, alphaMask)
-			if err != nil {
+			if err := img.setSamples(pixels, img.Width, img.Height, 8, 3, alphaMask); err != nil {
 				return nil, err
 			}
-			img.Data = pngData
 			img.Format = ImageFormatPNG
 			return img, nil
 		}
@@ -251,11 +268,9 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 				pixels, alphaMask, img.Width, img.Height = applyStencilMask(pixels, comps, img.Width, img.Height, mAlpha, mw, mh)
 			}
 		}
-		pngData, err := encodePNG(pixels, img.Width, img.Height, 8, comps, alphaMask)
-		if err != nil {
+		if err := img.setSamples(pixels, img.Width, img.Height, 8, comps, alphaMask); err != nil {
 			return nil, err
 		}
-		img.Data = pngData
 		img.Format = ImageFormatPNG
 		img.BPC = 8
 		switch comps {
@@ -285,11 +300,9 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 			decoded = invertSamples(decoded)
 		}
 		// JBIG2 output is 1-bpp DeviceGray (0 = black, as packed by jbig2Decode).
-		pngData, err := encodePNG(decoded, img.Width, img.Height, 1, 1, alphaMask)
-		if err != nil {
+		if err := img.setSamples(decoded, img.Width, img.Height, 1, 1, alphaMask); err != nil {
 			return nil, err
 		}
-		img.Data = pngData
 		img.Format = ImageFormatPNG
 		return img, nil
 	}
@@ -399,12 +412,9 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		}
 	}
 
-	pngData, err := encodePNG(rawPixels, img.Width, img.Height, bpc, components, alphaMask)
-	if err != nil {
+	if err := img.setSamples(rawPixels, img.Width, img.Height, bpc, components, alphaMask); err != nil {
 		return nil, err
 	}
-
-	img.Data = pngData
 	img.Format = ImageFormatPNG
 	return img, nil
 }
@@ -443,11 +453,9 @@ func extractInlineImageData(img *Image, dict pdfDict, rawData []byte) (*Image, e
 		data = invertSamples(data)
 	}
 
-	pngData, err := encodePNG(data, img.Width, img.Height, bpc, components, nil)
-	if err != nil {
+	if err := img.setSamples(data, img.Width, img.Height, bpc, components, nil); err != nil {
 		return nil, err
 	}
-	img.Data = pngData
 	img.Format = ImageFormatPNG
 	return img, nil
 }

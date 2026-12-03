@@ -62,11 +62,11 @@ func (rd *renderer) effectiveClip() []float32 {
 type renderer struct {
 	// tints keeps each colour space's tintFunc for the walk (tintCache).
 	tints tintCache
-	page *Page
-	img  *image.RGBA
-	w, h int
-	base [6]float64 // user space → device pixels
-	ras  *rasterizer
+	page  *Page
+	img   *image.RGBA
+	w, h  int
+	base  [6]float64 // user space → device pixels
+	ras   *rasterizer
 
 	gs    gstate
 	stack []gstate
@@ -127,6 +127,10 @@ type renderer struct {
 	// glyphs for the page; sub-renderers (groups, soft masks, vector
 	// patches) share their parent's (pdf-go-u2lc).
 	formWork *formWorkBudget
+
+	// images keeps the Image XObjects decoded during this render; shared
+	// with sub-renderers as formWork is.
+	images *imageCache
 }
 
 func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer {
@@ -150,6 +154,7 @@ func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer 
 		fontCache: map[string]*renderFont{},
 		ocOff:     ocOffSet(p.doc.objects, p.doc.catalog),
 		formWork:  newFormWorkBudget(),
+		images:    newImageCache(),
 	}
 }
 

@@ -3,7 +3,6 @@
 package asposepdf
 
 import (
-	"bytes"
 	"image"
 	"image/draw"
 	"math"
@@ -77,19 +76,9 @@ func (rd *renderer) drawImageXObject(name string, stream *pdfStream) {
 		rd.drawImageMask(data, w, h, maskPaintWhenOne(objects, stream.Dict))
 		return
 	}
-	info, ok := xobjectImageInfo(rd.page.doc.objects, rd.res, name, identityMatrix())
-	if !ok {
-		return
+	if m := rd.decodedImage(name, stream); m != nil {
+		rd.blitImage(m)
 	}
-	img, err := info.Extract()
-	if err != nil {
-		return
-	}
-	m, _, err := image.Decode(bytes.NewReader(img.Data))
-	if err != nil {
-		return
-	}
-	rd.blitImage(m)
 }
 
 // drawInlineImage decodes an inline image (BI…ID…EI) and blits it into the
@@ -114,23 +103,19 @@ func (rd *renderer) drawInlineImage(operands []pdfValue) {
 	if !ok {
 		return
 	}
-	img, err := info.Extract()
-	if err != nil {
-		return
-	}
 	if rd.vec != nil && rd.ocHidden == 0 {
 		if rd.gs.softMask != nil {
 			rd.vecPatch(func(sub *renderer) { sub.drawInlineImage(operands) })
 			return
 		}
-		rd.vec.emitImage(rd, img)
+		if img, err := info.Extract(); err == nil {
+			rd.vec.emitImage(rd, img)
+		}
 		return
 	}
-	m, _, err := image.Decode(bytes.NewReader(img.Data))
-	if err != nil {
-		return
+	if m := info.samples(); m != nil {
+		rd.blitImage(m)
 	}
-	rd.blitImage(m)
 }
 
 // drawFormXObject interprets a form XObject's content with its own resources

@@ -14,6 +14,30 @@ import (
 // components: 1=gray, 3=RGB, 4=CMYK (converted to RGB).
 // alpha: optional soft mask bytes (one byte per pixel, same dimensions), nil if no alpha.
 func encodePNG(pixels []byte, width, height, bpc, components int, alpha []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, samplesImage(pixels, width, height, bpc, components, alpha)); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// setSamples stores decoded samples in img: as PNG bytes in Data, or, when the
+// caller asked for samples only, as an image.Image.
+func (img *Image) setSamples(pixels []byte, width, height, bpc, components int, alpha []byte) error {
+	if img.samplesOnly {
+		img.samples = samplesImage(pixels, width, height, bpc, components, alpha)
+		return nil
+	}
+	data, err := encodePNG(pixels, width, height, bpc, components, alpha)
+	if err != nil {
+		return err
+	}
+	img.Data = data
+	return nil
+}
+
+// samplesImage builds the image encodePNG writes.
+func samplesImage(pixels []byte, width, height, bpc, components int, alpha []byte) image.Image {
 	if components == 4 {
 		pixels = cmykToRGB(pixels, width*height)
 		components = 3
@@ -30,12 +54,7 @@ func encodePNG(pixels []byte, width, height, bpc, components int, alpha []byte) 
 	default:
 		img = buildRGB(pixels, width, height)
 	}
-
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return img
 }
 
 func buildRGB(pixels []byte, width, height int) *image.NRGBA {
