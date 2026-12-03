@@ -443,6 +443,16 @@ func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, 
 		quad = rotateQuad(quad, x, y, st.angle())
 		box = quadBounds(quad)
 	}
+	// The link's target is resolved first: a link to a page the document
+	// lacks was refused after the background and the text were drawn
+	// (GitHub issue #31 point 5).
+	var act Action
+	if t := targetOf(hyperlink); !t.none() && text != "" {
+		var err error
+		if act, err = t.action(p.doc); err != nil {
+			return box, quad, band, own, err
+		}
+	}
 	if st.BackgroundColor != nil && text != "" {
 		id, err := p.drawTextBackground(quad, st.BackgroundColor)
 		if err != nil {
@@ -454,11 +464,7 @@ func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, 
 	if err := p.AddTextAt(text, style, x, y); err != nil {
 		return box, quad, band, own, err
 	}
-	if t := targetOf(hyperlink); !t.none() && text != "" {
-		act, err := t.action(p.doc)
-		if err != nil {
-			return box, quad, band, own, err
-		}
+	if act != nil {
 		link := NewLinkAnnotation(p, box)
 		link.SetAction(act)
 		if err := p.Annotations().Add(link); err != nil {
@@ -467,6 +473,18 @@ func drawTextPiece(p *Page, st TextState, style TextStyle, hyperlink Hyperlink, 
 		own.link = link
 	}
 	return box, quad, band, own, nil
+}
+
+// checkLink resolves a piece's link target, so a fragment or paragraph with
+// a link that cannot be made is refused before any of it is drawn (GitHub
+// issue #31 point 5).
+func checkLink(p *Page, h Hyperlink, text string) error {
+	if t := targetOf(h); !t.none() && text != "" {
+		if _, err := t.action(p.doc); err != nil {
+			return fmt.Errorf("text builder: %w", err)
+		}
+	}
+	return nil
 }
 
 type resolvedSegment struct {
@@ -575,6 +593,9 @@ func drawFragment(p *Page, f *TextFragment, place []Position) (drawn, bands []Qu
 		}
 		if i > 0 && math.Abs(st.angle()-rs[0].st.angle()) > 0.01 {
 			return nil, nil, nil, errors.New("text builder: segments with different rotations")
+		}
+		if err := checkLink(p, s.Hyperlink, s.Text); err != nil {
+			return nil, nil, nil, err
 		}
 		rs[i] = resolvedSegment{st, style, asc, desc, w}
 		if asc > maxAsc {

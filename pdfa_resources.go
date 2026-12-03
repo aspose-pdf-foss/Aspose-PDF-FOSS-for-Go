@@ -251,6 +251,12 @@ func defaultSpacesUsed(ops []contentOp) []resourceUse {
 				rgb = true
 			case "/DeviceCMYK", "/CMYK":
 				cmyk = true
+			case "/DeviceGray", "/G", "/Pattern":
+			default:
+				// A named space may be (or rest on) DeviceRGB or DeviceCMYK,
+				// which the caller's default would replace (GitHub issue #31
+				// point 3), as for Do, sh and BI.
+				rgb, cmyk = true, true
 			}
 		case "Do", "sh", "BI":
 			rgb, cmyk = true, true
