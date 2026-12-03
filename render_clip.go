@@ -17,8 +17,8 @@ func (rd *renderer) applyPendingClip() {
 	if rd.pendingClip == 2 {
 		rule = fillEvenOdd
 	}
-	cov := rd.ras.coverage(rd.fl.path(), rule)
-	rd.gs.clip = intersectClip(rd.gs.clip, cov)
+	cov, bx0, by0, bx1, by1 := rd.ras.coverageBBox(rd.fl.path(), rule)
+	rd.gs.clip = intersectClipBBox(rd.gs.clip, cov, bx0, by0, bx1, by1, rd.w, rd.h)
 	rd.pendingClip = 0
 	if rd.vec != nil {
 		// Mirror the clip as an SVG <clipPath> chained onto the current one.
