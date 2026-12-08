@@ -175,7 +175,7 @@ func redactAnnotationAPEntry(doc *Document, v pdfValue, rect [4]float64, regions
 // mutates anything. An annotation applying the regions deletes
 // (coveredAnnotations) is not looked at: nothing is redacted into it.
 func unsafeAnnotationAppearance(p *Page, objects map[int]*pdfObject, regions []QuadPoint) bool {
-	items := p.Annotations().All()
+	items := annotationsForRedaction(p)
 	going, _ := coveredAnnotations(objects, items, regions)
 	for _, a := range items {
 		base := a.annotationBaseRef()

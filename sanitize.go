@@ -258,6 +258,7 @@ func SanitizeAllToImages(doc *Document, dpi float64) (HiddenDataSanitizationResu
 func (d *Document) removeNonWidgetAnnotations() int {
 	removed := 0
 	for _, p := range d.Pages() {
+		promoteDirectAnnotations(p) // the collection lists objects only
 		coll := p.Annotations()
 		for _, a := range coll.All() {
 			if a.AnnotationType() == AnnotationTypeWidget {

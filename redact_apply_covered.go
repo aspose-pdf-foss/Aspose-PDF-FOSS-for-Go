@@ -95,6 +95,47 @@ func coveredAnnotations(objects map[int]*pdfObject, items []Annotation, regions 
 	return going, widgets
 }
 
+// promoteDirectAnnotations makes an object of every annotation the page's
+// /Annots holds as a dictionary written in the array itself. The annotation
+// collection lists objects only, so such an annotation was invisible to
+// redaction: a /Redact was not applied, an appearance under a region was not
+// redacted into, and nothing was deleted (pdf-go-mt6w). The document means the
+// same afterwards.
+func promoteDirectAnnotations(p *Page) {
+	d := p.doc
+	annots, ok := resolveRefToArray(d.objects, p.pageDict()["/Annots"])
+	if !ok {
+		return
+	}
+	for i, item := range annots {
+		if dict, ok := item.(pdfDict); ok {
+			annots[i] = pdfRef{Num: d.addObject(dict)} // the array is the page's own, changed in place
+		}
+	}
+}
+
+// annotationsForRedaction lists the page's annotations as applying its
+// redactions will find them, without changing the document: the collection's,
+// then those written as dictionaries in /Annots, which applying promotes
+// first. These take numbers below zero, which nothing can refer to.
+func annotationsForRedaction(p *Page) []Annotation {
+	items := p.Annotations().All()
+	annots, ok := resolveRefToArray(p.doc.objects, p.pageDict()["/Annots"])
+	if !ok {
+		return items
+	}
+	next := -1
+	for _, item := range annots {
+		dict, ok := item.(pdfDict)
+		if !ok {
+			continue
+		}
+		items = append(items, parseAnnotation(annotationBase{dict: dict, doc: p.doc, page: p, attachedPage: p.pageObj(), objID: next}))
+		next--
+	}
+	return items
+}
+
 // rectUnderRegions reports whether the regions together cover the rectangle
 // {minX, minY, maxX, maxY}: one of them holds it, or the cells their edges
 // cut it into each lie in one.

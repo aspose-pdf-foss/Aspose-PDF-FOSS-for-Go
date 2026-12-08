@@ -64,9 +64,8 @@ func (d *Document) ValidateRedactions() error {
 // hidden under the fill but still in the file (GHSA-8q3m-xrqx-vhxp).
 func collectRedactRegions(p *Page) []QuadPoint {
 	var regions []QuadPoint
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		ra, ok := coll.At(i).(*RedactAnnotation)
+	for _, a := range annotationsForRedaction(p) {
+		ra, ok := a.(*RedactAnnotation)
 		if !ok {
 			continue
 		}
@@ -307,6 +306,7 @@ func (d *Document) ApplyRedactions() error {
 	}
 	redacted := 0
 	for _, page := range d.Pages() {
+		promoteDirectAnnotations(page)
 		if !pageHasRedact(page) {
 			continue
 		}
@@ -620,9 +620,8 @@ func appearanceStreams(objects map[int]*pdfObject, v pdfValue) []*pdfStream {
 // pageHasRedact reports whether the given page has at least one
 // RedactAnnotation in its annotation collection.
 func pageHasRedact(p *Page) bool {
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		if _, ok := coll.At(i).(*RedactAnnotation); ok {
+	for _, a := range annotationsForRedaction(p) {
+		if _, ok := a.(*RedactAnnotation); ok {
 			return true
 		}
 	}
