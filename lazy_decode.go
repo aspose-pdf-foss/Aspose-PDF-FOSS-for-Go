@@ -5,7 +5,6 @@ package asposepdf
 import (
 	"container/list"
 	"errors"
-	"math"
 	"sync"
 )
 
@@ -35,6 +34,14 @@ type lazyDecodes struct {
 	held  int // bytes kept
 	data  map[*pdfStream]*lazyDecoded
 	order *list.List // of *pdfStream, the most recently read first
+
+	// What the calls made from streams (call_work.go).
+	again  int // what the running calls may still spend on repeated work
+	wheld  int // cost of what is kept
+	work   map[workKey]*workEntry
+	made   map[workKey]workDone // everything made in the running calls, kept or not
+	worder *list.List           // of workKey, the most recently used first
+	makes  map[string]int       // things made, by kind, for tests
 }
 
 type lazyDecoded struct {
@@ -69,11 +76,12 @@ func (d *Document) decodes() *lazyDecodes {
 }
 
 // ownStream makes d the document whose calls keep what v decodes to, when v
-// is a stream left encoded: at open, and when an object is copied in from
-// another document, whose file then counts for the allowance of d's calls.
+// is a stream left encoded, and what they make from it (call_work.go): at
+// open, when an object is added, and when one is copied in from another
+// document, whose file then counts for the allowance of d's calls.
 func (d *Document) ownStream(v pdfValue) {
 	s, ok := v.(*pdfStream)
-	if !ok || s.Decoded {
+	if !ok {
 		return
 	}
 	l := d.decodes()
@@ -104,13 +112,8 @@ func (d *Document) holdDecoded() *lazyDecodes {
 	l := d.decodes()
 	l.mu.Lock()
 	if l.calls == 0 {
-		l.left = lazyDecodeFloor
-		if l.size > (math.MaxInt-lazyDecodeFloor)/lazyDecodePerByte {
-			l.left = math.MaxInt
-		} else {
-			l.left += lazyDecodePerByte * l.size
-		}
-		l.held = 0
+		l.left, l.again = callAllowance(l.size), callAllowance(l.size)
+		l.held, l.wheld = 0, 0
 	}
 	l.calls++
 	l.mu.Unlock()
@@ -124,6 +127,7 @@ func (l *lazyDecodes) release() {
 	l.mu.Lock()
 	if l.calls--; l.calls == 0 {
 		l.data, l.order = nil, nil
+		l.work, l.made, l.worder, l.makes = nil, nil, nil, nil
 	}
 	l.mu.Unlock()
 }

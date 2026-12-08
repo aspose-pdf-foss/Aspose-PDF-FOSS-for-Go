@@ -8,8 +8,9 @@ import (
 )
 
 // maxCachedImagePixels bounds the samples one render keeps decoded: 2^26 pixels,
-// 256 MiB as NRGBA. An image past what is left is decoded at every draw, as all
-// were before. A variable only so tests can lower it.
+// 256 MiB as NRGBA. An image past what is left is kept by the call instead
+// (call_work.go), which a second such image may push out; it was decoded at
+// every draw. A variable only so tests can lower it.
 var maxCachedImagePixels = 1 << 26
 
 // imageCache keeps the Image XObjects a render has decoded, by stream, so an image
@@ -18,8 +19,8 @@ var maxCachedImagePixels = 1 << 26
 // PNG, then decode again; samples now skips the PNG), and a pattern of 280 tiles took 17 s to render one page.
 // One cache serves a page's render and its sub-renderers, like formWork.
 type imageCache struct {
-	images map[*pdfStream]*image.NRGBA // nil: could not be decoded
-	pixels int
+	images  map[*pdfStream]*image.NRGBA // nil: could not be decoded
+	pixels  int
 	decodes int // images decoded, for tests
 }
 
@@ -35,8 +36,19 @@ func (rd *renderer) decodedImage(name string, stream *pdfStream) *image.NRGBA {
 	if m, done := rd.images.images[stream]; done {
 		return m
 	}
-	m := rd.decodeImageXObject(name)
-	rd.images.decodes++
+	// The call keeps the samples too: the pages of one call that draw an image
+	// decode it once, and so does a page drawing one the render has no room for.
+	m, ok := madeOnce(stream, "samples", func() (*image.NRGBA, int, int) {
+		rd.images.decodes++
+		m := rd.decodeImageXObject(name)
+		if m == nil {
+			return nil, 0, 0
+		}
+		return m, len(m.Pix), len(m.Pix)
+	})
+	if !ok { // dropped by the call and not to be decoded again
+		m = nil
+	}
 	if m == nil {
 		rd.images.images[stream] = nil
 		return nil

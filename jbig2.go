@@ -37,28 +37,102 @@ type jbig2State struct {
 	symbols   map[uint32][]jbig2Bitmap // exported symbols keyed by segment number
 	patterns  map[uint32][]jbig2Bitmap // pattern dictionaries keyed by segment number
 	tables    map[uint32]*huffTable    // custom Huffman tables (type-53 segments)
+
+	// globals is the state the image's globals stream left, read and never
+	// changed: the images naming one globals stream share it.
+	globals *jbig2State
 }
 
-func jbig2Decode(stream, globals []byte, width, height int) ([]byte, error) {
-	st := &jbig2State{
+func newJBIG2State() *jbig2State {
+	return &jbig2State{
 		symbols:  map[uint32][]jbig2Bitmap{},
 		patterns: map[uint32][]jbig2Bitmap{},
 		tables:   map[uint32]*huffTable{},
 	}
+}
 
-	var segs []jbig2Segment
-	if len(globals) > 0 {
-		gs, err := jbig2ParseSegments(globals)
-		if err == nil {
-			segs = append(segs, gs...)
-		}
+// symbolsOf, patternsOf and tableOf find what a segment exported, among the
+// image's own segments first and then among its globals.
+func (st *jbig2State) symbolsOf(seg uint32) ([]jbig2Bitmap, bool) {
+	if v, ok := st.symbols[seg]; ok || st.globals == nil {
+		return v, ok
 	}
-	ms, err := jbig2ParseSegments(stream)
+	return st.globals.symbolsOf(seg)
+}
+
+func (st *jbig2State) patternsOf(seg uint32) ([]jbig2Bitmap, bool) {
+	if v, ok := st.patterns[seg]; ok || st.globals == nil {
+		return v, ok
+	}
+	return st.globals.patternsOf(seg)
+}
+
+func (st *jbig2State) tableOf(seg uint32) (*huffTable, bool) {
+	if v, ok := st.tables[seg]; ok || st.globals == nil {
+		return v, ok
+	}
+	return st.globals.tableOf(seg)
+}
+
+// jbig2GlobalsState processes the segments of a globals stream and returns the
+// state they leave, nil when there are none or they cannot be read.
+func jbig2GlobalsState(globals []byte) *jbig2State {
+	if len(globals) == 0 {
+		return nil
+	}
+	segs, err := jbig2ParseSegments(globals)
+	if err != nil {
+		return nil
+	}
+	st := newJBIG2State()
+	for _, s := range segs {
+		st.process(s)
+	}
+	return st
+}
+
+// cost is what keeping the state takes, in bytes, roughly.
+func (st *jbig2State) cost() int {
+	if st == nil {
+		return 0
+	}
+	bitmaps := func(m map[uint32][]jbig2Bitmap) (n int) {
+		for _, list := range m {
+			n += 64
+			for _, b := range list {
+				n += 24 + b.cost()
+			}
+		}
+		return n
+	}
+	return bitmaps(st.symbols) + bitmaps(st.patterns) + 1024*len(st.tables) + st.page.cost()
+}
+
+func (b jbig2Bitmap) cost() int {
+	if len(b) == 0 {
+		return 0
+	}
+	return len(b) * (24 + len(b[0]))
+}
+
+// jbig2Decode decodes an image stream over the state its globals left (nil
+// for none), which it does not change.
+func jbig2Decode(stream []byte, globals *jbig2State, width, height int) ([]byte, error) {
+	segs, err := jbig2ParseSegments(stream)
 	if err != nil {
 		return nil, err
 	}
-	segs = append(segs, ms...)
-
+	st := newJBIG2State()
+	if g := globals; g != nil {
+		st.globals = g
+		st.pageW, st.pageH, st.pageDef, st.pageCombo = g.pageW, g.pageH, g.pageDef, g.pageCombo
+		if g.page != nil { // globals that draw: a page of the image's own
+			st.page = make(jbig2Bitmap, len(g.page))
+			for i, row := range g.page {
+				st.page[i] = append([]byte(nil), row...)
+			}
+		}
+	}
 	for _, s := range segs {
 		st.process(s)
 	}
@@ -70,10 +144,30 @@ func jbig2Decode(stream, globals []byte, width, height int) ([]byte, error) {
 	return jbig2Pack(st.page, width, height), nil
 }
 
-// jbig2GlobalsData resolves the optional /JBIG2Globals stream referenced from an
-// image's /DecodeParms (a dict, an indirect ref, or an array of them) and returns
-// its decoded global-segment bytes, or nil when absent.
-func jbig2GlobalsData(objects map[int]*pdfObject, dict pdfDict) []byte {
+// jbig2DecodeImage decodes a /JBIG2Decode image, mask or stencil stream to
+// width x height. The globals stream it names is processed once in a call
+// that reads content, however many images name it (call_work.go): it was
+// parsed and processed again for every one of them.
+func jbig2DecodeImage(objects map[int]*pdfObject, stream *pdfStream, width, height int) ([]byte, error) {
+	var globals *jbig2State
+	if g := jbig2GlobalsStream(objects, stream.Dict); g != nil {
+		var ok bool
+		globals, ok = madeOnce(g, "jbig2globals", func() (*jbig2State, int, int) {
+			data := decodedStreamData(g)
+			st := jbig2GlobalsState(data)
+			return st, st.cost(), st.cost() + len(data)
+		})
+		if !ok {
+			return nil, errRepeatedWork
+		}
+	}
+	return jbig2Decode(stream.Data, globals, width, height)
+}
+
+// jbig2GlobalsStream resolves the optional /JBIG2Globals stream referenced from an
+// image's /DecodeParms (a dict, an indirect ref, or an array of them), nil when
+// absent.
+func jbig2GlobalsStream(objects map[int]*pdfObject, dict pdfDict) *pdfStream {
 	var dps []pdfValue
 	switch v := resolveRef(objects, dict["/DecodeParms"]).(type) {
 	case pdfDict:
@@ -89,7 +183,7 @@ func jbig2GlobalsData(objects map[int]*pdfObject, dict pdfDict) []byte {
 			continue
 		}
 		if g, ok := resolveRef(objects, dp["/JBIG2Globals"]).(*pdfStream); ok {
-			return decodedStreamData(g)
+			return g
 		}
 	}
 	return nil
@@ -260,7 +354,7 @@ func (st *jbig2State) process(s jbig2Segment) {
 func (st *jbig2State) gatherCustomTables(refs []uint32) *customTables {
 	c := &customTables{}
 	for _, r := range refs {
-		if t, ok := st.tables[r]; ok {
+		if t, ok := st.tableOf(r); ok {
 			c.tables = append(c.tables, t)
 		}
 	}
@@ -299,7 +393,7 @@ func (st *jbig2State) handlePageInfo(s jbig2Segment) {
 func (st *jbig2State) gatherInputSymbols(refs []uint32) []jbig2Bitmap {
 	var in []jbig2Bitmap
 	for _, r := range refs {
-		if syms, ok := st.symbols[r]; ok {
+		if syms, ok := st.symbolsOf(r); ok {
 			in = append(in, syms...)
 		}
 	}

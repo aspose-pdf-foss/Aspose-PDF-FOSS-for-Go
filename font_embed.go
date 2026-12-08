@@ -164,6 +164,7 @@ func (d *Document) addObject(value pdfValue) int {
 	id := d.nextID
 	d.nextID++
 	d.objects[id] = &pdfObject{Num: id, Value: value}
+	d.ownStream(value)
 	return id
 }
 
