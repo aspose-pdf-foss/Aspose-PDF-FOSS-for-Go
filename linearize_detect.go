@@ -24,7 +24,7 @@ func fileIsLinearized(data []byte) bool {
 	if m == nil {
 		return false
 	}
-	obj, err := parseIndirectObject(data, int64(h+m[2]))
+	obj, err := parseIndirectObjectBudget(data, int64(h+m[2]), noEagerDecode()) // a dictionary is all that counts
 	if err != nil {
 		return false
 	}

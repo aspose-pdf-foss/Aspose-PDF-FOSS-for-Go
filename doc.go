@@ -19,15 +19,23 @@ func toIntBytes(raw []byte) int {
 	return n
 }
 
-// newRawDocument constructs a rawDocument with empty caches.
+// newRawDocument constructs a rawDocument with empty caches and a budget of
+// its own.
 func newRawDocument(data []byte, xref *xrefTable, trailer pdfDict) *rawDocument {
+	return newRawDocumentBudget(data, xref, trailer, newOpenBudget(len(data)))
+}
+
+// newRawDocumentBudget is newRawDocument reading within budget, which the
+// caller shares with whatever else it reads of the same file.
+func newRawDocumentBudget(data []byte, xref *xrefTable, trailer pdfDict, budget *openBudget) *rawDocument {
 	return &rawDocument{
 		data:       data,
 		xref:       xref,
 		trailer:    trailer,
 		cache:      make(map[int]*pdfObject),
 		objStreams: make(map[int]map[int]*pdfObject),
-		eager:      newEagerBudget(),
+		eager:      budget.streams,
+		budget:     budget,
 	}
 }
 

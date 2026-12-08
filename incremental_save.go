@@ -66,11 +66,12 @@ func (d *Document) reparseSource() (*originalFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	xref, trailer, err := parseXRef(d.source, start)
+	budget := newOpenBudget(len(d.source))
+	xref, trailer, err := parseXRef(d.source, start, budget)
 	if err != nil {
 		return nil, err
 	}
-	raw := newRawDocument(d.source, xref, trailer)
+	raw := newRawDocumentBudget(d.source, xref, trailer, budget)
 	if d.encryptObjNum > 0 {
 		raw.encState = d.preserved
 		raw.encryptObjNum = d.encryptObjNum

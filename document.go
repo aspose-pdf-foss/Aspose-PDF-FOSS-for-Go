@@ -54,6 +54,9 @@ type Document struct {
 	pages     []*pdfObject       // ordered /Page objects
 	pageCache []*Page            // cached live views by index, lazy-allocated
 	pageMu    sync.Mutex         // guards pageCache, so Page is safe from several goroutines
+	// lazy holds what the validators and converters decode of the streams
+	// opening left encoded, while one of them runs (holdDecoded).
+	lazy lazyDecodes
 	// importedPages remembers the Form XObject a page of another document
 	// was imported as (ImportPage, PdfPageStamp), and importMaps the object
 	// numbers given to each source's objects, so a page imported again, or
@@ -261,6 +264,9 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 	// document, whatever the password.
 	var firstErr error
 	var primaryTrailer pdfDict
+	// One budget for everything it takes to open the file: what an attempt
+	// that failed decoded is not there for the next.
+	budget := newOpenBudget(len(data))
 	// primary builds the document from the file's own cross-reference table;
 	// done reports that the answer, document or error, is final.
 	primary := func(data []byte) (doc *Document, done bool, err error) {
@@ -268,14 +274,14 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		xref, trailer, err := parseXRef(data, startOff)
+		xref, trailer, err := parseXRef(data, startOff, budget)
 		if err != nil {
 			return nil, false, err
 		}
 		if primaryTrailer == nil {
 			primaryTrailer = trailer
 		}
-		doc, err = buildWithEmptyUserPassword(data, xref, trailer, cred)
+		doc, err = buildWithEmptyUserPassword(data, xref, trailer, cred, budget)
 		if err == nil {
 			doc.source = data
 			doc.version = headerVersion(data)
@@ -306,7 +312,7 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 	}
 
 	var trailerSynthesised bool
-	xref, trailer, rerr := reconstructXRef(data, &trailerSynthesised)
+	xref, trailer, rerr := reconstructXRef(data, &trailerSynthesised, budget)
 	if rerr != nil {
 		return nil, fmt.Errorf("parse PDF: %w", coalesceErr(firstErr, rerr))
 	}
@@ -320,7 +326,7 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 			}
 		}
 	}
-	doc, derr := buildWithEmptyUserPassword(data, xref, trailer, cred)
+	doc, derr := buildWithEmptyUserPassword(data, xref, trailer, cred, budget)
 	if derr != nil {
 		if errors.Is(derr, ErrEncrypted) {
 			return nil, derr
@@ -348,13 +354,13 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 // may be done with it but needs no password to open, and every viewer opens
 // it without asking. ErrEncrypted stays the answer when a password is
 // actually needed, or the file is encrypted for certificate recipients.
-func buildWithEmptyUserPassword(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials) (*Document, error) {
-	doc, err := buildFromXRef(data, xref, trailer, cred)
+func buildWithEmptyUserPassword(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials, budget *openBudget) (*Document, error) {
+	doc, err := buildFromXRef(data, xref, trailer, cred, budget)
 	if cred != nil || !errors.Is(err, ErrEncrypted) {
 		return doc, err
 	}
 	empty := ""
-	if doc, err := buildFromXRef(data, xref, trailer, &openCredentials{password: &empty}); err == nil {
+	if doc, err := buildFromXRef(data, xref, trailer, &openCredentials{password: &empty}, budget); err == nil {
 		return doc, nil
 	}
 	return nil, ErrEncrypted
@@ -370,9 +376,10 @@ func coalesceErr(first, second error) error {
 
 // buildFromXRef assembles a Document from a parsed (or reconstructed)
 // cross-reference table and trailer. Returns ErrEncrypted (unwrapped) when
-// the file is encrypted and no password was supplied.
-func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials) (*Document, error) {
-	raw := newRawDocument(data, xref, trailer)
+// the file is encrypted and no password was supplied. Streams are decoded
+// within budget.
+func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials, budget *openBudget) (*Document, error) {
+	raw := newRawDocumentBudget(data, xref, trailer, budget)
 
 	// pendingEncrypt is set when the file was opened with a password so
 	// that the resulting Document re-encrypts on Save by default.

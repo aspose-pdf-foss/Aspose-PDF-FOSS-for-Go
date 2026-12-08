@@ -59,8 +59,15 @@ type glyphWidthMismatch struct {
 // whether there was one that parses. Shared by the renderer and the checks here,
 // so both pick glyphs the same way.
 func loadEmbeddedFontProgram(objects map[int]*pdfObject, rf *renderFont, descriptor pdfDict) bool {
+	return loadFontProgram(objects, rf, descriptor, decodedStreamData)
+}
+
+// loadFontProgram is loadEmbeddedFontProgram reading the program's stream
+// through data: Document.streamDataOnce for the checks here, which ask for
+// the same program once for every font dictionary sharing it.
+func loadFontProgram(objects map[int]*pdfObject, rf *renderFont, descriptor pdfDict, data func(*pdfStream) []byte) bool {
 	if stream, ok := resolveRef(objects, descriptor["/FontFile2"]).(*pdfStream); ok {
-		if prog, err := parseTTF(decodedStreamData(stream)); err == nil {
+		if prog, err := parseTTF(data(stream)); err == nil {
 			rf.prog = prog
 			if prog.unitsPerEm != 0 {
 				rf.em = float64(prog.unitsPerEm)
@@ -79,7 +86,7 @@ func loadEmbeddedFontProgram(objects map[int]*pdfObject, rf *renderFont, descrip
 		if v := resolveRef(objects, stream.Dict["/Length2"]); v != nil {
 			len2 = int(operandFloat(v))
 		}
-		if t1 := parseType1(decodedStreamData(stream), len1, len2); t1 != nil {
+		if t1 := parseType1(data(stream), len1, len2); t1 != nil {
 			rf.t1 = t1
 			if t1.unitsPerEm != 0 {
 				rf.em = t1.unitsPerEm
@@ -90,7 +97,7 @@ func loadEmbeddedFontProgram(objects map[int]*pdfObject, rf *renderFont, descrip
 	// Embedded CFF outlines (/FontFile3: Type1C, CIDFontType0C, or an OpenType
 	// wrapper). The bytes may be a bare CFF or an sfnt with a 'CFF ' table.
 	if stream, ok := resolveRef(objects, descriptor["/FontFile3"]).(*pdfStream); ok {
-		if cff, err := parseCFFProgram(decodedStreamData(stream)); err == nil {
+		if cff, err := parseCFFProgram(data(stream)); err == nil {
 			rf.cff = cff
 			if cff.unitsPerEm != 0 {
 				rf.em = cff.unitsPerEm
@@ -115,8 +122,9 @@ func fontDescriptorOf(objects map[int]*pdfObject, font pdfDict) (descriptor, cid
 	return descriptor, nil
 }
 
-// newGlyphFont resolves a font for the walk.
-func newGlyphFont(objects map[int]*pdfObject, num int, dict pdfDict) *glyphFont {
+// newGlyphFont resolves a font for the walk, reading its program and its
+// /CIDToGIDMap through data.
+func newGlyphFont(objects map[int]*pdfObject, num int, dict pdfDict, data func(*pdfStream) []byte) *glyphFont {
 	gf := &glyphFont{num: num, dict: dict, fi: resolveFont(objects, dict), seen: map[uint32]bool{}, seenTr3: map[uint32]bool{}}
 	gf.name = dictGetName(dict, "/BaseFont")
 	if gf.name == "" {
@@ -138,9 +146,9 @@ func newGlyphFont(objects map[int]*pdfObject, num int, dict pdfDict) *glyphFont 
 	descriptor, cidFont := fontDescriptorOf(objects, dict)
 	rf := &renderFont{fi: gf.fi, isType0: gf.fi.isType0, em: 1000}
 	if cidFont != nil {
-		rf.cidToGID = parseCIDToGIDMap(objects, cidFont["/CIDToGIDMap"])
+		rf.cidToGID = parseCIDToGIDMapData(objects, cidFont["/CIDToGIDMap"], data)
 	}
-	if loadEmbeddedFontProgram(objects, rf, descriptor) {
+	if loadFontProgram(objects, rf, descriptor, data) {
 		gf.rf = rf
 	}
 	return gf
@@ -439,7 +447,7 @@ func (d *Document) glyphFontsInUse() []*glyphFont {
 					k.ptr = reflect.ValueOf(dict).Pointer()
 				}
 				if fonts[k] == nil {
-					fonts[k] = newGlyphFont(d.objects, k.num, dict)
+					fonts[k] = newGlyphFont(d.objects, k.num, dict, d.streamDataOnce)
 				}
 				cur.font = fonts[k]
 			case "Tj", "'":
@@ -625,7 +633,7 @@ func (d *Document) simpleFontIssues(font pdfDict, part int) []fontIssue {
 		}
 		if part == 4 {
 			if st, ok := resolveRef(d.objects, descriptor["/FontFile2"]).(*pdfStream); ok {
-				data := decodedStreamData(st)
+				data := d.streamDataOnce(st)
 				if !ttfHasCmap(data, 1, 0) && ((symbolic && !ttfHasCmap(data, 3, 0)) || (!symbolic && !ttfHasCmap(data, 3, 1))) {
 					out = append(out, fontIssue{"TRUETYPE_CMAPS", fmt.Sprintf("TrueType font %s lacks the cmap subtable PDF/A-4 requires: (1,0), or (3,0) if symbolic, (3,1) if not", name)})
 				}
@@ -637,7 +645,7 @@ func (d *Document) simpleFontIssues(font pdfDict, part int) []fontIssue {
 		if !symbolic && !d.plainTrueTypeEncoding(font) {
 			out = append(out, fontIssue{"TRUETYPE_ENCODING", fmt.Sprintf("non-symbolic TrueType font %s needs MacRomanEncoding or WinAnsiEncoding with no /Differences in PDF/A-1", name)})
 		}
-		if st, ok := resolveRef(d.objects, descriptor["/FontFile2"]).(*pdfStream); ok && symbolic && ttfCmapCount(decodedStreamData(st)) > 1 {
+		if st, ok := resolveRef(d.objects, descriptor["/FontFile2"]).(*pdfStream); ok && symbolic && ttfCmapCount(d.streamDataOnce(st)) > 1 {
 			out = append(out, fontIssue{"TRUETYPE_CMAPS", fmt.Sprintf("symbolic TrueType font %s must have exactly one cmap subtable in PDF/A-1", name)})
 		}
 	}
@@ -673,7 +681,7 @@ var reSubsetName = regexp.MustCompile(`^[A-Z]{6}\+`)
 // without .notdef; nil when the descriptor has no such program.
 func (d *Document) programGlyphNames(descriptor pdfDict) []string {
 	rf := &renderFont{em: 1000}
-	if !loadEmbeddedFontProgram(d.objects, rf, descriptor) {
+	if !loadFontProgram(d.objects, rf, descriptor, d.streamDataOnce) {
 		return nil
 	}
 	var names []string

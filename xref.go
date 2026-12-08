@@ -21,7 +21,8 @@ func newXrefTable() *xrefTable {
 
 // parseXRef reads the cross-reference table starting from startxref offset.
 // It handles both traditional xref tables and cross-reference streams (PDF 1.5+).
-func parseXRef(data []byte, startOffset int64) (*xrefTable, pdfDict, error) {
+// The streams are decoded within budget.
+func parseXRef(data []byte, startOffset int64, budget *openBudget) (*xrefTable, pdfDict, error) {
 	table := newXrefTable()
 	var trailer pdfDict
 
@@ -42,9 +43,9 @@ func parseXRef(data []byte, startOffset int64) (*xrefTable, pdfDict, error) {
 		var err error
 
 		if isXRefStream(data, off) {
-			t, err = parseXRefStream(data, off, table)
+			t, err = parseXRefStream(data, off, table, budget)
 		} else {
-			t, err = parseHybridSection(data, off, table)
+			t, err = parseHybridSection(data, off, table, budget)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -97,7 +98,7 @@ func sectionIsXRefStream(data []byte, off int64) bool {
 	if off < 0 || off >= int64(len(data)) {
 		return false
 	}
-	obj, err := parseIndirectObject(data, off)
+	obj, err := parseIndirectObjectBudget(data, off, noEagerDecode()) // the dictionary is all that is asked
 	if err != nil {
 		return false
 	}
@@ -118,7 +119,7 @@ func sectionIsXRefStream(data []byte, off int64) bool {
 // later section, already in table, still win. /XRefStm was not read, so such
 // objects stayed free and a corpus file's page tree was lost (pdf-go-47d9). A
 // stream that does not parse is ignored, as a pre-1.5 reader would.
-func parseHybridSection(data []byte, offset int64, table *xrefTable) (pdfDict, error) {
+func parseHybridSection(data []byte, offset int64, table *xrefTable, budget *openBudget) (pdfDict, error) {
 	sec := newXrefTable()
 	t, err := parseXRefTable(data, offset, sec)
 	if err != nil {
@@ -126,7 +127,7 @@ func parseHybridSection(data []byte, offset int64, table *xrefTable) (pdfDict, e
 	}
 	if at := int64(toInt(t["/XRefStm"])); at > 0 && at < int64(len(data)) {
 		st := newXrefTable()
-		if _, err := parseXRefStream(data, at, st); err == nil {
+		if _, err := parseXRefStream(data, at, st, budget); err == nil {
 			for num, e := range st.entries {
 				if cur, ok := sec.entries[num]; !ok || cur.Free {
 					sec.entries[num] = e
@@ -225,9 +226,17 @@ func parseXRefTable(data []byte, offset int64, table *xrefTable) (pdfDict, error
 	return d, nil
 }
 
-// parseXRefStream parses a cross-reference stream object (PDF 1.5+).
-func parseXRefStream(data []byte, offset int64, table *xrefTable) (pdfDict, error) {
-	obj, err := parseIndirectObject(data, offset)
+// parseXRefStream parses a cross-reference stream object (PDF 1.5+). Its data
+// is decoded here, within what its entries need and within budget (nil: the
+// per-stream limit alone): it used to be decoded whole as the object was
+// parsed, up to maxEagerDecode, or past that when used, up to
+// maxDecodedStream, and charged to nothing, once for every section of a /Prev
+// chain, so a file of 1.5 KB took 2 GB to open (GHSA-j4cj-9rcv-35mc point 1).
+// The entries it lists are charged to the budget's rows, and a stream listing
+// more than are left is refused, so the table is rebuilt from the objects
+// the file does hold.
+func parseXRefStream(data []byte, offset int64, table *xrefTable, budget *openBudget) (pdfDict, error) {
+	obj, err := parseIndirectObjectBudget(data, offset, noEagerDecode())
 	if err != nil {
 		return nil, fmt.Errorf("xref stream object: %w", err)
 	}
@@ -274,7 +283,24 @@ func parseXRefStream(data []byte, offset int64, table *xrefTable) (pdfDict, erro
 		indexes = []int{0, size}
 	}
 
-	streamData := decodedStreamData(s) // left as stored when larger than maxEagerDecode
+	var structure *eagerBudget
+	if budget != nil {
+		rows := 0
+		for i := 1; i < len(indexes) && rows <= budget.rows; i += 2 {
+			if n := indexes[i]; n > 0 {
+				rows += min(n, budget.rows+1)
+			}
+		}
+		if rows > budget.rows {
+			return nil, fmt.Errorf("xref stream: more entries than a file of %d bytes holds", len(data))
+		}
+		budget.rows -= rows
+		structure = budget.structure
+	}
+	streamData, err := xrefStreamData(s, entrySize, indexes, structure)
+	if err != nil {
+		return nil, fmt.Errorf("xref stream: %w", err)
+	}
 	pos := 0
 
 	for i := 0; i+1 < len(indexes); i += 2 {
@@ -318,6 +344,39 @@ func parseXRefStream(data []byte, offset int64, table *xrefTable) (pdfDict, erro
 	}
 
 	return d, nil
+}
+
+// xrefStreamSlack is how far past what its entries need a cross-reference
+// stream may decode: the rows of a PNG predictor are a byte longer than the
+// entries, and a stream with data after its last entry is read as it always
+// was, the rest ignored.
+const xrefStreamSlack = 64 << 10
+
+// xrefStreamData decodes a cross-reference stream's data: at most the bytes
+// its entries take, twice over and xrefStreamSlack more, within budget. A
+// stream that lists no entry is not decoded at all.
+func xrefStreamData(s *pdfStream, entrySize int, indexes []int, budget *eagerBudget) ([]byte, error) {
+	entries := 0
+	for i := 1; i < len(indexes); i += 2 {
+		if n := indexes[i]; n > 0 {
+			entries = min(entries+min(n, maxEagerDecode), maxEagerDecode)
+		}
+	}
+	if entries == 0 || s.Decoded {
+		return s.Data, nil
+	}
+	limit := min(maxEagerDecode, 2*entries*entrySize+xrefStreamSlack)
+	if budget != nil {
+		limit = min(limit, budget.left)
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("past the open budget")
+	}
+	out, spent, err := decodeStreamSpent(s.Dict, s.Data, limit)
+	if budget != nil {
+		budget.left -= spent
+	}
+	return out, err
 }
 
 // readField reads an integer of `width` bytes from data starting at offset.
