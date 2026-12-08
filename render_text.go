@@ -337,17 +337,28 @@ func decodedStreamData(s *pdfStream) []byte {
 
 // parseCIDToGIDMap returns the CID→GID table, or nil for /Identity (or absent).
 func parseCIDToGIDMap(objects map[int]*pdfObject, v pdfValue) []uint16 {
+	return parseCIDToGIDMapData(objects, v, decodedStreamData)
+}
+
+// parseCIDToGIDMapData is parseCIDToGIDMap reading the stream through data.
+// The table of a stream decoded at open is made once for the fonts sharing
+// it, which only read it: each had a copy of its own.
+func parseCIDToGIDMapData(objects map[int]*pdfObject, v pdfValue, data func(*pdfStream) []byte) []uint16 {
 	stream, ok := resolveRef(objects, v).(*pdfStream)
 	if !ok {
 		return nil // /Identity or absent → GID = CID
 	}
-	data := decodedStreamData(stream)
-	n := len(data) / 2
-	m := make([]uint16, n)
-	for i := 0; i < n; i++ {
-		m[i] = uint16(data[i*2])<<8 | uint16(data[i*2+1])
+	table := func(b []byte) []uint16 {
+		m := make([]uint16, len(b)/2)
+		for i := range m {
+			m[i] = uint16(b[i*2])<<8 | uint16(b[i*2+1])
+		}
+		return m
 	}
-	return m
+	if stream.Decoded {
+		return memoized(stream, "cidtogid", table)
+	}
+	return table(data(stream))
 }
 
 // showGlyph fills one glyph (if its font is renderable) and advances tm.

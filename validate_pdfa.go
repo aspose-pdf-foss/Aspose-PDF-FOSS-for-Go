@@ -111,6 +111,7 @@ func (r *PDFAValidationReport) add(rule, msg string) {
 // intent of Aspose.PDF for .NET's Document.Validate(PdfFormat) but returns a
 // structured report instead of writing an XML log.
 func (d *Document) ValidatePDFA(format PDFAFormat) *PDFAValidationReport {
+	defer d.holdDecoded()()
 	r := &PDFAValidationReport{Format: format, Conformant: true}
 	d.pdfaCheckXMP(format, r)
 	d.pdfaCheckEncryption(r)

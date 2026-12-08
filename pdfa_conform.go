@@ -643,7 +643,7 @@ func (d *Document) cidFontUsage() map[int]map[uint16]bool {
 func (d *Document) cidSetFor(font, desc pdfDict, used map[uint16]bool) []byte {
 	var present []int
 	if s, ok := resolveRef(d.objects, desc["/FontFile2"]).(*pdfStream); ok {
-		prog, err := parseTTF(decodedStreamData(s))
+		prog, err := parseTTF(d.streamDataOnce(s))
 		if err != nil {
 			return nil
 		}
@@ -658,7 +658,7 @@ func (d *Document) cidSetFor(font, desc pdfDict, used map[uint16]bool) []byte {
 		has := func(gid int) bool {
 			return gid+1 < len(loca) && loca[gid+1] > loca[gid]
 		}
-		if cidToGID := parseCIDToGIDMap(d.objects, font["/CIDToGIDMap"]); cidToGID != nil {
+		if cidToGID := parseCIDToGIDMapData(d.objects, font["/CIDToGIDMap"], d.streamDataOnce); cidToGID != nil {
 			for cid, gid := range cidToGID {
 				if has(int(gid)) && (gid != 0 || cid == 0) {
 					present = append(present, cid)
@@ -672,7 +672,7 @@ func (d *Document) cidSetFor(font, desc pdfDict, used map[uint16]bool) []byte {
 			}
 		}
 	} else if s, ok := resolveRef(d.objects, desc["/FontFile3"]).(*pdfStream); ok {
-		prog, err := parseCFFProgram(decodedStreamData(s))
+		prog, err := parseCFFProgram(d.streamDataOnce(s))
 		if err != nil {
 			return nil
 		}
@@ -890,7 +890,7 @@ func (d *Document) pdfaCheckCIDSets(format PDFAFormat, r *PDFAValidationReport) 
 			}
 			continue
 		}
-		if want := d.cidSetFor(font, desc, used[id]); want != nil && !cidSetsEqual(decodedStreamData(s), want) {
+		if want := d.cidSetFor(font, desc, used[id]); want != nil && !cidSetsEqual(d.streamDataOnce(s), want) {
 			r.add("CIDSET_WRONG", fmt.Sprintf("font %s: /CIDSet does not match the embedded program", name))
 			return
 		}

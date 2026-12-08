@@ -344,17 +344,12 @@ func openDocumentFromBytes(data []byte) (*rawDocument, error) {
 	if err != nil {
 		return nil, err
 	}
-	xref, trailer, err := parseXRef(data, startOff)
+	budget := newOpenBudget(len(data))
+	xref, trailer, err := parseXRef(data, startOff, budget)
 	if err != nil {
 		return nil, err
 	}
-	return &rawDocument{
-		data:       data,
-		xref:       xref,
-		trailer:    trailer,
-		cache:      make(map[int]*pdfObject),
-		objStreams: make(map[int]map[int]*pdfObject),
-	}, nil
+	return newRawDocumentBudget(data, xref, trailer, budget), nil
 }
 
 // rawDocument is a parsed PDF used internally by Validate and the
@@ -377,8 +372,11 @@ type rawDocument struct {
 	encState      *encryptState
 	encryptObjNum int
 	// eager is the budget streams are decoded within while the document
-	// is opened.
+	// is opened: budget.streams, or nothing for a reader of dictionaries.
 	eager *eagerBudget
+	// budget is everything opening the document may decode; object streams
+	// are decoded within budget.structure. Nil leaves the per-stream limit.
+	budget *openBudget
 }
 
 func (d *rawDocument) getObject(num int) (*pdfObject, error) {
@@ -444,18 +442,13 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 	if !ok {
 		return nil, fmt.Errorf("object %d is not a stream", streamObjNum)
 	}
-	// Decoded here if parsing left it as stored, within maxEagerDecode: an
-	// object stream holds small objects, and one decoding to a gigabyte was
-	// decoded on open (GHSA-rjcr-8c3j-4jpm point 2).
-	data := s.Data
-	if !s.Decoded {
-		if data, err = decodeStreamLimit(s.Dict, s.Data, maxEagerDecode); err != nil {
-			// Remembered as empty: every entry naming this stream decoded it
-			// again, a few bytes of cross-reference stream each
-			// (GHSA-6246-g7hc-m9qm point 1).
-			d.objStreams[streamObjNum] = map[int]*pdfObject{}
-			return nil, fmt.Errorf("object stream %d: %w", streamObjNum, err)
-		}
+	data, err := d.objStmData(s)
+	if err != nil {
+		// Remembered as empty: every entry naming this stream decoded it
+		// again, a few bytes of cross-reference stream each
+		// (GHSA-6246-g7hc-m9qm point 1).
+		d.objStreams[streamObjNum] = map[int]*pdfObject{}
+		return nil, fmt.Errorf("object stream %d: %w", streamObjNum, err)
 	}
 	s = &pdfStream{Dict: s.Dict, Data: data, Decoded: true}
 	n := dictGetInt(s.Dict, "/N")
@@ -483,14 +476,33 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 		}
 		offsets = append(offsets, objOffset{num: oNum, offset: first + oOff})
 	}
+	// The members together are about as long as the stream, so reading them
+	// takes about one pass over it, and twice that is where the reading
+	// stops: a member is read from its offset on, wherever the next begins
+	// (a header with wrong offsets still gives the members it gets right),
+	// so one never closed took in those after it, and a header listing one
+	// offset under many numbers had the same member read, and kept, once
+	// for each.
+	room := 2*len(s.Data) + 4096
 	objs := make(map[int]*pdfObject, len(offsets))
 	for _, oo := range offsets {
 		if _, dup := objs[oo.num]; dup {
 			continue // the first entry for a number wins, as the scan did
 		}
+		if room <= 0 {
+			break
+		}
 		l := newLexer(s.Data[oo.offset:])
+		l.eager = noEagerDecode()
 		val, err := parseValue(l)
+		room -= l.pos
 		if err != nil {
+			continue
+		}
+		// A stream is never stored in an object stream (ISO 32000-1 §7.5.7).
+		// One read here was decoded outside the open budget and kept: 6.5 KB
+		// held 2.5 GB (GHSA-j4cj-9rcv-35mc point 3).
+		if _, isStream := val.(*pdfStream); isStream {
 			continue
 		}
 		objs[oo.num] = &pdfObject{Num: oo.num, Value: val}
@@ -500,6 +512,62 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 		return o, nil
 	}
 	return nil, fmt.Errorf("object %d not found in stream %d", targetNum, streamObjNum)
+}
+
+// objStmData returns an object stream's data, decoded if parsing left it as
+// stored: within maxEagerDecode, since an object stream holds small objects
+// and one decoding to a gigabyte was decoded on open (GHSA-rjcr-8c3j-4jpm
+// point 2), and within the open budget for structure, which this decoding
+// was outside of, so the budget did not bound the object streams of a file:
+// 59 KB of them took 41 GB to open (GHSA-j4cj-9rcv-35mc point 4). What it
+// decodes to is kept in the budget for the readers that come after. Every
+// object stream read, one decoded as it was parsed included, is charged to
+// the budget's packed bytes, since what it holds is parsed whole.
+func (d *rawDocument) objStmData(s *pdfStream) ([]byte, error) {
+	_, filtered := s.Dict["/Filter"]
+	ready := s.Decoded || !filtered
+	if d.budget == nil {
+		if ready {
+			return s.Data, nil
+		}
+		return decodeStreamLimit(s.Dict, s.Data, maxEagerDecode)
+	}
+	var key *byte
+	if len(s.Data) > 0 {
+		key = &s.Data[0]
+	}
+	if body, known := d.budget.bodies[key]; known && key != nil {
+		if body == nil {
+			return nil, fmt.Errorf("does not decode")
+		}
+		return body, nil
+	}
+	if ready {
+		if len(s.Data) > d.budget.packed {
+			return nil, fmt.Errorf("past the open budget")
+		}
+		d.budget.packed -= len(s.Data)
+		if key != nil {
+			d.budget.bodies[key] = s.Data
+		}
+		return s.Data, nil
+	}
+	limit := min(maxEagerDecode, d.budget.structure.left, d.budget.packed)
+	if limit <= 0 {
+		return nil, fmt.Errorf("past the open budget")
+	}
+	body, spent, err := decodeStreamSpent(s.Dict, s.Data, limit)
+	d.budget.structure.left -= spent
+	d.budget.packed -= spent
+	if err != nil {
+		body = nil
+	} else if body == nil {
+		body = []byte{}
+	}
+	if key != nil {
+		d.budget.bodies[key] = body
+	}
+	return body, err
 }
 
 func (d *rawDocument) resolve(v pdfValue) (pdfValue, error) {

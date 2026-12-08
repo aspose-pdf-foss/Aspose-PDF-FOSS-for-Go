@@ -61,7 +61,7 @@ func TestHasUnicodeCJKLatin(t *testing.T) {
 	if !gf.hasUnicode('3', uint32(cid)) {
 		t.Error("the Latin fallback gives the mapping")
 	}
-	if got := newGlyphFont(map[int]*pdfObject{}, 0, pdfDict{}); got.latin != nil {
+	if got := newGlyphFont(map[int]*pdfObject{}, 0, pdfDict{}, decodedStreamData); got.latin != nil {
 		t.Errorf("no CMap, no fallback: %v", got.latin)
 	}
 }

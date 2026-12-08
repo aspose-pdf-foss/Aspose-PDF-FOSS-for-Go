@@ -88,6 +88,7 @@ func parseArray(l *lexer) (pdfArray, error) {
 	defer l.leaveNested()
 	var arr pdfArray
 	for {
+		at := l.pos
 		tok, err := l.Next()
 		if err != nil {
 			return nil, err
@@ -97,6 +98,10 @@ func parseArray(l *lexer) (pdfArray, error) {
 		}
 		if tok.kind == tokEOF {
 			return nil, fmt.Errorf("unexpected EOF in array")
+		}
+		if endsObject(tok) {
+			l.pos = at // an array never closed ends with its object
+			break
 		}
 		v, err := parseValueFromToken(tok, l)
 		if err != nil {
@@ -149,6 +154,7 @@ func parseDictBody(l *lexer) (pdfDict, error) {
 	defer l.leaveNested()
 	d := make(pdfDict)
 	for {
+		at := l.pos
 		tok, err := l.Next()
 		if err != nil {
 			return nil, err
@@ -159,6 +165,17 @@ func parseDictBody(l *lexer) (pdfDict, error) {
 		if tok.kind == tokEOF {
 			return nil, fmt.Errorf("unexpected EOF in dict")
 		}
+		// A dictionary never closed ends with its object, keeping the entries
+		// read so far. Taken as a key that is not a name, "endobj", the header
+		// of the next object and its "<<" were skipped as key and value, so
+		// the dictionary read on through the objects after it, one level
+		// deeper at each, and a file of such objects took seconds and
+		// gigabytes to open (GHSA-j4cj-9rcv-35mc point 6). An array did the
+		// same (parseArray).
+		if endsObject(tok) {
+			l.pos = at
+			break
+		}
 		if tok.kind != tokName {
 			// A key that is not a name is skipped with the whole value it opens,
 			// and the entries after it are kept, as readers do: it used to fail
@@ -168,18 +185,44 @@ func parseDictBody(l *lexer) (pdfDict, error) {
 				continue
 			}
 			if _, err := parseValueFromToken(tok, l); err != nil {
-				return nil, fmt.Errorf("dict key %q: %w", tok.raw, err)
+				return nil, l.inContext(err, "dict key %q", tok.raw)
 			}
 			continue
 		}
 		key := string(tok.raw)
-		val, err := parseValue(l)
+		at = l.pos
+		vtok, err := l.Next()
 		if err != nil {
-			return nil, fmt.Errorf("dict value for %s: %w", key, err)
+			return nil, l.inContext(err, "dict value for %s", key)
+		}
+		if endsObject(vtok) {
+			l.pos = at // the object ends where the value should be
+			break
+		}
+		val, err := parseValueFromToken(vtok, l)
+		if err != nil {
+			return nil, l.inContext(err, "dict value for %s", key)
 		}
 		d[key] = val
 	}
 	return d, nil
+}
+
+// inContext says where in a value err arose, for the outermost levels only:
+// said at every level, a value nested to the bound made an error of a line
+// per level at each of them, two megabytes of text to refuse a kilobyte, and
+// a file of such values took seconds to open (GHSA-j4cj-9rcv-35mc).
+func (l *lexer) inContext(err error, format string, args ...any) error {
+	if l.depth > 4 {
+		return err
+	}
+	return fmt.Errorf(format+": %w", append(args, err)...)
+}
+
+// endsObject reports whether tok is a keyword no value holds: the end of the
+// object being read, or the header of the next one.
+func endsObject(tok token) bool {
+	return tok.kind == tokKeyword && (string(tok.raw) == "endobj" || string(tok.raw) == "obj")
 }
 
 // readStreamData reads raw stream bytes for the current stream. It uses a
@@ -299,6 +342,69 @@ type eagerBudget struct{ left int }
 
 func newEagerBudget() *eagerBudget { return &eagerBudget{left: maxEagerTotal} }
 
+// noEagerDecode is a budget with nothing in it: a stream parsed with it
+// stays as stored. For a reader that wants the dictionary alone.
+func noEagerDecode() *eagerBudget { return &eagerBudget{} }
+
+// openBudget is what opening one document may decode, whatever it takes to
+// open it: the file's own cross-reference table, the same counted from the
+// header, a table rebuilt from the objects found. streams is for the streams
+// decoded as they are parsed; past it they stay as stored and are decoded
+// when used. structure is for the cross-reference streams and the object
+// streams, which the objects are found through and so cannot be left for
+// later: a file whose streams used up one budget would otherwise lose its
+// objects. Each is maxEagerTotal.
+//
+// What the structure comes to is bounded by the size of the file as well,
+// since all of it is read on open: rows is the entries the cross-reference
+// streams may list, xrefRowsFloor and one for every two bytes of the file,
+// and packed the bytes of object streams that may be read, however they were
+// decoded, packedFloor and packedPerByte for every byte, up to
+// maxEagerTotal. A file is the objects it stores, so its tables and object
+// streams are not many times its size, while a crafted one of a kilobyte
+// listed twenty million entries (9 s and 9 GB to open), and 10 KB held
+// object streams of 480 MiB of digits, which parse into gigabytes (20 s).
+// Of 10,694 documents the densest has a cross-reference entry for every 20
+// bytes, and the object streams largest for their file decode to 10 times
+// its size (0.7 MB in all), 5 times in a file over a megabyte.
+//
+// Every one of these used to be decoded outside the budget, or within one of
+// its own: each cross-reference stream of a /Prev chain whole, up to
+// maxDecodedStream, each object stream up to maxEagerDecode, and a rebuilt
+// table read them all again, so a few kilobytes took seconds and gigabytes
+// to open (GHSA-j4cj-9rcv-35mc points 1, 2 and 4).
+type openBudget struct {
+	streams   *eagerBudget
+	structure *eagerBudget
+	rows      int
+	packed    int
+	// bodies holds the object streams decoded so far by their stored data
+	// (nil: one that does not decode), so a table rebuilt after the file's
+	// own failed, which reads them up to three times over, pays once.
+	bodies map[*byte][]byte
+}
+
+const (
+	packedFloor   = 16 << 20
+	packedPerByte = 32
+	xrefRowsFloor = 1 << 19
+)
+
+// newOpenBudget returns the budget for opening a file of size bytes.
+func newOpenBudget(size int) *openBudget {
+	packed := maxEagerTotal
+	if size < (packed-packedFloor)/packedPerByte {
+		packed = packedFloor + packedPerByte*size
+	}
+	return &openBudget{
+		streams:   newEagerBudget(),
+		structure: newEagerBudget(),
+		rows:      xrefRowsFloor + size/2,
+		packed:    packed,
+		bodies:    map[*byte][]byte{},
+	}
+}
+
 // decode decodes st within the budget, leaving it as stored (Decoded
 // false) when it does not fit or cannot be decoded.
 func (b *eagerBudget) decode(st *pdfStream) {
@@ -315,18 +421,17 @@ func (b *eagerBudget) decode(st *pdfStream) {
 	if limit <= 0 {
 		return
 	}
-	decoded, err := decodeStreamLimit(st.Dict, st.Data, limit)
-	if err != nil {
-		// A stream decoding past the limit cost the limit to find out: charged,
-		// so attempts on streams too large stop once the budget is spent
-		// (GHSA-6246-g7hc-m9qm point 1).
-		if b != nil && errors.Is(err, errDecodedTooLarge) {
-			b.left -= limit
-		}
-		return
-	}
+	decoded, spent, err := decodeStreamSpent(st.Dict, st.Data, limit)
+	// What decoding cost is charged whether or not it gave anything: a stream
+	// decoding past the limit cost the limit to find out, so attempts on
+	// streams too large stop once the budget is spent (GHSA-6246-g7hc-m9qm
+	// point 1), and one whose later filter fails cost what the earlier ones
+	// produced.
 	if b != nil {
-		b.left -= len(decoded)
+		b.left -= spent
+	}
+	if err != nil {
+		return
 	}
 	st.Data, st.Decoded = decoded, true
 }
@@ -338,51 +443,77 @@ func decodeStream(d pdfDict, raw []byte) ([]byte, error) {
 	return decodeStreamLimit(d, raw, maxDecodedStream)
 }
 
-// decodeStreamLimit is decodeStream refusing output past limit bytes at any
-// filter of the chain.
+// decodeStreamLimit is decodeStream refusing output past limit bytes, the
+// filters of the chain taken together.
 func decodeStreamLimit(d pdfDict, raw []byte, limit int) ([]byte, error) {
+	data, _, err := decodeStreamSpent(d, raw, limit)
+	return data, err
+}
+
+// decodeStreamSpent is decodeStreamLimit reporting what the decoding cost:
+// the bytes its filters produced, and limit when they would have passed it.
+// The limit is for the chain, not for each filter: a chain of filters each
+// just within it cost the limit once per filter, and a chain whose later
+// filter failed cost what the earlier ones produced while nothing was charged
+// for it, so any number of such streams were decoded on open
+// (GHSA-j4cj-9rcv-35mc).
+func decodeStreamSpent(d pdfDict, raw []byte, limit int) (data []byte, spent int, err error) {
+	data, spent, err = decodeStreamChain(d, raw, limit)
+	if errors.Is(err, errDecodedTooLarge) {
+		spent = limit
+	}
+	return data, spent, err
+}
+
+func decodeStreamChain(d pdfDict, raw []byte, limit int) ([]byte, int, error) {
 	filterVal, ok := d["/Filter"]
 	if !ok {
-		return raw, nil // uncompressed
+		return raw, 0, nil // uncompressed
 	}
 	// An indirect /Filter (e.g. /Filter 11 0 R) can't be resolved here — error
 	// so the stream stays raw (Decoded=false) until resolveIndirectStreamFilters
 	// materialises the reference after all objects are parsed. Returning raw
 	// with nil error would wrongly mark the stream as decoded.
 	if hasIndirectFilter(filterVal) {
-		return nil, fmt.Errorf("indirect /Filter reference")
+		return nil, 0, fmt.Errorf("indirect /Filter reference")
 	}
 	// Likewise an indirect /DecodeParms (or /DP), e.g. /DecodeParms [107 0 R]:
 	// decoding here would run with empty params (wrong /Columns, /K, /BlackIs1
 	// for CCITT) and mis-mark the stream Decoded, blocking the post-pass that
 	// would resolve the reference and decode correctly (39952.pdf).
 	if hasIndirectFilter(d["/DecodeParms"]) || hasIndirectFilter(d["/DP"]) {
-		return nil, fmt.Errorf("indirect /DecodeParms reference")
+		return nil, 0, fmt.Errorf("indirect /DecodeParms reference")
 	}
 
 	filters := toFilterList(filterVal)
 	params := toParamsList(d["/DecodeParms"], len(filters))
 
-	data := raw
+	data, spent := raw, 0
 	for i, f := range filters {
 		var err error
+		room := limit - spent
+		if room <= 0 {
+			return nil, spent, errDecodedTooLarge
+		}
 		if f == "/CCITTFaxDecode" || f == "/CCF" {
-			data, err = ccittFilter(data, params[i], d, limit)
+			data, err = ccittFilter(data, params[i], d, room)
 			if err != nil {
-				return nil, err
+				return nil, spent, err
 			}
+			spent += len(data)
 			continue
 		}
 		if f == "/LZWDecode" || f == "/LZW" {
 			// Handled here rather than in applyFilter because /EarlyChange
 			// lives in DecodeParms; the predictor block below still applies.
-			data, err = lzwDecodeLimit(data, lzwEarlyChange(params[i]), limit)
+			data, err = lzwDecodeLimit(data, lzwEarlyChange(params[i]), room)
 		} else {
-			data, err = applyFilterLimit(f, data, limit)
+			data, err = applyFilterLimit(f, data, room)
 		}
 		if err != nil {
-			return nil, err
+			return nil, spent, err
 		}
+		spent += len(data)
 		if params[i] != nil {
 			predictor := dictGetInt(params[i], "/Predictor")
 			if predictor >= 10 { // PNG predictor
@@ -402,7 +533,7 @@ func decodeStreamLimit(d pdfDict, raw []byte, limit int) ([]byte, error) {
 				// (/Columns -2 divided by zero) are refused (GHSA-rfwg-
 				// hxcj-7pp5 point 6).
 				if columns < 1 || columns > 1<<24 || colors < 1 || colors > 32 || bpcP < 1 || bpcP > 16 {
-					return nil, fmt.Errorf("PNG predictor: /Columns %d /Colors %d /BitsPerComponent %d out of range", columns, colors, bpcP)
+					return nil, spent, fmt.Errorf("PNG predictor: /Columns %d /Colors %d /BitsPerComponent %d out of range", columns, colors, bpcP)
 				}
 				rowBytes := (columns*colors*bpcP + 7) / 8
 				bpp := colors * bpcP / 8
@@ -411,12 +542,12 @@ func decodeStreamLimit(d pdfDict, raw []byte, limit int) ([]byte, error) {
 				}
 				data, err = applyPNGPredictor(data, rowBytes, bpp)
 				if err != nil {
-					return nil, err
+					return nil, spent, err
 				}
 			}
 		}
 	}
-	return data, nil
+	return data, spent, nil
 }
 
 // toParamsList returns a slice of DecodeParms dicts (one per filter).

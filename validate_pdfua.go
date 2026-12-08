@@ -45,6 +45,7 @@ func (r *PDFUAValidationReport) add(rule, msg string) {
 // as PAC or veraPDF for final sign-off). Mirrors the
 // intent of Aspose.PDF for .NET's Document.Validate(PdfFormat.PDF_UA_1).
 func (d *Document) ValidatePDFUA() *PDFUAValidationReport {
+	defer d.holdDecoded()()
 	r := &PDFUAValidationReport{Conformant: true}
 	d.uaCheckTagged(r)
 	d.uaCheckLang(r)

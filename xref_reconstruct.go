@@ -32,8 +32,8 @@ func isAlphaNum(b byte) bool {
 // Objects stored inside object streams have no header of their own; they are
 // found by reading the header of every /Type /ObjStm stream the scan finds
 // (recoverObjectStreamMembers), so a file whose catalog or page tree lives
-// only there still opens with its pages.
-func reconstructXRef(data []byte, trailerSynthesised *bool) (*xrefTable, pdfDict, error) {
+// only there still opens with its pages. What that decodes is within budget.
+func reconstructXRef(data []byte, trailerSynthesised *bool, budget *openBudget) (*xrefTable, pdfDict, error) {
 	table := &xrefTable{entries: map[int]xrefEntry{}}
 	for _, loc := range objHeaderRE.FindAllSubmatchIndex(data, -1) {
 		start := loc[0]
@@ -55,9 +55,9 @@ func reconstructXRef(data []byte, trailerSynthesised *bool) (*xrefTable, pdfDict
 	if len(table.entries) == 0 {
 		return nil, nil, fmt.Errorf("reconstruct xref: no objects found")
 	}
-	recoverObjectStreamMembers(data, table)
+	recoverObjectStreamMembers(data, table, budget)
 
-	trailer, synthesised := reconstructTrailer(data, table)
+	trailer, synthesised := reconstructTrailer(data, table, budget)
 	if synthesised {
 		*trailerSynthesised = true
 	}
@@ -77,10 +77,12 @@ func reconstructXRef(data []byte, trailerSynthesised *bool) (*xrefTable, pdfDict
 // stream mentions are taken from the object streams' own headers, but only
 // where the scan found no header: an object stream may hold an old revision of
 // an object written again at the top level, and lie later in the file than it.
-// Each object stream decodes within maxEagerDecode, all of them within
-// maxEagerTotal.
-func recoverObjectStreamMembers(data []byte, table *xrefTable) {
-	raw := newRawDocument(data, table, pdfDict{})
+// Each object stream decodes within maxEagerDecode, and they and the
+// cross-reference streams within the open budget for structure: every object
+// with /XRef in its first bytes was read as a cross-reference stream outside
+// any budget (GHSA-j4cj-9rcv-35mc point 2).
+func recoverObjectStreamMembers(data []byte, table *xrefTable, budget *openBudget) {
+	raw := dictionaryReader(data, table, budget)
 	var objStms, xrefs []int
 	for num, e := range table.entries {
 		head := data[e.Offset:min(len(data), int(e.Offset)+512)]
@@ -104,7 +106,7 @@ func recoverObjectStreamMembers(data []byte, table *xrefTable) {
 	for _, num := range xrefs {
 		pos := table.entries[num].Offset
 		xt := newXrefTable()
-		if _, err := parseXRefStream(data, pos, xt); err != nil {
+		if _, err := parseXRefStream(data, pos, xt, budget); err != nil {
 			continue
 		}
 		for m, e := range xt.entries {
@@ -118,7 +120,6 @@ func recoverObjectStreamMembers(data []byte, table *xrefTable) {
 	}
 
 	members := map[int]int{}
-	budget := maxEagerTotal
 	for _, num := range objStms {
 		obj, err := raw.getObject(num)
 		if err != nil {
@@ -128,15 +129,9 @@ func recoverObjectStreamMembers(data []byte, table *xrefTable) {
 		if !ok || dictGetName(st.Dict, "/Type") != "/ObjStm" {
 			continue
 		}
-		body := st.Data
-		if !st.Decoded {
-			if budget <= 0 {
-				break
-			}
-			if body, err = decodeStreamLimit(st.Dict, st.Data, min(maxEagerDecode, budget)); err != nil {
-				continue
-			}
-			budget -= len(body)
+		body, err := raw.objStmData(st)
+		if err != nil {
+			continue
 		}
 		n, first := dictGetInt(st.Dict, "/N"), dictGetInt(st.Dict, "/First")
 		if n <= 0 || first <= 0 || first > len(body) {
@@ -201,8 +196,8 @@ func recoverObjectStreamMembers(data []byte, table *xrefTable) {
 // encrypted file as if it were plain, without checking a password. Without
 // /ID the RC4/AES-128 handlers then fail, which is the right outcome for a
 // file this damaged.
-func reconstructTrailer(data []byte, table *xrefTable) (pdfDict, bool) {
-	raw := newRawDocument(data, table, pdfDict{})
+func reconstructTrailer(data []byte, table *xrefTable, budget *openBudget) (pdfDict, bool) {
+	raw := dictionaryReader(data, table, budget)
 	// Deterministic scan order so the result is stable: the numbers found,
 	// sorted. Counting up to the largest took seconds for one object
 	// numbered two billion, and never ended for one numbered MaxInt64
@@ -263,6 +258,16 @@ func reconstructTrailer(data []byte, table *xrefTable) (pdfDict, bool) {
 		trailer["/Encrypt"] = pdfRef{Num: encrypt}
 	}
 	return trailer, synthesised
+}
+
+// dictionaryReader reads a file's objects for their dictionaries: streams
+// stay as stored, which costs nothing, and object streams are decoded within
+// budget. Rebuilding a table read every object twice this way, decoding each
+// stream within a budget of its own each time.
+func dictionaryReader(data []byte, table *xrefTable, budget *openBudget) *rawDocument {
+	raw := newRawDocumentBudget(data, table, pdfDict{}, budget)
+	raw.eager = noEagerDecode()
+	return raw
 }
 
 // isSecurityHandlerDict reports whether d looks like an /Encrypt
