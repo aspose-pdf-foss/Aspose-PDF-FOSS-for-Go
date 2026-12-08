@@ -105,6 +105,7 @@ func DefaultOptimizationOptions() OptimizationOptions {
 // the already-dead ones are noticed, since nothing later in this method
 // can make a genuinely unreachable object reachable again.
 func (d *Document) Optimize(opts OptimizationOptions) (OptimizationResult, error) {
+	defer d.holdDecoded().release()
 	var res OptimizationResult
 	if opts.RemoveUnusedObjects {
 		res.RemovedObjects += d.RemoveUnusedObjects()

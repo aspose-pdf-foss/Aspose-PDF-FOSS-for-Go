@@ -146,6 +146,7 @@ func (d *Document) unembedFonts() int {
 // since, unlike SubsetFonts, it can change how the document actually looks
 // in a viewer that substitutes a different Arial/Times/Courier clone.
 func (d *Document) UnembedFonts() (int, error) {
+	defer d.holdDecoded().release()
 	n := d.unembedFonts()
 	if n > 0 {
 		d.RemoveUnusedObjects()

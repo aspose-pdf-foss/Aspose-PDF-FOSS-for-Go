@@ -34,6 +34,7 @@ import (
 // A document whose output intent is CMYK needs none of this and would stop
 // conforming, so it is refused with an error.
 func (d *Document) ConvertDeviceCMYKToRGB() error {
+	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {
 		return err

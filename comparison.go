@@ -122,6 +122,8 @@ func lastComparisonOption(opts []ComparisonOptions) ComparisonOptions {
 // ComparePages compares the text of two pages and returns the differences in
 // reading order. Mirrors Aspose.PDF for .NET's TextPdfComparer.ComparePages.
 func ComparePages(p1, p2 *Page, opts ...ComparisonOptions) ([]DiffOperation, error) {
+	defer p1.holdDecoded().release()
+	defer p2.holdDecoded().release()
 	if p1 == nil || p2 == nil {
 		return nil, errors.New("ComparePages: nil page")
 	}
@@ -315,6 +317,8 @@ func (r *ComparisonResult) Statistics() ComparisonStatistics {
 // reported wholly inserted or wholly deleted. Mirrors Aspose.PDF for .NET's
 // TextPdfComparer.CompareDocumentsPageByPage.
 func CompareDocumentsPageByPage(d1, d2 *Document, opts ...ComparisonOptions) (*ComparisonResult, error) {
+	defer d1.holdDecoded().release()
+	defer d2.holdDecoded().release()
 	if d1 == nil || d2 == nil {
 		return nil, errors.New("CompareDocumentsPageByPage: nil document")
 	}
@@ -348,6 +352,8 @@ func CompareDocumentsPageByPage(d1, d2 *Document, opts ...ComparisonOptions) (*C
 // content that moved across a page boundary reads as unchanged. Mirrors
 // Aspose.PDF for .NET's TextPdfComparer.CompareFlatDocuments.
 func CompareFlatDocuments(d1, d2 *Document, opts ...ComparisonOptions) (*ComparisonResult, error) {
+	defer d1.holdDecoded().release()
+	defer d2.holdDecoded().release()
 	if d1 == nil || d2 == nil {
 		return nil, errors.New("CompareFlatDocuments: nil document")
 	}

@@ -134,6 +134,7 @@ type HiddenDataSanitizationResult struct {
 // rasterized in place before the failing one) — mirroring
 // FlattenTransparency's own partial-progress-on-error convention.
 func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanitizationResult, error) {
+	defer d.holdDecoded().release()
 	var res HiddenDataSanitizationResult
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {

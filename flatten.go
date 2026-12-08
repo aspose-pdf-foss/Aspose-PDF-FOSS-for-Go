@@ -12,6 +12,7 @@ import "fmt"
 // Annotations are not affected here — flatten those via a page's
 // AnnotationCollection.Flatten or an individual Annotation.Flatten.
 func (d *Document) Flatten() error {
+	defer d.holdDecoded().release()
 	return d.Form().Flatten()
 }
 

@@ -85,6 +85,7 @@ type TextMatchSegment struct {
 // has a segment per line. An empty query, or an invalid regular expression,
 // returns an error.
 func (p *Page) SearchText(query string, opts ...SearchOptions) ([]TextMatch, error) {
+	defer p.holdDecoded().release()
 	opt := lastSearchOption(opts)
 	re, err := compileSearch(query, opt)
 	if err != nil {
@@ -116,6 +117,7 @@ func (p *Page) SearchText(query string, opts ...SearchOptions) ([]TextMatch, err
 // regular expression here also matches across pages, the last line of one
 // page joined to the first of the next by "\n", with a segment per line.
 func (d *Document) SearchText(query string, opts ...SearchOptions) ([]TextMatch, error) {
+	defer d.holdDecoded().release()
 	opt := lastSearchOption(opts)
 	re, err := compileSearch(query, opt)
 	if err != nil {

@@ -176,6 +176,7 @@ func absorbedCellRuns(cell *AbsorbedCell) []docRun {
 
 // Visit runs table detection on the page, replacing the absorber's TableList.
 func (ta *TableAbsorber) Visit(p *Page) error {
+	defer p.holdDecoded().release()
 	ta.tables = nil
 	hRules, vRules, fills := pageRules(p)
 

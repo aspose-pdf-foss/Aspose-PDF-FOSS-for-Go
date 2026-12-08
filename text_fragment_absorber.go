@@ -135,6 +135,7 @@ func (a *TextFragmentAbsorber) Remove(f *TextFragment) error {
 // Visit finds the phrase on page p, replacing the fragments found before. It
 // applies the document's pending text edits first and returns their error.
 func (a *TextFragmentAbsorber) Visit(p *Page) error {
+	defer p.holdDecoded().release()
 	if p == nil {
 		return fmt.Errorf("text fragment absorber: nil page")
 	}
@@ -148,6 +149,7 @@ func (a *TextFragmentAbsorber) Visit(p *Page) error {
 // match across pages), replacing the fragments found before. It applies the
 // document's pending text edits first and returns their error.
 func (a *TextFragmentAbsorber) VisitDocument(d *Document) error {
+	defer d.holdDecoded().release()
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}

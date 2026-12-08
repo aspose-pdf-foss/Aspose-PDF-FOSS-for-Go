@@ -471,7 +471,7 @@ func (d *Document) fixTrueTypeEncodings() {
 		if !ok {
 			continue
 		}
-		data := d.streamDataOnce(program)
+		data := decodedStreamData(program)
 		if dictGetInt(descriptor, "/Flags")&4 != 0 {
 			if ttfCmapCount(data) <= 1 {
 				continue

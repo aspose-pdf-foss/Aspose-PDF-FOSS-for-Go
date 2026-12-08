@@ -161,6 +161,7 @@ func tiffStrip(m image.Image, compress bool) ([]byte, int, int) {
 
 // RenderTIFF renders the page and writes it as a single-page Deflate TIFF.
 func (p *Page) RenderTIFF(w io.Writer, opts RenderOptions) error {
+	defer p.holdDecoded().release()
 	img, err := p.RenderImage(opts)
 	if err != nil {
 		return err

@@ -72,6 +72,7 @@ func (d *Document) SaveXlsx(path string, opts ...XlsxSaveOptions) error {
 
 // WriteXlsx writes the document as an Excel (.xlsx) workbook to w.
 func (d *Document) WriteXlsx(w io.Writer, opts ...XlsxSaveOptions) error {
+	defer d.holdDecoded().release()
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}

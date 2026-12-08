@@ -86,6 +86,7 @@ func (img *Image) WriteTo(w io.Writer) (int64, error) {
 
 // ExtractImages returns images from all pages (one slice per page).
 func (d *Document) ExtractImages() ([][]Image, error) {
+	defer d.holdDecoded().release()
 	pages := d.Pages()
 	result := make([][]Image, len(pages))
 	for i, p := range pages {
@@ -100,6 +101,7 @@ func (d *Document) ExtractImages() ([][]Image, error) {
 
 // ExtractImages returns all images found on the page.
 func (p *Page) ExtractImages() ([]Image, error) {
+	defer p.holdDecoded().release()
 	infos, err := p.ImageInfos()
 	if err != nil {
 		return nil, err
@@ -129,6 +131,7 @@ func imageTooLarge(w, h int) bool {
 
 // Extract decodes the image and returns the full Image with pixel data.
 func (info *ImageInfo) Extract() (*Image, error) {
+	defer info.page.holdDecoded().release()
 	return info.extract(false)
 }
 
@@ -312,7 +315,7 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		rawPixels = stream.Data
 	} else {
 		var err error
-		rawPixels, err = decodeStream(stream.Dict, stream.Data)
+		rawPixels, err = decodeStreamOnce(stream)
 		if err != nil {
 			return nil, err
 		}
@@ -517,7 +520,7 @@ func decodeStencilMask(objects map[int]*pdfObject, maskVal pdfValue) (alpha []by
 			bits = stream.Data
 		} else {
 			var err error
-			bits, err = decodeStream(stream.Dict, stream.Data)
+			bits, err = decodeStreamOnce(stream)
 			if err != nil {
 				return nil, 0, 0, false
 			}
@@ -742,7 +745,7 @@ func decodeSoftMaskData(objects map[int]*pdfObject, smaskVal pdfValue) (alpha []
 			data = stream.Data
 		} else {
 			var err error
-			data, err = decodeStream(stream.Dict, stream.Data)
+			data, err = decodeStreamOnce(stream)
 			if err != nil {
 				return nil, 0, 0, false
 			}
@@ -920,7 +923,7 @@ func resolveIndexedPalette(objects map[int]*pdfObject, d pdfDict) ([]byte, int) 
 		if v.Decoded {
 			palette = v.Data
 		} else {
-			decoded, err := decodeStream(v.Dict, v.Data)
+			decoded, err := decodeStreamOnce(v)
 			if err == nil {
 				palette = decoded
 			}
@@ -1201,6 +1204,7 @@ func formXObjectImageInfos(objects map[int]*pdfObject, resources pdfDict, name s
 
 // ImageInfos returns metadata for all images found on the page without decoding pixel data.
 func (p *Page) ImageInfos() ([]ImageInfo, error) {
+	defer p.holdDecoded().release()
 	data, err := p.contentStreams()
 	if err != nil {
 		return nil, err
@@ -1224,6 +1228,7 @@ func (p *Page) ImageInfos() ([]ImageInfo, error) {
 
 // ImageInfos returns image metadata for all pages (one slice per page) without decoding pixel data.
 func (d *Document) ImageInfos() ([][]ImageInfo, error) {
+	defer d.holdDecoded().release()
 	pages := d.Pages()
 	result := make([][]ImageInfo, len(pages))
 	for i, p := range pages {

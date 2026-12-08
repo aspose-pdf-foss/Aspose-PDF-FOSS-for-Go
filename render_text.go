@@ -324,26 +324,10 @@ func cjkASCIIFallback(cm *cidCMap, cidToUni map[uint16]rune) map[uint16]rune {
 	return m
 }
 
-// decodedStreamData returns a stream's content with its filters applied.
-func decodedStreamData(s *pdfStream) []byte {
-	if s.Decoded {
-		return s.Data
-	}
-	if out, err := decodeStream(s.Dict, s.Data); err == nil {
-		return out
-	}
-	return s.Data
-}
-
 // parseCIDToGIDMap returns the CID→GID table, or nil for /Identity (or absent).
-func parseCIDToGIDMap(objects map[int]*pdfObject, v pdfValue) []uint16 {
-	return parseCIDToGIDMapData(objects, v, decodedStreamData)
-}
-
-// parseCIDToGIDMapData is parseCIDToGIDMap reading the stream through data.
 // The table of a stream decoded at open is made once for the fonts sharing
 // it, which only read it: each had a copy of its own.
-func parseCIDToGIDMapData(objects map[int]*pdfObject, v pdfValue, data func(*pdfStream) []byte) []uint16 {
+func parseCIDToGIDMap(objects map[int]*pdfObject, v pdfValue) []uint16 {
 	stream, ok := resolveRef(objects, v).(*pdfStream)
 	if !ok {
 		return nil // /Identity or absent → GID = CID
@@ -358,7 +342,7 @@ func parseCIDToGIDMapData(objects map[int]*pdfObject, v pdfValue, data func(*pdf
 	if stream.Decoded {
 		return memoized(stream, "cidtogid", table)
 	}
-	return table(data(stream))
+	return table(decodedStreamData(stream))
 }
 
 // showGlyph fills one glyph (if its font is renderable) and advances tm.

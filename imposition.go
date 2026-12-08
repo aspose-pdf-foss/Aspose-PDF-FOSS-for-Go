@@ -354,6 +354,7 @@ func (result *Document) importGraph(srcObjects map[int]*pdfObject, root pdfValue
 			continue // copied on a previous page
 		}
 		result.objects[newID] = &pdfObject{Num: newID, Value: importRefs(deepCopyValue(deps[oldID].Value), idMap)}
+		result.ownStream(result.objects[newID].Value)
 	}
 	return importRefs(deepCopyValue(root), idMap)
 }

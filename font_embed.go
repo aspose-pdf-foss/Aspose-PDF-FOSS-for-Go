@@ -424,6 +424,7 @@ func embedCFFFont(d *Document, f *ttfFont) int {
 // KB, since only the used outlines survive. Mirrors the post-processing
 // shape of (*Document).OptimizeImages.
 func (d *Document) SubsetFonts() (int, error) {
+	defer d.holdDecoded().release()
 	count := 0
 	for _, ef := range d.embeddedFonts {
 		// A font RemoveUnusedObjects deleted has no objects to subset: reading

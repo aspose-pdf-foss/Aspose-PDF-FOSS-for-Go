@@ -47,6 +47,7 @@ func intersectRects(a, b Rectangle) Rectangle {
 // renderer does not yet support is skipped rather than erroring, so a page
 // always produces an image.
 func (p *Page) RenderImage(opts RenderOptions) (image.Image, error) {
+	defer p.holdDecoded().release()
 	if err := p.doc.ApplyTextChanges(); err != nil {
 		return nil, err
 	}
@@ -106,6 +107,7 @@ func (p *Page) renderImage(opts RenderOptions, suppressText, hideFormWidgets, sk
 
 // RenderPNG renders the page and writes it as PNG.
 func (p *Page) RenderPNG(w io.Writer, opts RenderOptions) error {
+	defer p.holdDecoded().release()
 	img, err := p.RenderImage(opts)
 	if err != nil {
 		return err
@@ -116,6 +118,7 @@ func (p *Page) RenderPNG(w io.Writer, opts RenderOptions) error {
 // RenderJPEG renders the page and writes it as JPEG. quality is 1..100;
 // values outside that range use 90.
 func (p *Page) RenderJPEG(w io.Writer, opts RenderOptions, quality int) error {
+	defer p.holdDecoded().release()
 	img, err := p.RenderImage(opts)
 	if err != nil {
 		return err
@@ -128,6 +131,7 @@ func (p *Page) RenderJPEG(w io.Writer, opts RenderOptions, quality int) error {
 
 // RenderGIF renders the page and writes it as GIF (256 colours, quantized).
 func (p *Page) RenderGIF(w io.Writer, opts RenderOptions) error {
+	defer p.holdDecoded().release()
 	img, err := p.RenderImage(opts)
 	if err != nil {
 		return err
@@ -137,6 +141,7 @@ func (p *Page) RenderGIF(w io.Writer, opts RenderOptions) error {
 
 // RenderImage renders the 1-based page number to an image.
 func (d *Document) RenderImage(pageNum int, opts RenderOptions) (image.Image, error) {
+	defer d.holdDecoded().release()
 	p, err := d.Page(pageNum)
 	if err != nil {
 		return nil, err

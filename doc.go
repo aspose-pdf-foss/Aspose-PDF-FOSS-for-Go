@@ -481,7 +481,7 @@ func deepCopyDepth(v pdfValue, depth int) pdfValue {
 			nd[k] = deepCopyDepth(dv, depth+1)
 		}
 		data := append([]byte(nil), val.Data...)
-		return &pdfStream{Dict: nd, Data: data, Decoded: val.Decoded}
+		return &pdfStream{Dict: nd, Data: data, Decoded: val.Decoded, lazy: val.lazy}
 	case pdfHexString:
 		return append(pdfHexString(nil), val...)
 	case pdfRef, pdfDirectRef, pdfName, pdfNull, int, float64, bool:
@@ -546,7 +546,7 @@ func remapRefs(v pdfValue, idMap map[int]int, nullMissing bool) pdfValue {
 			nd[k] = remapRefs(dv, idMap, nullMissing)
 		}
 		data := append([]byte(nil), val.Data...)
-		return &pdfStream{Dict: nd, Data: data, Decoded: val.Decoded}
+		return &pdfStream{Dict: nd, Data: data, Decoded: val.Decoded, lazy: val.lazy}
 	}
 	return v
 }

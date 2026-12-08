@@ -27,6 +27,7 @@ import (
 // up-front; ApplyRedactions has best-effort semantics and may leave
 // partial state on failure.
 func (d *Document) ValidateRedactions() error {
+	defer d.holdDecoded().release()
 	for _, page := range d.Pages() {
 		if !pageHasRedact(page) {
 			continue
@@ -296,6 +297,7 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // Best-effort semantics: partial state on failure. Call
 // ValidateRedactions first to surface problems before mutating.
 func (d *Document) ApplyRedactions() error {
+	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {
 		return err

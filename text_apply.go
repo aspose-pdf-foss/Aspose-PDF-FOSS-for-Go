@@ -60,6 +60,7 @@ import (
 // are the page's and stay. A document carrying a revision appended in memory
 // (AddValidationInfo) is written as it is, so edits to it are refused too.
 func (d *Document) ApplyTextChanges() error {
+	defer d.holdDecoded().release()
 	var plans []*textEditPlan
 	var fonts *replaceFonts
 	// Planning may embed a fallback font; a refusal takes it out again, so

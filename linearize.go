@@ -525,7 +525,7 @@ func rewriteToLin(v pdfValue, oldToLin func(int) int, newToLin map[int]int) pdfV
 		for k, dv := range val.Dict {
 			nd[k] = rewriteToLin(dv, oldToLin, newToLin)
 		}
-		return &pdfStream{Dict: nd, Data: append([]byte(nil), val.Data...), Decoded: val.Decoded}
+		return &pdfStream{Dict: nd, Data: append([]byte(nil), val.Data...), Decoded: val.Decoded, lazy: val.lazy}
 	case pdfRef:
 		linNum := oldToLin(val.Num)
 		if linNum == 0 {
