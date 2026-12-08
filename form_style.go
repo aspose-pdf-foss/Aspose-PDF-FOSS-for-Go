@@ -318,7 +318,7 @@ func (f *Form) ensureFont(font Font) (string, error) {
 
 	resName := newFontResourceName(font, fonts)
 	if ef, ok := font.(*embeddedFont); ok {
-		fonts["/"+resName] = pdfRef{Num: ef.fontObjectID}
+		fonts["/"+resName] = pdfRef{Num: ef.objectID()}
 	} else {
 		fontDict := pdfDict{
 			"/Type":     pdfName("/Font"),

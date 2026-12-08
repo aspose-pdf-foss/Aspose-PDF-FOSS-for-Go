@@ -616,7 +616,7 @@ func (d *Document) removeUnused(keepSessionFonts bool) int {
 	reachable := collectReachableIDs(d.objects, d.pages)
 	if keepSessionFonts {
 		for _, ef := range d.embeddedFonts {
-			if ef != nil {
+			if ef != nil && ef.present() {
 				markReachable(d.objects, pdfRef{Num: ef.fontObjectID}, reachable)
 			}
 		}
@@ -633,6 +633,14 @@ func (d *Document) removeUnused(keepSessionFonts bool) int {
 		if !reachable[id] {
 			delete(d.objects, id)
 			removed++
+		}
+	}
+	// A session font deleted here is embedded again by the next text drawn
+	// with it (embeddedFont.objectID); the glyphs recorded for it were drawn
+	// on pages that are gone.
+	for _, ef := range d.embeddedFonts {
+		if ef != nil && !ef.present() {
+			ef.forget()
 		}
 	}
 	return removed

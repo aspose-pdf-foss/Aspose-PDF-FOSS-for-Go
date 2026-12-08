@@ -145,11 +145,16 @@ func (d *Document) ClearXMP() {
 	}
 }
 
-// SyncInfoToXMP builds an XMP packet from the document's current /Info
-// dictionary and installs it, so the two metadata stores agree (ISO
-// 32000-1 §14.3.2 recommends consistency when both are present). Info
-// Title/Author/Subject/Keywords/Creator/Producer/dates map to the
-// corresponding XMP properties. No-op-safe when /Info is absent.
+// SyncInfoToXMP writes the document's current /Info dictionary into its XMP
+// packet, so the two metadata stores agree (ISO 32000-1 §14.3.2 recommends
+// consistency when both are present). Info Title/Author/Subject/Keywords/
+// Creator/Producer/dates replace the corresponding XMP properties, a property
+// whose /Info entry is absent being removed. The rest of an existing packet
+// stays: xmp:MetadataDate, the properties of other schemas, the PDF/A
+// identification and extension schemas (the packet was rebuilt from /Info
+// alone, so a PDF/A document lost its pdfaid, GitHub issue #32), and a
+// pdf:Keywords it carries follows /Info's Keywords. A packet that does not
+// parse is replaced. No-op-safe when /Info is absent.
 func (d *Document) SyncInfoToXMP() error {
 	meta, _ := d.Info()
 	x := XMPMetadata{
@@ -166,7 +171,38 @@ func (d *Document) SyncInfoToXMP() error {
 	if meta.Keywords != "" {
 		x.Keywords = splitKeywords(meta.Keywords)
 	}
-	return d.SetXMP(x)
+	raw, _ := d.XMPRaw()
+	old, err := parseXMP(raw)
+	if len(raw) == 0 || err != nil {
+		return d.SetXMP(x)
+	}
+	// Extension schemas travel as whole blocks, as in ConvertToPDFA: read as
+	// loose properties they would not be schemas any more.
+	extensions, _ := xmpExtensionBlocks(string(raw))
+	x.MetadataDate = old.MetadataDate
+	for _, p := range old.Custom {
+		switch {
+		case p.Namespace == nsPDF && p.Name == "Keywords":
+			if meta.Keywords != "" {
+				p.Value = meta.Keywords
+				x.Custom = append(x.Custom, p)
+			}
+		case strings.HasPrefix(p.Namespace, nsPDFAPrefix) && p.Prefix != "pdfaid":
+		default:
+			x.Custom = append(x.Custom, p)
+		}
+	}
+	x.Custom = preferExtensionSchemaPrefixes(x.Custom, extensions)
+	if err := d.SetXMP(x); err != nil {
+		return err
+	}
+	if len(extensions) == 0 {
+		return nil
+	}
+	if raw, err = d.XMPRaw(); err != nil {
+		return err
+	}
+	return d.SetXMPRaw([]byte(insertXMPDescriptions(string(raw), extensions)))
 }
 
 // splitKeywords splits an /Info Keywords string on commas or semicolons

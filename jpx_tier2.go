@@ -364,18 +364,21 @@ func newJPXPacketIterator(ctx *jpxContext) *jpxPacketIterator {
 
 func jpxParseTilePackets(ctx *jpxContext, data []byte, offset, dataLength int) int {
 	position := 0
-	var buffer, bufferSize int
+	// The bit buffer is 32 bits wide whatever the size of int: masked as an
+	// int it did not compile for 32-bit targets (GitHub issue #32).
+	var buffer uint32
+	var bufferSize int
 	skipNextBit := false
 	readBits := func(count int) int {
 		for bufferSize < count {
-			b := int(data[offset+position])
+			b := uint32(data[offset+position])
 			position++
 			if skipNextBit {
-				buffer = (buffer<<7 | b) & 0xffffffff
+				buffer = buffer<<7 | b
 				bufferSize += 7
 				skipNextBit = false
 			} else {
-				buffer = (buffer<<8 | b) & 0xffffffff
+				buffer = buffer<<8 | b
 				bufferSize += 8
 			}
 			if b == 0xff {
@@ -383,7 +386,7 @@ func jpxParseTilePackets(ctx *jpxContext, data []byte, offset, dataLength int) i
 			}
 		}
 		bufferSize -= count
-		return (buffer >> uint(bufferSize)) & ((1 << uint(count)) - 1)
+		return int((buffer >> uint(bufferSize)) & (1<<uint(count) - 1))
 	}
 	alignToByte := func() {
 		bufferSize = 0

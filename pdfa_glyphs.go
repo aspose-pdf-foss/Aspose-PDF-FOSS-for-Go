@@ -932,17 +932,18 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 			if err != nil {
 				return
 			}
+			// The numbers of every part with limits, not of part 1 alone: parts 2
+			// and 3 keep the integer range (ISO 19005-2 §6.1.13), and a line drawn
+			// to x = 3e9 was called conformant (GitHub issue #32). number checks a
+			// string's length as well.
 			for _, op := range ops {
 				for _, v := range op.Operands {
-					if format.part() == 1 {
-						number(v)
-					}
-					if a, ok := v.(pdfArray); ok { // a TJ array's strings
+					if a, ok := v.(pdfArray); ok { // a TJ array's strings and numbers, a dash array
 						for _, e := range a {
-							str(e)
+							number(e)
 						}
 					} else {
-						str(v)
+						number(v)
 					}
 				}
 			}

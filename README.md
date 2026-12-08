@@ -99,7 +99,7 @@ flowchart TD
   dictionary round-trips through `Document.Info()`/`SetInfo()`/`ClearInfo()` and a `DocumentInfo`
   struct, distinct from the XMP metadata packet available via
   `Document.XMP()`/`SetXMP()`/`ClearXMP()` (backed by the `/Catalog/Metadata` stream, with a raw
-  `XMPRaw()`/`SetXMPRaw()` escape hatch and `SyncInfoToXMP()` to mirror `/Info` into XMP); and the
+  `XMPRaw()`/`SetXMPRaw()` escape hatch and `SyncInfoToXMP()` to mirror `/Info` into XMP, keeping the rest of the packet); and the
   `/PageLabels` numbering tree is written with `Document.SetPageLabels` (roman/decimal/alphabetic
   styles, prefix, and start value per range) and read back per-page via `Page.Label()`.
   `Document.Version()`/`SetVersion()` read and choose the PDF version (saving never lowers it),
