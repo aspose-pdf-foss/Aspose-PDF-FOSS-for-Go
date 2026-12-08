@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -102,7 +103,7 @@ func TestFormWorkBudgetKeepsOrdinaryForms(t *testing.T) {
 
 func TestFormWorkBudgetSpend(t *testing.T) {
 	var unlimited *formWorkBudget
-	if !unlimited.spend(1<<40) || unlimited.exhausted() {
+	if !unlimited.spend(math.MaxInt) || unlimited.exhausted() {
 		t.Error("a nil budget is unlimited")
 	}
 	b := &formWorkBudget{left: 10}

@@ -69,8 +69,8 @@ func TestDeviceMatrixClampsHugeBoxes(t *testing.T) {
 	}
 	// Where a float converts to the largest int (arm64), the product of the two
 	// sides wraps; it must not pass for that.
-	for _, wh := range [][2]int{{math.MaxInt64, 100}, {math.MaxInt64, math.MaxInt64}, {1 << 32, 1 << 32}} {
-		if checkCanvas(wh[0], wh[1], "render") == nil {
+	for _, wh := range [][2]int64{{math.MaxInt64, 100}, {math.MaxInt64, math.MaxInt64}, {1 << 32, 1 << 32}} {
+		if checkCanvas(int(wh[0]), int(wh[1]), "render") == nil {
 			t.Errorf("%dx%d passed", wh[0], wh[1])
 		}
 	}

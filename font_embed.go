@@ -317,7 +317,7 @@ func writeToUnicodeCMap(entries []toUnicodeEntry) *pdfStream {
 // reference stays valid.
 func (d *Document) refreshShapedText() {
 	for _, ef := range d.embeddedFonts {
-		if ef == nil || !ef.textDirty {
+		if ef == nil || !ef.textDirty || !ef.present() {
 			continue
 		}
 		if type0, ok := d.objects[ef.fontObjectID].Value.(pdfDict); ok {
@@ -426,7 +426,10 @@ func embedCFFFont(d *Document, f *ttfFont) int {
 func (d *Document) SubsetFonts() (int, error) {
 	count := 0
 	for _, ef := range d.embeddedFonts {
-		if ef == nil || len(ef.usedGlyphs) == 0 {
+		// A font RemoveUnusedObjects deleted has no objects to subset: reading
+		// them crashed Optimize, whose first pass is that removal (GitHub
+		// issue #32).
+		if ef == nil || len(ef.usedGlyphs) == 0 || !ef.present() {
 			continue
 		}
 		if ef.ttf.cff != nil {
@@ -518,7 +521,11 @@ func (d *Document) embeddedFontObjs(ef *embeddedFont) (cidFont pdfDict, fontFile
 
 // embeddedFontFile is embeddedFontObjs for the program under key.
 func (d *Document) embeddedFontFile(ef *embeddedFont, key string) (cidFont pdfDict, fileID int, ok bool) {
-	type0, ok := d.objects[ef.fontObjectID].Value.(pdfDict)
+	obj := d.objects[ef.fontObjectID]
+	if obj == nil {
+		return nil, 0, false
+	}
+	type0, ok := obj.Value.(pdfDict)
 	if !ok {
 		return nil, 0, false
 	}

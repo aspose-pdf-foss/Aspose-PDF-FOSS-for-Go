@@ -649,8 +649,9 @@ func mustBytes(t *testing.T, d *Document) []byte {
 
 func TestNumberLimits(t *testing.T) {
 	d := NewDocument(300, 200)
-	nested := pdfArray{4294967076}
-	desc := pdfDict{"/Descent": 4294967076, "/Nested": nested, "/Ok": 7}
+	over := int64(4294967076) // not a constant, so the file compiles where int is 32 bits
+	nested := pdfArray{int(over)}
+	desc := pdfDict{"/Descent": int(over), "/Nested": nested, "/Ok": 7}
 	d.addObject(desc)
 	huge := pdfDict{"/V": int64(1) << 40}
 	d.addObject(huge)

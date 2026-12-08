@@ -884,7 +884,7 @@ func (d *Document) ownFont(ref int) bool {
 		return false
 	}
 	for _, ef := range d.embeddedFonts {
-		if ef != nil && ef.fontObjectID == ref {
+		if ef != nil && ef.fontObjectID == ref && ef.present() {
 			return true
 		}
 	}

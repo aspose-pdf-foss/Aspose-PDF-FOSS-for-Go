@@ -1423,13 +1423,14 @@ func (p *Page) ensureEmbeddedFontResource(ef *embeddedFont) (string, error) {
 		resources["/Font"] = fontDict
 	}
 
+	fontID := ef.objectID()
 	for name, val := range fontDict {
-		if ref, ok := val.(pdfRef); ok && ref.Num == ef.fontObjectID {
+		if ref, ok := val.(pdfRef); ok && ref.Num == fontID {
 			return name, nil
 		}
 	}
 	name := nextFontName(fontDict)
-	fontDict[name] = pdfRef{Num: ef.fontObjectID}
+	fontDict[name] = pdfRef{Num: fontID}
 	return name, nil
 }
 
@@ -1730,14 +1731,15 @@ func resolveFontForXObject(font Font, size float64, doc *Document, resources pdf
 		}
 
 		// Check if already registered in XObject resources.
+		fontID := f.objectID()
 		for name, val := range fontDict {
-			if ref, ok := val.(pdfRef); ok && ref.Num == f.fontObjectID {
+			if ref, ok := val.(pdfRef); ok && ref.Num == fontID {
 				ascentVal := float64(f.ttf.ascent) / float64(f.ttf.unitsPerEm)
 				return name, width, encode, ascentVal, 0, nil
 			}
 		}
 		name := nextFontName(fontDict)
-		fontDict[name] = pdfRef{Num: f.fontObjectID}
+		fontDict[name] = pdfRef{Num: fontID}
 		ascentVal := float64(f.ttf.ascent) / float64(f.ttf.unitsPerEm)
 		return name, width, encode, ascentVal, 0, nil
 

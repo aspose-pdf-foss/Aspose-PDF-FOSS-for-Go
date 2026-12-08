@@ -78,6 +78,7 @@ type embeddedFont struct {
 	ttf          *ttfFont
 	baseFont     string          // PostScript name cache
 	fontObjectID int             // ID of the Type0 font dict in doc.objects
+	fontObject   *pdfObject      // that object, to tell whether the document still holds it (present)
 	usedGlyphs   map[uint16]bool // glyph IDs actually emitted to a content stream
 
 	// glyphText names the glyphs shaping substituted (ligatures, contextual
@@ -91,6 +92,46 @@ type embeddedFont struct {
 }
 
 func (e *embeddedFont) BaseFont() string { return e.baseFont }
+
+// embed writes the font's objects into the document.
+func (e *embeddedFont) embed() {
+	if e.ttf.cff != nil {
+		e.fontObjectID = embedCFFFont(e.doc, e.ttf)
+	} else {
+		e.fontObjectID = embedFont(e.doc, e.ttf)
+	}
+	e.fontObject = e.doc.objects[e.fontObjectID]
+}
+
+// present reports whether the document still holds the font's objects.
+// RemoveUnusedObjects, and so Optimize, deletes those of a font no page
+// draws with (its page deleted, its form never placed), while the Font the
+// caller holds and Document.embeddedFonts still name it. The object is
+// compared, not its number alone: a refused text edit gives the numbers it
+// took back.
+func (e *embeddedFont) present() bool {
+	obj := e.doc.objects[e.fontObjectID]
+	return obj != nil && obj == e.fontObject
+}
+
+// objectID returns the number of the font's Type0 dictionary for a page to
+// refer to, embedding the font again when the document no longer holds it:
+// text drawn with a font RemoveUnusedObjects had deleted was written with a
+// font resource pointing at nothing (GitHub issue #32).
+func (e *embeddedFont) objectID() int {
+	if !e.present() {
+		e.embed()
+	}
+	return e.fontObjectID
+}
+
+// forget clears what was recorded about the glyphs drawn, for a font whose
+// objects were deleted with every page that drew them.
+func (e *embeddedFont) forget() {
+	e.usedGlyphs = map[uint16]bool{}
+	e.glyphText = nil
+	e.textDirty = false
+}
 func (e *embeddedFont) IsEmbedded() bool { return true }
 
 // claimGlyphText decides whether /ToUnicode can carry the text a shaped
@@ -183,22 +224,16 @@ func (d *Document) loadFontFromBytes(data []byte) (Font, error) {
 	// programs (those carrying a ROS) are not yet supported: our encoder
 	// emits glyph IDs as Identity-H CIDs, which only equals the glyph for a
 	// non-CID-keyed CFF (ISO 32000-1 §9.7.4.2).
-	var fontID int
-	if ttf.cff != nil {
-		if ttf.cff.isCID {
-			return nil, fmt.Errorf("load font: CID-keyed OpenType-CFF (.otf) embedding is not yet supported")
-		}
-		fontID = embedCFFFont(d, ttf)
-	} else {
-		fontID = embedFont(d, ttf)
+	if ttf.cff != nil && ttf.cff.isCID {
+		return nil, fmt.Errorf("load font: CID-keyed OpenType-CFF (.otf) embedding is not yet supported")
 	}
 	ef := &embeddedFont{
-		doc:          d,
-		ttf:          ttf,
-		baseFont:     ttf.postScriptName,
-		fontObjectID: fontID,
-		usedGlyphs:   map[uint16]bool{},
+		doc:        d,
+		ttf:        ttf,
+		baseFont:   ttf.postScriptName,
+		usedGlyphs: map[uint16]bool{},
 	}
+	ef.embed()
 	d.embeddedFonts = append(d.embeddedFonts, ef)
 	return ef, nil
 }

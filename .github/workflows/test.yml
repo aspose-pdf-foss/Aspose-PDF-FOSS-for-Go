@@ -26,6 +26,13 @@ jobs:
       - name: Build
         run: go build ./...
 
+      - name: Build for a 32-bit target
+        # go vet compiles the tests too. Linux only: macOS has no 32-bit port.
+        if: runner.os == 'Linux'
+        run: go build ./... && go vet ./...
+        env:
+          GOARCH: '386'
+
       - name: Test
         run: go test ./...
 

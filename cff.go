@@ -335,7 +335,11 @@ func (f *cffFont) glyphAdvance(gid uint16) (w float64, ok bool) {
 
 // usesSeac reports whether glyph gid's charstring ends in an endchar with
 // accent arguments (the deprecated seac form), which draws two glyphs named
-// by their standard codes: a subset cannot tell which, so it keeps all.
+// by their standard codes: a subset cannot tell which, so it keeps all. A
+// charstring the interpreter cannot follow counts as one: the arithmetic and
+// stack operators of the Type 2 format are not run here, and arguments they
+// compute were not seen, so the subset emptied the glyphs such a character
+// is made of (GitHub issue #32).
 func (f *cffFont) usesSeac(gid uint16) (seac bool) {
 	defer func() {
 		if recover() != nil {
@@ -354,7 +358,7 @@ func (f *cffFont) usesSeac(gid uint16) (seac bool) {
 	in := &t2interp{font: f, local: local, lbias: subrBias(len(local)), gbias: subrBias(len(f.globalSubrs)),
 		fl: newFlattener(f.unitsPerEm / 400)}
 	in.run(f.charStrings[gid], 0)
-	return in.seac
+	return in.seac || in.lost
 }
 
 func (f *cffFont) glyphContours(gid uint16) (contours []glyphContour) {
@@ -418,7 +422,8 @@ type t2interp struct {
 	x, y         float64
 	nStems       int
 	widthParsed  bool
-	seac         bool // an endchar with accent arguments: it draws two other glyphs
+	seac         bool    // an endchar with accent arguments: it draws two other glyphs
+	lost         bool    // an operator not run here, or a run cut short: the stack is not the charstring's
 	width        float64 // the leading width operand, relative to nominalWidthX
 	hasWidth     bool
 	open         bool
@@ -427,12 +432,13 @@ type t2interp struct {
 
 func (in *t2interp) run(cs []byte, depth int) {
 	if depth > 10 {
+		in.lost = true
 		return
 	}
 	i := 0
 	for i < len(cs) && !in.done {
 		if in.ops++; in.ops > maxCharstringOps {
-			in.done = true
+			in.done, in.lost = true, true
 			return
 		}
 		b0 := cs[i]
@@ -520,6 +526,7 @@ func (in *t2interp) run(cs []byte, depth int) {
 				in.escape(b1)
 			}
 		default:
+			in.lost = true
 			in.clear() // unknown operator: drop args, keep going
 		}
 	}
@@ -557,6 +564,8 @@ func (in *t2interp) escape(b1 byte) {
 				in.curve(s[6], s[7], s[8], s[9], -dx, s[10])
 			}
 		}
+	default: // the arithmetic, stack and storage operators
+		in.lost = true
 	}
 	in.clear()
 }

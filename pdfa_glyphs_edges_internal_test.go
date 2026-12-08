@@ -64,7 +64,9 @@ func TestConversionsRepairFilespecsAndNumbers(t *testing.T) {
 			d.catalog = pdfDict{}
 		}
 		d.catalog["/Holder"] = pdfRef{Num: d.addObject(fs)} // one nothing refers to is deleted
-		num := pdfDict{"/Descent": 4294967076}
+		// Not a constant, so the file compiles where int is 32 bits.
+		over := int64(4294967076)
+		num := pdfDict{"/Descent": int(over)}
 		d.addObject(num)
 		if err := convert(d); err != nil {
 			t.Fatal(err)
