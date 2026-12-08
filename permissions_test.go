@@ -115,7 +115,7 @@ func TestSetPermissionsPropagatesToSavedFile(t *testing.T) {
 	for end < len(rest) && (rest[end] == '-' || (rest[end] >= '0' && rest[end] <= '9')) {
 		end++
 	}
-	pVal, err := strconv.Atoi(string(rest[:end]))
+	pVal, err := strconv.ParseInt(string(rest[:end]), 10, 64) // past a 32-bit int
 	if err != nil {
 		t.Fatalf("parse /P value %q: %v", rest[:end], err)
 	}

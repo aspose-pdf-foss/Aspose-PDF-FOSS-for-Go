@@ -133,7 +133,7 @@ func buildDecryptStateRC4(encDict pdfDict, trailer pdfDict, password string, r, 
 	if err != nil {
 		return nil, fmt.Errorf("/U: %w", err)
 	}
-	permissions := int32(uint32(toInt(pVal)))
+	permissions := permissionBits(pVal)
 
 	idVal, ok := trailer["/ID"]
 	if !ok {

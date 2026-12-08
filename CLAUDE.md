@@ -29,6 +29,12 @@ go build ./...
 # CI runs it as the separate `race` job on ubuntu. Tests with an absolute time
 # bound skip under it (`raceEnabled`, race_on_test.go / race_off_test.go)
 CGO_ENABLED=1 go test -race ./...
+
+# As a 32-bit binary, where an int is 32 bits (an amd64 machine runs it as it
+# is; CI does on ubuntu). An integer past the range of an int parses as a real
+# (parseValueFromToken), so read a 32-bit unsigned entry as /P is read
+# (permissionBits) and write it as permissionValue does, not through int
+GOARCH=386 go test ./...
 ```
 
 ## Architecture

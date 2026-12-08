@@ -32,6 +32,14 @@ func parseValueFromToken(tok token, l *lexer) (pdfValue, error) {
 		return string(tok.raw) == "true", nil
 	case tokInt:
 		n, err := strconv.Atoi(string(tok.raw))
+		if errors.Is(err, strconv.ErrRange) {
+			// Past the range of an int the number is kept as a real, as readers
+			// do. A 32-bit build could not open a file whose /Encrypt has
+			// /P 4294967292, which is how a 64-bit build writes "all allowed".
+			if f, ferr := strconv.ParseFloat(string(tok.raw), 64); ferr == nil {
+				return f, nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

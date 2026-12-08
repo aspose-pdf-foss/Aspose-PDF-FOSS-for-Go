@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 )
 
@@ -41,7 +42,7 @@ func TestSetEncryptionWithPermissions(t *testing.T) {
 		t.Fatalf("WriteTo: %v", err)
 	}
 	wantP := Permissions{AllowPrint: true, AllowAccessibility: true}.toPDFBits()
-	wantStr := intToString(int(uint32(wantP)))
+	wantStr := strconv.FormatUint(uint64(uint32(wantP)), 10) // not through an int, which may be 32 bits
 	if !bytes.Contains(buf.Bytes(), []byte("/P "+wantStr)) {
 		t.Errorf("expected /P %s in saved file", wantStr)
 	}
@@ -109,29 +110,4 @@ func TestSetEncryptionThenSetPermissionsOverrides(t *testing.T) {
 	if doc.encrypt.permissions != want {
 		t.Errorf("permissions = %#x, want %#x", doc.encrypt.permissions, want)
 	}
-}
-
-func intToString(v int) string {
-	// Tiny helper to avoid importing strconv only for this test. The tests
-	// above emit /P as a positive unsigned decimal, same format as writer.go.
-	if v == 0 {
-		return "0"
-	}
-	neg := false
-	if v < 0 {
-		neg = true
-		v = -v
-	}
-	var digits [20]byte
-	i := len(digits)
-	for v > 0 {
-		i--
-		digits[i] = byte('0' + v%10)
-		v /= 10
-	}
-	if neg {
-		i--
-		digits[i] = '-'
-	}
-	return string(digits[i:])
 }
