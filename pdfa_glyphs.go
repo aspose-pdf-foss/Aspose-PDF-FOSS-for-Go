@@ -929,14 +929,15 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 			// to x = 3e9 was called conformant (GitHub issue #32). number checks a
 			// string's length as well.
 			for _, op := range ops {
-				for _, v := range op.Operands {
-					if a, ok := v.(pdfArray); ok { // a TJ array's strings and numbers, a dash array
-						for _, e := range a {
-							number(e)
-						}
-					} else {
-						number(v)
-					}
+				operands := op.Operands
+				if op.Operator == "BI" && len(operands) == 2 {
+					// The image's dictionary, then its data: the bytes between ID
+					// and EI are not a string object, and no limit is set on them.
+					// A 40 KB inline image was reported as STRING_TOO_LONG.
+					operands = operands[:1]
+				}
+				for _, v := range operands {
+					walk(v) // into a TJ or dash array, and a dictionary written in the content
 				}
 			}
 		})
