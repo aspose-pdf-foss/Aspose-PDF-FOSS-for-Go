@@ -223,6 +223,13 @@ func TestApplyRedactionsClearsFieldUnderTheFill(t *testing.T) {
 	if !box.Checked() {
 		t.Fatal("the check box is not checked")
 	}
+	box.node.dict["/Opt"] = pdfArray{"EXPORT-VALUE"}
+	_, boxHadOpt := box.node.dict["/Opt"]
+	list, err := form.AddListBox(1, Rectangle{LLX: 310, LLY: 655, URX: 390, URY: 695}, "list",
+		[]ChoiceOption{{Value: "OPTION-UNDER-A"}, {Value: "OPTION-UNDER-B"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// A field whose value sits on its parent.
 	parent := d.nextID
 	d.nextID++
@@ -234,7 +241,7 @@ func TestApplyRedactionsClearsFieldUnderTheFill(t *testing.T) {
 	kid.node.dict["/Parent"] = pdfRef{Num: parent}
 
 	saved := redactAndSave(t, d, p, coveredFill)
-	for _, gone := range []string{"FIELD-UNDER", "DEFAULT-UNDER", "CAPTION-UNDER"} {
+	for _, gone := range []string{"FIELD-UNDER", "DEFAULT-UNDER", "CAPTION-UNDER", "OPTION-UNDER"} {
 		if bytes.Contains(saved, []byte(gone)) {
 			t.Errorf("%s is still in the saved file", gone)
 		}
@@ -243,7 +250,13 @@ func TestApplyRedactionsClearsFieldUnderTheFill(t *testing.T) {
 		t.Error("a field the fill covers in part lost its value")
 	}
 	form = d.Form()
-	for _, name := range []string{"under", "partly", "box", "kid"} {
+	if _, ok := list.node.dict["/Opt"]; ok {
+		t.Error("the list box under the fill kept its options")
+	}
+	if _, ok := box.node.dict["/Opt"]; ok != boxHadOpt {
+		t.Error("the check box's export values changed")
+	}
+	for _, name := range []string{"under", "partly", "box", "kid", "list"} {
 		if !form.HasField(name) {
 			t.Errorf("field %q was removed", name)
 		}
@@ -263,8 +276,8 @@ func TestApplyRedactionsClearsFieldUnderTheFill(t *testing.T) {
 	if v, ok := kid.node.dict["/V"]; !ok || v != "" {
 		t.Errorf("a value inherited from the parent is not overridden: %v", v)
 	}
-	if n := p.Annotations().Count(); n != 4 {
-		t.Errorf("%d annotations left, want the 4 widgets", n)
+	if n := p.Annotations().Count(); n != 5 {
+		t.Errorf("%d annotations left, want the 5 widgets", n)
 	}
 }
 

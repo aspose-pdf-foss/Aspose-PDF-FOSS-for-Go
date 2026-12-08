@@ -20,8 +20,8 @@ const maxCoverRegions = 64
 // they are, and those of the /Redact annotations being applied too. A widget
 // is not deleted, since its field would be left without it; a field all of
 // whose widgets are under the fill loses its value instead (clearFieldValue),
-// which a viewer would otherwise draw again from /V. A signature field is
-// left as it is.
+// which a viewer would otherwise draw again from /V, and a list or combo box
+// its options. A signature field is left as it is.
 //
 // Left as they were: an annotation the fill covers in part (its appearance is
 // redacted, its data stays), and one with an empty rectangle, which no fill
@@ -180,20 +180,28 @@ func clearCoveredFields(d *Document, widgets []*annotationBase) {
 }
 
 // clearFieldValue takes a field's value, default value and rich text, the
-// state of a check box or radio button, and the captions of its widgets.
+// options of a list or combo box (its widget shows them), the state of a check
+// box or radio button, and the captions of its widgets.
 func clearFieldValue(objects map[int]*pdfObject, n *fieldNode) {
-	for _, k := range []string{"/V", "/DV", "/RV", "/I"} {
+	for _, k := range []string{"/V", "/DV", "/RV", "/I", "/Opt"} {
+		if k == "/Opt" && n.ft != "/Ch" {
+			continue // of a check box or radio group: export values, which it does not show
+		}
 		delete(n.dict, k)
 	}
-	// A value on an ancestor is shared with the fields beside this one; it is
+	// An entry on an ancestor is shared with the fields beside this one; it is
 	// overridden here, not removed.
-	for _, k := range []string{"/V", "/DV"} {
+	for _, k := range []string{"/V", "/DV", "/Opt"} {
 		if inheritedFieldEntry(objects, n.dict, k) == nil {
 			continue
 		}
-		if n.ft == "/Btn" {
+		switch {
+		case k == "/Opt" && n.ft == "/Ch":
+			n.dict[k] = pdfArray{}
+		case k == "/Opt":
+		case n.ft == "/Btn":
 			n.dict[k] = pdfName("/Off")
-		} else {
+		default:
 			n.dict[k] = ""
 		}
 	}
