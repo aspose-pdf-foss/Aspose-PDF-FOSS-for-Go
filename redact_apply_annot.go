@@ -172,15 +172,16 @@ func redactAnnotationAPEntry(doc *Document, v pdfValue, rect [4]float64, regions
 // same "not ok" result formPlacementBbox would report from a bad /BBox
 // anyway). Uses a fresh, call-local work budget — this never shares state
 // with an ApplyRedactions call's own per-page budget, since it never
-// mutates anything.
+// mutates anything. An annotation applying the regions deletes
+// (coveredAnnotations) is not looked at: nothing is redacted into it.
 func unsafeAnnotationAppearance(p *Page, objects map[int]*pdfObject, regions []QuadPoint) bool {
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		a := coll.At(i)
-		if _, isRedact := a.(*RedactAnnotation); isRedact {
-			continue
-		}
+	items := p.Annotations().All()
+	going, _ := coveredAnnotations(objects, items, regions)
+	for _, a := range items {
 		base := a.annotationBaseRef()
+		if going[base.objID] {
+			continue // a /Redact, or deleted whole before anything is redacted into
+		}
 		rect, ok := normRect(shFloats(objects, base.dict["/Rect"]))
 		if !ok {
 			continue

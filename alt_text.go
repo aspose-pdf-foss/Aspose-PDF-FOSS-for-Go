@@ -38,6 +38,7 @@ func (f *FigureAlt) SetAltText(alt string) {
 // of Aspose.PDF for .NET's accessibility tooling; the description side lives
 // in the ai subpackage (ImageDescriptionCopilot.FillAltTexts).
 func (d *Document) FiguresNeedingAltText() ([]*FigureAlt, error) {
+	defer d.holdDecoded().release()
 	root, ok := resolveRefToDict(d.objects, d.catalog["/StructTreeRoot"])
 	if !ok {
 		return nil, nil

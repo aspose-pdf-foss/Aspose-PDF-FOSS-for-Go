@@ -114,7 +114,7 @@ func (t *Type3Font) ensureBuilt() (int, error) {
 	fontRes := pdfDict{}
 	maxCode := byte(0)
 	for _, g := range t.glyphs {
-		content, err := g.canvas.contentStreams()
+		content, err := g.canvas.canvasContent()
 		if err != nil {
 			return 0, fmt.Errorf("type3 glyph %q: %w", g.r, err)
 		}

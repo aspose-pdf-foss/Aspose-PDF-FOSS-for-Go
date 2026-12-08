@@ -124,6 +124,7 @@ type OptimizeImageOptions struct {
 // OptimizeImages optimizes all images in the document to reduce file size.
 // Returns the number of images optimized.
 func (d *Document) OptimizeImages(opts OptimizeImageOptions) (int, error) {
+	defer d.holdDecoded().release()
 	if opts.JPEGQuality != 0 && (opts.JPEGQuality < 1 || opts.JPEGQuality > 100) {
 		return 0, fmt.Errorf("optimize images: JPEGQuality must be 1-100, got %d", opts.JPEGQuality)
 	}

@@ -660,6 +660,7 @@ func cleanFontName(name string) string {
 // (top-to-bottom, left-to-right) reading order. Each line contains
 // its concatenated text and individual fragments with positions.
 func (p *Page) ExtractTextWithLayout() ([]TextLine, error) {
+	defer p.holdDecoded().release()
 	data, err := p.contentStreams()
 	if err != nil {
 		return nil, err
@@ -687,6 +688,7 @@ func (p *Page) ExtractTextWithLayout() ([]TextLine, error) {
 // ExtractTextWithLayout returns structured text lines for each page.
 // The returned slice has one entry per page (0-indexed).
 func (d *Document) ExtractTextWithLayout() ([][]TextLine, error) {
+	defer d.holdDecoded().release()
 	pages := d.Pages()
 	result := make([][]TextLine, len(pages))
 	for i, p := range pages {

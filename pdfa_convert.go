@@ -60,7 +60,7 @@ const nsPDFAID = "http://www.aiim.org/pdfa/ns/id/"
 // rasterized page is a no-op the second time, per FlattenTransparency's own
 // idempotence guarantee).
 func (d *Document) ConvertToPDFA(format PDFAFormat) (*PDFAValidationReport, error) {
-	defer d.holdDecoded()()
+	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {
 		return nil, err

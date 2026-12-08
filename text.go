@@ -50,6 +50,7 @@ type TextExtractOptions struct {
 // unrecognized encodings are replaced with U+FFFD. An optional TextExtractOptions
 // selects reading order (default) or raw content-stream order.
 func (p *Page) ExtractText(opts ...TextExtractOptions) (string, error) {
+	defer p.holdDecoded().release()
 	data, err := p.contentStreams()
 	if err != nil {
 		return "", err
@@ -91,6 +92,7 @@ func (p *Page) ExtractText(opts ...TextExtractOptions) (string, error) {
 // ExtractText returns the text content of each page (one entry per page,
 // 0-indexed). An optional TextExtractOptions selects the extraction mode.
 func (d *Document) ExtractText(opts ...TextExtractOptions) ([]string, error) {
+	defer d.holdDecoded().release()
 	pages := d.Pages()
 	result := make([]string, len(pages))
 	for i, p := range pages {

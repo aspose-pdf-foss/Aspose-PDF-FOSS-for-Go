@@ -37,6 +37,7 @@ type SVGSaveOptions struct {
 
 // WriteSVG writes the page as one standalone SVG document to w.
 func (p *Page) WriteSVG(w io.Writer, opts ...SVGSaveOptions) error {
+	defer p.holdDecoded().release()
 	if err := p.doc.ApplyTextChanges(); err != nil {
 		return err
 	}
@@ -61,6 +62,7 @@ func (p *Page) WriteSVG(w io.Writer, opts ...SVGSaveOptions) error {
 
 // SaveSVG writes the page as a standalone SVG file.
 func (p *Page) SaveSVG(path string, opts ...SVGSaveOptions) error {
+	defer p.holdDecoded().release()
 	f, err := os.Create(path)
 	if err != nil {
 		return fmt.Errorf("save svg: %w", err)
@@ -81,6 +83,7 @@ func (p *Page) SaveSVG(path string, opts ...SVGSaveOptions) error {
 // "<stem>_pN.svg" (N = the source page number), like the HTML exporter's
 // SplitPages. Mirrors Aspose.PDF for .NET's Document.Save(SaveFormat.Svg).
 func (d *Document) SaveSVG(path string, opts ...SVGSaveOptions) error {
+	defer d.holdDecoded().release()
 	var opt SVGSaveOptions
 	if len(opts) > 0 {
 		opt = opts[0]

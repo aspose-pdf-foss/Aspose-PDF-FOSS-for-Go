@@ -80,6 +80,7 @@ func (d *Document) SaveDocx(path string, opts ...DocSaveOptions) error {
 
 // WriteDocx writes the document as a Word (.docx) package to w.
 func (d *Document) WriteDocx(w io.Writer, opts ...DocSaveOptions) error {
+	defer d.holdDecoded().release()
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}

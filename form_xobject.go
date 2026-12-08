@@ -186,7 +186,7 @@ func bboxFromForm(d *Document, st *pdfStream) Rectangle {
 // the saved file (or, for anything drawn on the canvas after this point,
 // leak content that never reaches any page).
 func (x *XForm) build() (*pdfStream, error) {
-	content, err := x.canvas.contentStreams()
+	content, err := x.canvas.canvasContent()
 	if err != nil {
 		return nil, err
 	}

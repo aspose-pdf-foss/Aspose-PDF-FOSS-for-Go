@@ -120,7 +120,7 @@ func buildDecryptStateV5(encDict pdfDict, password string, r int) (*encryptState
 	if !ok {
 		return nil, fmt.Errorf("V=5 R=%d: /P missing", r)
 	}
-	permissions := int32(uint32(toInt(pVal)))
+	permissions := permissionBits(pVal)
 
 	// 3. Try user password.
 	pwBytes := []byte(password)

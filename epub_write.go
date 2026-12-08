@@ -51,6 +51,7 @@ func (d *Document) SaveEpub(path string, opts ...EpubSaveOptions) error {
 
 // WriteEpub writes the document as an EPUB 3 package to w.
 func (d *Document) WriteEpub(w io.Writer, opts ...EpubSaveOptions) error {
+	defer d.holdDecoded().release()
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}

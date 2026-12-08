@@ -49,6 +49,7 @@ type MarkdownSaveOptions struct {
 // opts.ImageDir (default "<stem>_files") unless EmbedImages/NoImages or an
 // ImageWriter says otherwise. Mirrors the shape of SaveHTML.
 func (d *Document) SaveMarkdown(path string, opts ...MarkdownSaveOptions) error {
+	defer d.holdDecoded().release()
 	var opt MarkdownSaveOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -80,6 +81,7 @@ func (d *Document) SaveMarkdown(path string, opts ...MarkdownSaveOptions) error 
 // and with EmbedImages unset, images are skipped (a stream has no natural
 // place for files).
 func (d *Document) WriteMarkdown(w io.Writer, opts ...MarkdownSaveOptions) error {
+	defer d.holdDecoded().release()
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}

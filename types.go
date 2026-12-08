@@ -62,6 +62,10 @@ type pdfStream struct {
 
 	// memo keeps what was made from Data, such as a parsed CMap (stream_memo.go).
 	memo atomic.Pointer[streamMemo]
+
+	// lazy is where a stream left encoded keeps what it decodes to while a
+	// call reads it (lazy_decode.go); nil for one no document owns.
+	lazy *lazyDecodes
 }
 
 // pdfObject is an indirect object "n g obj ... endobj".

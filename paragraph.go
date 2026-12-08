@@ -53,6 +53,7 @@ type PageMarkup struct {
 // Paragraphs returns the page's text grouped into columns (sections) and
 // paragraphs. Mirrors Aspose.PDF for .NET's ParagraphAbsorber.
 func (p *Page) Paragraphs(opts ...ParagraphOptions) (PageMarkup, error) {
+	defer p.holdDecoded().release()
 	out := PageMarkup{PageNumber: p.Number()}
 	if box, err := p.CropBox(); err == nil {
 		out.pageBox = box
@@ -183,6 +184,7 @@ func columnRegions(frags []textFragment, pageW float64) []columnRegion {
 
 // Paragraphs returns the structured text of every page.
 func (d *Document) Paragraphs(opts ...ParagraphOptions) ([]PageMarkup, error) {
+	defer d.holdDecoded().release()
 	pages := d.Pages()
 	out := make([]PageMarkup, len(pages))
 	for i, p := range pages {

@@ -83,6 +83,7 @@ func putU16(w io.Writer, v uint16) {
 
 // RenderBMP renders the page and writes it as an uncompressed BMP.
 func (p *Page) RenderBMP(w io.Writer, opts RenderOptions) error {
+	defer p.holdDecoded().release()
 	img, err := p.RenderImage(opts)
 	if err != nil {
 		return err

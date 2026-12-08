@@ -49,7 +49,7 @@ const pdfuaExtensionSchema = `<rdf:Description rdf:about="" xmlns:pdfaExtension=
 // either order. Mirrors the intent of Aspose.PDF for .NET's
 // Document.Convert(PdfFormat.PDF_UA_1).
 func (d *Document) ConvertToPDFUA() (*PDFUAValidationReport, error) {
-	defer d.holdDecoded()()
+	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {
 		return nil, err

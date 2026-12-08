@@ -34,8 +34,10 @@ func TestApplyRedactionsNonRectangularQuadRemovesWhatTheFillCovers(t *testing.T)
 	form := doc.CreateForm(70, 20)
 	mustNil(form.Canvas().AddTextAt("FORMTEXT", TextStyle{Font: FontHelvetica, Size: 10}, 2, 5))
 	mustNil(page.AddForm(form, Rectangle{LLX: 325, LLY: 305, URX: 395, URY: 325})) // lower-right corner
-	ft := NewFreeTextAnnotation(page, Rectangle{LLX: 205, LLY: 305, URX: 265, URY: 325}, "ANNOTTEXT",
-		TextStyle{Font: FontHelvetica, Size: 10}) // lower-left corner
+	// In the lower-left corner, reaching out below the box: an annotation
+	// wholly under the fill would be deleted, not redacted into.
+	ft := NewFreeTextAnnotation(page, Rectangle{LLX: 205, LLY: 285, URX: 265, URY: 325}, "ANNOTTEXT",
+		TextStyle{Font: FontHelvetica, Size: 10})
 	mustNil(page.Annotations().Add(ft))
 
 	ra := NewRedactAnnotation(page, Rectangle{LLX: 200, LLY: 300, URX: 400, URY: 500})

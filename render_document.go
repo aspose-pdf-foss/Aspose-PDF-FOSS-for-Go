@@ -34,6 +34,7 @@ func (d *Document) pageRange(pageNums []int) ([]int, error) {
 // a single page image. Mirrors Aspose.PDF for .NET's TiffDevice whole-document
 // output.
 func (d *Document) RenderTIFF(w io.Writer, opts RenderOptions, pageNums ...int) error {
+	defer d.holdDecoded().release()
 	pages, err := d.pageRange(pageNums)
 	if err != nil {
 		return err

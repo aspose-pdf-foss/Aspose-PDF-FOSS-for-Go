@@ -20,6 +20,7 @@ import (
 // (documented): Separation/DeviceN tints, Pattern fills, and type 0/4 shading
 // functions, whose colours pass through unconverted.
 func (d *Document) ConvertToGrayscale() error {
+	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {
 		return err

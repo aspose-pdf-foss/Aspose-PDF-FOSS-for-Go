@@ -46,6 +46,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // Document is a PDF document. Operations directly mutate the receiver.
@@ -54,9 +55,9 @@ type Document struct {
 	pages     []*pdfObject       // ordered /Page objects
 	pageCache []*Page            // cached live views by index, lazy-allocated
 	pageMu    sync.Mutex         // guards pageCache, so Page is safe from several goroutines
-	// lazy holds what the validators and converters decode of the streams
-	// opening left encoded, while one of them runs (holdDecoded).
-	lazy lazyDecodes
+	// lazy holds what a call decodes of the streams opening left encoded,
+	// while it runs (holdDecoded, decodes).
+	lazy atomic.Pointer[lazyDecodes]
 	// importedPages remembers the Form XObject a page of another document
 	// was imported as (ImportPage, PdfPageStamp), and importMaps the object
 	// numbers given to each source's objects, so a page imported again, or
@@ -284,6 +285,7 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 		doc, err = buildWithEmptyUserPassword(data, xref, trailer, cred, budget)
 		if err == nil {
 			doc.source = data
+			doc.ownStreams(len(data))
 			doc.version = headerVersion(data)
 			doc.linearized = fileIsLinearized(data)
 			return doc, true, nil
@@ -338,6 +340,7 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 		return nil, fmt.Errorf("parse PDF: %w", coalesceErr(firstErr, derr))
 	}
 	doc.source = data
+	doc.ownStreams(len(data))
 	doc.version = headerVersion(data)
 	doc.linearized = fileIsLinearized(data)
 	// The file did not parse as written; record what it took to open it so
@@ -583,6 +586,7 @@ func (d *Document) Append(others ...*Document) error {
 				Gen:   obj.Gen,
 				Value: rewriteRefs(obj.Value, idMap),
 			}
+			d.ownStream(d.objects[newID].Value)
 		}
 		// Add pages (using new IDs).
 		for _, page := range other.pages {

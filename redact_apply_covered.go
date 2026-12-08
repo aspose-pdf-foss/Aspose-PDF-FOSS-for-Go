@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT
+
+package asposepdf
+
+import "sort"
+
+// maxCoverRegions bounds the regions a rectangle is tested against together;
+// with more overlapping it, only one region holding it whole counts.
+const maxCoverRegions = 64
+
+// removeCoveredAnnotations deletes the annotations of the page whose
+// rectangle lies wholly under the redaction fill (pdf-go-yggw), as Acrobat
+// does. Redacting into an annotation's appearance stream
+// (redactAnnotationAppearances) takes what it draws, but its own data stayed
+// in the file: the /Contents of a note or a free text, its /RC rich text, the
+// author in /T, a link's URI. ExtractText did not show them; SearchText with
+// SearchInAnnotations and any PDF tool did.
+//
+// With an annotation go its pop-up window and the replies to it, wherever
+// they are, and those of the /Redact annotations being applied too. A widget
+// is not deleted, since its field would be left without it; a field all of
+// whose widgets are under the fill loses its value instead (clearFieldValue),
+// which a viewer would otherwise draw again from /V, and a list or combo box
+// its options. A signature field is left as it is.
+//
+// Left as they were: an annotation the fill covers in part (its appearance is
+// redacted, its data stays), and one with an empty rectangle, which no fill
+// covers.
+func removeCoveredAnnotations(p *Page, regions []QuadPoint) {
+	coll := p.Annotations()
+	items := coll.All()
+	going, widgets := coveredAnnotations(p.doc.objects, items, regions)
+	clearCoveredFields(p.doc, widgets)
+	for _, a := range items {
+		if _, redact := a.(*RedactAnnotation); !redact && going[a.annotationBaseRef().objID] {
+			coll.Delete(a)
+		}
+	}
+}
+
+// coveredAnnotations tells which of a page's annotations applying the regions
+// takes: going holds their object numbers, and those of the /Redact
+// annotations themselves; widgets are the form widgets under the fill, which
+// stay.
+func coveredAnnotations(objects map[int]*pdfObject, items []Annotation, regions []QuadPoint) (going map[int]bool, widgets []*annotationBase) {
+	going = map[int]bool{}
+	for _, a := range items {
+		base := a.annotationBaseRef()
+		if _, redact := a.(*RedactAnnotation); redact {
+			going[base.objID] = true
+			continue
+		}
+		sub := dictGetName(base.dict, "/Subtype")
+		if sub == "/Popup" {
+			continue // goes with the annotation it belongs to
+		}
+		rect, ok := normRect(shFloats(objects, base.dict["/Rect"]))
+		if !ok || !rectUnderRegions(rect, regions) {
+			continue
+		}
+		if sub == "/Widget" {
+			widgets = append(widgets, base)
+			continue
+		}
+		going[base.objID] = true
+	}
+
+	names := func(v pdfValue) bool {
+		r, ok := v.(pdfRef)
+		return ok && going[r.Num]
+	}
+	popups := map[int]bool{}
+	for _, a := range items {
+		base := a.annotationBaseRef()
+		if r, ok := base.dict["/Popup"].(pdfRef); ok && going[base.objID] {
+			popups[r.Num] = true
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for _, a := range items {
+			base := a.annotationBaseRef()
+			if going[base.objID] {
+				continue
+			}
+			popup := dictGetName(base.dict, "/Subtype") == "/Popup"
+			if names(base.dict["/IRT"]) || popup && (names(base.dict["/Parent"]) || popups[base.objID]) {
+				going[base.objID], grew = true, true
+				if r, ok := base.dict["/Popup"].(pdfRef); ok {
+					popups[r.Num] = true
+				}
+			}
+		}
+	}
+	return going, widgets
+}
+
+// rectUnderRegions reports whether the regions together cover the rectangle
+// {minX, minY, maxX, maxY}: one of them holds it, or the cells their edges
+// cut it into each lie in one.
+func rectUnderRegions(r [4]float64, regions []QuadPoint) bool {
+	var over [][4]float64
+	for _, q := range regions {
+		x0, y0, x1, y1 := boundsOfQuad(q)
+		if x1 <= r[0] || x0 >= r[2] || y1 <= r[1] || y0 >= r[3] {
+			continue
+		}
+		if x0 <= r[0] && x1 >= r[2] && y0 <= r[1] && y1 >= r[3] {
+			return true
+		}
+		over = append(over, [4]float64{x0, y0, x1, y1})
+	}
+	if len(over) < 2 || len(over) > maxCoverRegions {
+		return false
+	}
+	xs, ys := []float64{r[0], r[2]}, []float64{r[1], r[3]}
+	for _, o := range over {
+		for _, x := range []float64{o[0], o[2]} {
+			if x > r[0] && x < r[2] {
+				xs = append(xs, x)
+			}
+		}
+		for _, y := range []float64{o[1], o[3]} {
+			if y > r[1] && y < r[3] {
+				ys = append(ys, y)
+			}
+		}
+	}
+	sort.Float64s(xs)
+	sort.Float64s(ys)
+	for i := 0; i+1 < len(xs); i++ {
+		if xs[i] == xs[i+1] {
+			continue
+		}
+		x := (xs[i] + xs[i+1]) / 2
+		for j := 0; j+1 < len(ys); j++ {
+			if ys[j] == ys[j+1] {
+				continue
+			}
+			y, in := (ys[j]+ys[j+1])/2, false
+			for _, o := range over {
+				if x > o[0] && x < o[2] && y > o[1] && y < o[3] {
+					in = true
+					break
+				}
+			}
+			if !in {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// clearCoveredFields empties the fields all of whose widgets are among
+// widgets, the ones under the fill.
+func clearCoveredFields(d *Document, widgets []*annotationBase) {
+	if len(widgets) == 0 {
+		return
+	}
+	under := map[string]bool{}
+	for _, w := range widgets {
+		under[dictIdentity(w.dict)] = true
+	}
+	for _, n := range d.Form().leaves {
+		if len(n.widgets) == 0 || n.ft == "/Sig" {
+			continue
+		}
+		all := true
+		for _, w := range n.widgets {
+			if !under[dictIdentity(w)] {
+				all = false
+				break
+			}
+		}
+		if all {
+			clearFieldValue(d.objects, n)
+		}
+	}
+}
+
+// clearFieldValue takes a field's value, default value and rich text, the
+// options of a list or combo box (its widget shows them), the state of a check
+// box or radio button, and the captions of its widgets.
+func clearFieldValue(objects map[int]*pdfObject, n *fieldNode) {
+	for _, k := range []string{"/V", "/DV", "/RV", "/I", "/Opt"} {
+		if k == "/Opt" && n.ft != "/Ch" {
+			continue // of a check box or radio group: export values, which it does not show
+		}
+		delete(n.dict, k)
+	}
+	// An entry on an ancestor is shared with the fields beside this one; it is
+	// overridden here, not removed.
+	for _, k := range []string{"/V", "/DV", "/Opt"} {
+		if inheritedFieldEntry(objects, n.dict, k) == nil {
+			continue
+		}
+		switch {
+		case k == "/Opt" && n.ft == "/Ch":
+			n.dict[k] = pdfArray{}
+		case k == "/Opt":
+		case n.ft == "/Btn":
+			n.dict[k] = pdfName("/Off")
+		default:
+			n.dict[k] = ""
+		}
+	}
+	for _, w := range n.widgets {
+		if _, ok := w["/AS"]; ok && n.ft == "/Btn" {
+			w["/AS"] = pdfName("/Off")
+		}
+		if mk, ok := resolveRefToDict(objects, w["/MK"]); ok {
+			kept := make(pdfDict, len(mk))
+			for k, v := range mk {
+				if k != "/CA" && k != "/RC" && k != "/AC" {
+					kept[k] = v
+				}
+			}
+			w["/MK"] = kept
+		}
+	}
+}
+
+// inheritedFieldEntry returns the entry a field takes from its ancestors.
+func inheritedFieldEntry(objects map[int]*pdfObject, field pdfDict, key string) pdfValue {
+	for depth := 0; depth < maxDirectDepth; depth++ {
+		parent, ok := resolveRefToDict(objects, field["/Parent"])
+		if !ok {
+			return nil
+		}
+		if v, ok := parent[key]; ok {
+			return v
+		}
+		field = parent
+	}
+	return nil
+}

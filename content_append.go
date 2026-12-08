@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // contentAppendMarkerKey is a private, non-spec dict entry (same
 // convention as barcodeMarkerKey, barcode.go) written on the tiny "Q"
@@ -53,6 +56,41 @@ func (p *Page) detachedCanvasContentStreamIDs() []int {
 		}
 	}
 	return ids
+}
+
+// errCanvasContentRemoved is what building a form, pattern cell or glyph from
+// a canvas returns when the canvas's content is gone.
+var errCanvasContentRemoved = errors.New("what was drawn on this canvas has been removed from the document: " +
+	"RemoveUnusedObjects, Optimize or ApplyRedactions ran before it was placed on a page, and they remove what no page uses; " +
+	"create it again and place it before such a call")
+
+// canvasContent is contentStreams for a detached canvas about to be built
+// into the object it feeds. Until then nothing in the document names the
+// canvas, so a removal of unused objects takes its content streams, and
+// contentStreams read what was left: an obscure error for one stream, and
+// for several an empty form, pattern or glyph with no error at all.
+func (p *Page) canvasContent() ([]byte, error) {
+	objects := p.doc.objects
+	gone := func(v pdfValue) bool {
+		ref, ok := v.(pdfRef)
+		if !ok {
+			return false
+		}
+		_, there := objects[ref.Num]
+		return !there
+	}
+	contents := p.pageDict()["/Contents"]
+	if gone(contents) {
+		return nil, errCanvasContentRemoved
+	}
+	if entries, ok := resolveRef(objects, contents).(pdfArray); ok {
+		for _, e := range entries {
+			if gone(e) {
+				return nil, errCanvasContentRemoved
+			}
+		}
+	}
+	return p.contentStreams()
 }
 
 // freezeDetachedCanvas deletes a detached canvas's own content-stream

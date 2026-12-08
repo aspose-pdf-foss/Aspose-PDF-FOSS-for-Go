@@ -36,6 +36,13 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Test as a 32-bit binary
+        # The amd64 runner runs a 386 binary as it is; an int is 32 bits there.
+        if: runner.os == 'Linux'
+        run: go test ./...
+        env:
+          GOARCH: '386'
+
   race:
     # The data-race detector needs cgo, which the Linux runner has. A
     # separate job, so the three-OS matrix above stays as fast as it was.

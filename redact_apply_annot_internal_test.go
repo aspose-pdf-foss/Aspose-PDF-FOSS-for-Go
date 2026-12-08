@@ -16,11 +16,10 @@ import (
 // render, and sitting in the appearance stream's own content bytes for
 // anyone who decodes the saved file directly.
 //
-// Checked at the level that actually matters here: the appearance
-// stream's own content bytes, not the field's /V value (which this
-// method deliberately leaves alone, same as it leaves a FreeText
-// annotation's /Contents metadata alone -- /V is the field's data model,
-// a separate and legitimate thing from what got drawn and rendered).
+// Checked in the appearance stream's own content bytes, and in the saved
+// file: the field lies wholly under the fill, so its /V goes too
+// (clearFieldValue, pdf-go-yggw). It used to stay, as an annotation's
+// /Contents did.
 func TestApplyRedactionsRedactsWidgetAppearance(t *testing.T) {
 	const secret = "123-45-6789"
 
@@ -84,13 +83,13 @@ func TestApplyRedactionsRedactsWidgetAppearance(t *testing.T) {
 	}
 
 	// Round-trips: the saved+reopened file's widget appearance stream
-	// still doesn't draw the secret (/V legitimately still carries it,
-	// out of scope for this fix — same as a FreeText annotation's own
-	// /Contents metadata — so a whole-document byte scan is not the
-	// right check here; the appearance stream specifically is).
+	// still doesn't draw the secret, and the field no longer holds it.
 	var buf bytes.Buffer
 	if _, err := d.WriteTo(&buf); err != nil {
 		t.Fatal(err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte(secret)) {
+		t.Error("the secret is still in the saved file")
 	}
 	reopened, err := OpenStream(bytes.NewReader(buf.Bytes()))
 	if err != nil {
@@ -177,6 +176,38 @@ func TestApplyRedactionsLeavesNonOverlappingAnnotationAppearanceUntouched(t *tes
 	}
 }
 
+// A page without a content stream has annotations to redact into all the
+// same: ValidateRedactions passed it unchecked, and ApplyRedactions then
+// refused.
+func TestValidateRedactionsChecksAnnotationsOnAPageWithoutContent(t *testing.T) {
+	d := NewDocumentFromFormat(PageFormatA4)
+	p, err := d.Page(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fta := NewFreeTextAnnotation(p, Rectangle{LLX: 50, LLY: 650, URX: 250, URY: 680}, "note", TextStyle{Size: 12})
+	if err := p.Annotations().Add(fta); err != nil {
+		t.Fatal(err)
+	}
+	apDict, _ := resolveRefToDict(d.objects, fta.annotationBaseRef().dict["/AP"])
+	nStream, ok := resolveRef(d.objects, apDict["/N"]).(*pdfStream)
+	if !ok {
+		t.Fatal("FreeText /AP/N did not resolve to a stream")
+	}
+	delete(nStream.Dict, "/BBox")
+	if err := p.Annotations().Add(NewRedactAnnotation(p, Rectangle{LLX: 50, LLY: 650, URX: 150, URY: 680})); err != nil {
+		t.Fatal(err)
+	}
+	delete(p.pageDict(), "/Contents")
+
+	if err := d.ValidateRedactions(); err == nil {
+		t.Error("ValidateRedactions passed an appearance ApplyRedactions refuses")
+	}
+	if err := d.ApplyRedactions(); err == nil {
+		t.Error("ApplyRedactions did not refuse the malformed appearance")
+	}
+}
+
 // TestValidateRedactionsFlagsUnsafeAnnotationAppearance confirms
 // ValidateRedactions' pre-flight check catches a malformed/third-party
 // annotation appearance (no resolvable /BBox, which ISO 32000-1 §8.10.2
@@ -184,15 +215,17 @@ func TestApplyRedactionsLeavesNonOverlappingAnnotationAppearanceUntouched(t *tes
 // region -- the same "refuse rather than guess" stance
 // unsafeFormXObjectName already takes for a page-content Form XObject,
 // extended to annotation /AP streams. ApplyRedactions itself must refuse
-// the same way, not silently skip it.
+// the same way, not silently skip it. The region covers the annotation in
+// part: one wholly under it is deleted, appearance and all, and nothing is
+// refused (the second half).
 func TestValidateRedactionsFlagsUnsafeAnnotationAppearance(t *testing.T) {
 	d := NewDocumentFromFormat(PageFormatA4)
 	p, err := d.Page(1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rect := Rectangle{LLX: 50, LLY: 650, URX: 250, URY: 680}
-	fta := NewFreeTextAnnotation(p, rect, "note", TextStyle{Size: 12})
+	rect := Rectangle{LLX: 50, LLY: 650, URX: 150, URY: 680}
+	fta := NewFreeTextAnnotation(p, Rectangle{LLX: 50, LLY: 650, URX: 250, URY: 680}, "note", TextStyle{Size: 12})
 	if err := p.Annotations().Add(fta); err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +250,17 @@ func TestValidateRedactionsFlagsUnsafeAnnotationAppearance(t *testing.T) {
 	}
 	if err := d.ApplyRedactions(); err == nil {
 		t.Error("ApplyRedactions did not refuse on the malformed annotation appearance")
+	}
+
+	// Wholly under the region the annotation goes whole.
+	ra.SetRect(Rectangle{LLX: 40, LLY: 640, URX: 260, URY: 690})
+	if err := d.ValidateRedactions(); err != nil {
+		t.Errorf("ValidateRedactions refused an annotation the region covers whole: %v", err)
+	}
+	if err := d.ApplyRedactions(); err != nil {
+		t.Errorf("ApplyRedactions refused an annotation the region covers whole: %v", err)
+	}
+	if n := p.Annotations().Count(); n != 0 {
+		t.Errorf("%d annotations left on the page, want none", n)
 	}
 }

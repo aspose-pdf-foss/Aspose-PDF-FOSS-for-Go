@@ -111,7 +111,7 @@ func (r *PDFAValidationReport) add(rule, msg string) {
 // intent of Aspose.PDF for .NET's Document.Validate(PdfFormat) but returns a
 // structured report instead of writing an XML log.
 func (d *Document) ValidatePDFA(format PDFAFormat) *PDFAValidationReport {
-	defer d.holdDecoded()()
+	defer d.holdDecoded().release()
 	r := &PDFAValidationReport{Format: format, Conformant: true}
 	d.pdfaCheckXMP(format, r)
 	d.pdfaCheckEncryption(r)
@@ -233,7 +233,8 @@ func (d *Document) pdfaCheckEncryption(r *PDFAValidationReport) {
 
 func (d *Document) pdfaCheckFonts(r *PDFAValidationReport) {
 	used := d.pdfaUsedFonts()
-	for _, obj := range d.objects {
+	for _, num := range sortedObjectIDs(d.objects) { // in one order every run
+		obj := d.objects[num]
 		dict, ok := obj.Value.(pdfDict)
 		if !ok || !used[obj.Num] { // a font nothing renders with is not asked about
 			continue
@@ -429,13 +430,7 @@ func (d *Document) pageContentStreams(pageDict pdfDict) [][]byte {
 }
 
 func pdfaStreamBytes(s *pdfStream) []byte {
-	if s.Decoded {
-		return s.Data
-	}
-	if dec, err := decodeStream(s.Dict, s.Data); err == nil {
-		return dec
-	}
-	return s.Data
+	return decodedStreamData(s)
 }
 
 func (d *Document) pdfaCheckTransparency(format PDFAFormat, r *PDFAValidationReport) {

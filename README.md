@@ -916,7 +916,9 @@ stays free of network code.
   `/AP/N` appearance stream, so no `/NeedAppearances` flag is needed.
 - `Document.ApplyRedactions()` removes text glyphs, image XObjects, and paths inside a
   `Redact` annotation's `/QuadPoints`; `ValidateRedactions()` is a recommended pre-flight
-  parseability check. `NewJavaScriptAction` carries a documented security warning — embedded
+  parseability check. An annotation lying wholly under the redaction is deleted with its pop-up
+  and replies, and a form field all of whose widgets are under it loses its value; one covered
+  only in part keeps its data (what it draws under the redaction is removed). `NewJavaScriptAction` carries a documented security warning — embedded
   JavaScript executes in the recipient's viewer.
 
 ### Stamps

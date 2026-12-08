@@ -9,6 +9,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 )
 
 // encKeyLen is the document encryption key length in bytes (128-bit RC4).
@@ -51,6 +53,31 @@ type Permissions struct {
 	AllowAccessibility bool
 	AllowAssembly      bool
 	AllowPrintHighRes  bool
+}
+
+// permissionBits reads the /P of an encryption dictionary: 32 flag bits that a
+// file gives signed (-4) or unsigned (4294967292). The unsigned form is past
+// the range of a 32-bit int, where the parser keeps it as a real.
+func permissionBits(v pdfValue) int32 {
+	switch n := v.(type) {
+	case int:
+		return int32(uint32(int64(n)))
+	case float64:
+		if n >= math.MinInt32 && n <= math.MaxUint32 {
+			return int32(uint32(int64(n)))
+		}
+	}
+	return 0
+}
+
+// permissionValue is /P as it is written, unsigned: an int where an int holds
+// it, else a real, which is written with the same digits.
+func permissionValue(bits int32) pdfValue {
+	u := uint32(bits)
+	if strconv.IntSize > 32 || u <= math.MaxInt32 {
+		return int(u)
+	}
+	return float64(u)
 }
 
 // permissionsFromPDFBits is the inverse of toPDFBits: decode the /P value
@@ -203,7 +230,7 @@ func (c *encryptConfig) effectivePermissions() int32 {
 type encryptState struct {
 	// eager is the budget a decrypted stream is decoded within while the
 	// document is opened (nil: the per-stream limit alone).
-	eager *eagerBudget
+	eager         *eagerBudget
 	algorithm     EncryptionAlgorithm // used by Task 9's dispatcher
 	key           []byte              // RC4/AES-128: 16 bytes; AES-256: 32 bytes (FEK)
 	fileID        []byte              // 16 bytes; not used for V=5 R=6 key derivation

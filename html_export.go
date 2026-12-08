@@ -166,6 +166,7 @@ func dedupResourceSink(inner htmlResourceSink, cache map[[32]byte]string) htmlRe
 // default; with ResourceDir/ResourceWriter the heavy parts become external
 // files, and with SplitPages each page becomes its own <stem>_p<N>.html.
 func (d *Document) SaveHTML(outputPath string, opts ...HTMLSaveOptions) error {
+	defer d.holdDecoded().release()
 	opt := HTMLSaveOptions{}
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -255,6 +256,7 @@ func (d *Document) saveHTMLSplit(outputPath string, opt HTMLSaveOptions) error {
 // per page, a raster background under a text layer (transparent in
 // HTMLModeFaithful, visible in HTMLModeText) and link-annotation overlays.
 func (d *Document) WriteHTML(w io.Writer, opts ...HTMLSaveOptions) error {
+	defer d.holdDecoded().release()
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}

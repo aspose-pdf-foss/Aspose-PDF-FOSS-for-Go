@@ -24,6 +24,7 @@ import (
 
 // RemoveAllText removes every text-showing operator from the page content.
 func (p *Page) RemoveAllText() error {
+	defer p.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := p.doc.ApplyTextChanges(); err != nil {
 		return err
@@ -33,6 +34,7 @@ func (p *Page) RemoveAllText() error {
 
 // RemoveAllText removes every text-showing operator from all pages.
 func (d *Document) RemoveAllText() error {
+	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := d.ApplyTextChanges(); err != nil {
 		return err

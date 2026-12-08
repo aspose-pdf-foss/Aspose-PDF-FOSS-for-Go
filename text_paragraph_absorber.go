@@ -87,6 +87,7 @@ type paraWord struct {
 // TextExtractOptions.Rectangle; a rectangle holding no text gives no
 // paragraph.
 func (a *TextParagraphAbsorber) Visit(p *Page) error {
+	defer p.holdDecoded().release()
 	a.paragraphs = nil
 	rects := a.rects
 	if len(rects) == 0 {

@@ -151,13 +151,13 @@ func (d *Document) Split() ([]*Document, error) {
 	result := make([]*Document, len(d.pages))
 	for i, page := range d.pages {
 		deps := cloneObjects(collectPageDeps(d.objects, page))
-		result[i] = &Document{
+		result[i] = (&Document{
 			objects:    deps,
 			pages:      []*pdfObject{deps[page.Num]},
 			nextID:     maxObjectID(deps) + 1,
 			version:    d.version,
 			versionSet: d.versionSet,
-		}
+		}).ownStreams(0)
 	}
 	return result, nil
 }
@@ -197,11 +197,11 @@ func (d *Document) Extract(ranges ...PageRange) (*Document, error) {
 	for i, p := range selected {
 		clonedPages[i] = merged[p.Num]
 	}
-	return &Document{
+	return (&Document{
 		objects:    merged,
 		pages:      clonedPages,
 		nextID:     maxObjectID(merged) + 1,
 		version:    d.version,
 		versionSet: d.versionSet,
-	}, nil
+	}).ownStreams(0), nil
 }
