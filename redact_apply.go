@@ -40,9 +40,7 @@ func (d *Document) ValidateRedactions() error {
 		if err != nil {
 			return fmt.Errorf("ValidateRedactions: page %d: %w", page.Number(), err)
 		}
-		if data == nil {
-			continue
-		}
+		// A page without content still has annotations to redact into.
 		ops, err := parseContentStream(data)
 		if err != nil {
 			return fmt.Errorf("ValidateRedactions: page %d content stream: %w", page.Number(), err)
@@ -237,6 +235,11 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // through to the rewriter's default case and pass through completely
 // unexamined, the same class of leak as pdf-go-ye1z's XObject-image case
 // but for pixel data that was never a separate XObject to begin with.
+// An annotation lying wholly under the regions is deleted with its pop-up
+// and replies, and a form field all of whose widgets are under them loses
+// its value (removeCoveredAnnotations, pdf-go-yggw): redacting into an
+// appearance left the annotation's own /Contents, author and link target
+// in the file. One covered in part keeps its data.
 // A tiling pattern whose every fill was redacted away is now dropped from
 // the page's /Resources/Pattern (pdf-go-ifik, closed; prunePagePatterns,
 // redact_apply_pattern.go), so its cell content — which can hold text —
@@ -355,6 +358,10 @@ func applyRedactionsToPage(p *Page) error {
 	if len(regions) == 0 {
 		return nil // no regions to apply
 	}
+
+	// An annotation wholly under the fill goes whole, before its appearance
+	// would be redacted into.
+	removeCoveredAnnotations(p, regions)
 
 	if err := redactPageContent(p, regions, true); err != nil {
 		return err
