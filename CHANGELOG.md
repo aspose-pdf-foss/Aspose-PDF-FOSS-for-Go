@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.3] — 2026-12-08
+
+A security release. Opening or converting a crafted PDF of a few kilobytes could take seconds and gigabytes in places the open limits did not reach (GHSA-j4cj-9rcv-35mc), and a stream too large to decode on open was decoded again by every object and pass that read it. `ApplyRedactions` left the text of annotations and the values of form fields under a redaction in the saved file; they are now removed. Also the follow-ups reported in #32, and running on 32-bit targets.
+
 ### Security
 
 - **Opening a crafted file stays within one budget, whatever it takes to open it** ([GHSA-j4cj-9rcv-35mc](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-j4cj-9rcv-35mc), gaps in the limits added for GHSA-rfwg-hxcj-7pp5 and GHSA-rjcr-8c3j-4jpm, reported by shadowhunter1470-svg). A cross-reference stream was decoded whole, up to 1 GiB, outside the open budget, once for every section of a `/Prev` chain and every `/XRefStm`, and again for a table rebuilt by scanning, which since v0.19.2 reads the file's cross-reference streams (a 1.5 KB file took 2 GB to open, 110 KB took 25 s and 51 GB). It is now decoded only as far as its `/W` and `/Index` need, and that is charged to the budget. Object streams were decoded outside the budget too, each up to 64 MiB (59 KB took 25 s and 41 GB); they and the cross-reference streams now share a 256 MiB budget of their own for the whole open, apart from the one for ordinary streams, so a file whose streams use theirs up still finds its objects, and an object stream read by several attempts at opening is decoded once. A stream stored inside an object stream, which ISO 32000-1 §7.5.7 does not allow, was decoded without any budget and kept (6.5 KB held 2.56 GB); it is refused. A filter chain that failed at a later filter was not charged for what the earlier ones had produced.
@@ -895,7 +899,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.2...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.3...HEAD
+[0.19.3]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.18.0...v0.19.0
