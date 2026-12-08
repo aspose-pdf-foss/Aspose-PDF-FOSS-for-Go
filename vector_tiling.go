@@ -58,7 +58,7 @@ func (t *TilingPattern) ensureBuilt() (int, error) {
 	if t.patternID != 0 {
 		return t.patternID, nil
 	}
-	content, err := t.canvas.contentStreams()
+	content, err := t.canvas.canvasContent()
 	if err != nil {
 		return 0, err
 	}
