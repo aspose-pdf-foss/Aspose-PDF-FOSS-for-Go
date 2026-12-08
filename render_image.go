@@ -69,7 +69,7 @@ func (rd *renderer) drawImageXObject(name string, stream *pdfStream) {
 		// Decode it so the mask samples are the real 1-bpp bitmap (jbig2Decode
 		// packs foreground as sample 0, which a default /Decode paints).
 		if f := primaryFilter(stream.Dict); f == "/JBIG2Decode" || f == "/JBIG2" {
-			if dec, err := jbig2Decode(stream.Data, jbig2GlobalsData(objects, stream.Dict), w, h); err == nil {
+			if dec, err := jbig2DecodeImage(objects, stream, w, h); err == nil {
 				data = dec
 			}
 		}

@@ -88,7 +88,7 @@ func (st *jbig2State) handleHalftoneRegion(s jbig2Segment) {
 	// Patterns come from the referred-to pattern dictionary.
 	var patterns []jbig2Bitmap
 	for _, r := range s.refs {
-		if pats, ok := st.patterns[r]; ok {
+		if pats, ok := st.patternsOf(r); ok {
 			patterns = pats
 			break
 		}

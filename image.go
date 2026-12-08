@@ -163,7 +163,33 @@ func (info *ImageInfo) extract(samplesOnly bool) (*Image, error) {
 	if info.Inline {
 		return extractInlineImageData(img, info.dict, info.rawData)
 	}
-	return extractXObjectImageData(img, info.objects, info.stream, info.formVal)
+	if samplesOnly || info.stream == nil {
+		return extractXObjectImageData(img, info.objects, info.stream, info.formVal)
+	}
+	// One image placed many times was decoded and encoded for every placement:
+	// in a call that reads content it is extracted once (call_work.go), and
+	// each placement gets a copy with its own place on the page.
+	type extracted struct {
+		img *Image
+		err error
+	}
+	got, ok := madeOnce(info.stream, "extracted", func() (extracted, int, int) {
+		out, err := extractXObjectImageData(img, info.objects, info.stream, info.formVal)
+		if err != nil {
+			return extracted{err: err}, 0, 0
+		}
+		return extracted{img: out}, len(out.Data), max(len(out.Data), 4*out.Width*out.Height)
+	})
+	if !ok {
+		return nil, errRepeatedWork
+	}
+	if got.err != nil {
+		return nil, got.err
+	}
+	out := *got.img
+	out.Data = append([]byte(nil), out.Data...)
+	out.X, out.Y, out.PageWidth, out.PageHeight = info.X, info.Y, info.PageWidth, info.PageHeight
+	return &out, nil
 }
 
 // extractXObjectImageData decodes an XObject image stream into the provided Image.
@@ -200,7 +226,7 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 			return nil, err
 		}
 
-		smAlpha, smW, smH, hasSMask := decodeSoftMaskData(objects, stream.Dict["/SMask"])
+		soft := softMaskOf(objects, stream.Dict["/SMask"])
 		maskVal, hasMask := stream.Dict["/Mask"]
 
 		// CMYK JPEGs decode wrong through Go's CMYK→RGB (Adobe files store
@@ -216,7 +242,7 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		if img.ColorSpace == ColorSpaceICCBased {
 			iccProf = iccImageProfile(objects, stream.Dict)
 		}
-		if img.ColorSpace == ColorSpaceDeviceCMYK || hasSMask || hasMask || iccProf != nil {
+		if img.ColorSpace == ColorSpaceDeviceCMYK || soft != nil || hasMask || iccProf != nil {
 			pixels, _, _, err := decodeJPEGToPixels(jpegData)
 			if err != nil {
 				return nil, err
@@ -225,12 +251,12 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 				pixels = iccProf.convertPixels(pixels, img.Width*img.Height)
 			}
 			var alphaMask []byte
-			if hasSMask {
-				pixels, alphaMask, img.Width, img.Height = fitSoftMask(pixels, 3, img.Width, img.Height, smAlpha, smW, smH)
+			if soft != nil {
+				pixels, alphaMask, img.Width, img.Height = soft.fitSoft(pixels, 3, img.Width, img.Height)
 			}
 			if hasMask {
-				if mAlpha, mw, mh, ok := decodeStencilMask(objects, maskVal); ok {
-					pixels, alphaMask, img.Width, img.Height = applyStencilMask(pixels, 3, img.Width, img.Height, mAlpha, mw, mh)
+				if stencil := stencilMaskOf(objects, maskVal); stencil != nil {
+					pixels, alphaMask, img.Width, img.Height = stencil.fitStencil(pixels, 3, img.Width, img.Height)
 				}
 			}
 			if err := img.setSamples(pixels, img.Width, img.Height, 8, 3, alphaMask); err != nil {
@@ -261,14 +287,14 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 			img.Height = h
 		}
 		var alphaMask []byte
-		if smAlpha, smW, smH, ok := decodeSoftMaskData(objects, stream.Dict["/SMask"]); ok {
-			pixels, alphaMask, img.Width, img.Height = fitSoftMask(pixels, comps, img.Width, img.Height, smAlpha, smW, smH)
+		if soft := softMaskOf(objects, stream.Dict["/SMask"]); soft != nil {
+			pixels, alphaMask, img.Width, img.Height = soft.fitSoft(pixels, comps, img.Width, img.Height)
 		}
 		// MRC scans put a high-res bilevel /Mask stencil over a low-res colour
 		// foreground. Composite at the mask's resolution so text stays sharp.
 		if maskVal, ok := stream.Dict["/Mask"]; ok {
-			if mAlpha, mw, mh, ok := decodeStencilMask(objects, maskVal); ok {
-				pixels, alphaMask, img.Width, img.Height = applyStencilMask(pixels, comps, img.Width, img.Height, mAlpha, mw, mh)
+			if stencil := stencilMaskOf(objects, maskVal); stencil != nil {
+				pixels, alphaMask, img.Width, img.Height = stencil.fitStencil(pixels, comps, img.Width, img.Height)
 			}
 		}
 		if err := img.setSamples(pixels, img.Width, img.Height, 8, comps, alphaMask); err != nil {
@@ -288,13 +314,13 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 	}
 
 	if filter == "/JBIG2Decode" || filter == "/JBIG2" {
-		decoded, err := jbig2Decode(stream.Data, jbig2GlobalsData(objects, stream.Dict), img.Width, img.Height)
+		decoded, err := jbig2DecodeImage(objects, stream, img.Width, img.Height)
 		if err != nil {
 			return nil, err
 		}
 		var alphaMask []byte
-		if smAlpha, smW, smH, ok := decodeSoftMaskData(objects, stream.Dict["/SMask"]); ok {
-			alphaMask = resampleAlpha(smAlpha, smW, smH, img.Width, img.Height)
+		if soft := softMaskOf(objects, stream.Dict["/SMask"]); soft != nil {
+			alphaMask = resampleAlpha(soft.alpha, soft.w, soft.h, img.Width, img.Height)
 		}
 		// A fully inverted /Decode [1 0] flips the 1-bpp samples (scanned
 		// documents store the image black-on-white but invert via /Decode);
@@ -364,17 +390,20 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 	}
 
 	var alphaMask []byte
-	if smAlpha, smW, smH, ok := decodeSoftMaskData(objects, stream.Dict["/SMask"]); ok {
+	// A mask's alpha is shared by the images under it: ownAlpha before a change.
+	soft := softMaskOf(objects, stream.Dict["/SMask"])
+	if soft != nil {
 		if bpc == 8 {
-			rawPixels, alphaMask, img.Width, img.Height = fitSoftMask(rawPixels, components, img.Width, img.Height, smAlpha, smW, smH)
+			rawPixels, alphaMask, img.Width, img.Height = soft.fitSoft(rawPixels, components, img.Width, img.Height)
 		} else {
-			alphaMask = resampleAlpha(smAlpha, smW, smH, img.Width, img.Height)
+			alphaMask = resampleAlpha(soft.alpha, soft.w, soft.h, img.Width, img.Height)
 		}
 	}
 	if keyAlpha != nil {
 		if alphaMask == nil {
 			alphaMask = keyAlpha
 		} else {
+			alphaMask = soft.ownAlpha(alphaMask)
 			for i := range alphaMask {
 				if i < len(keyAlpha) && keyAlpha[i] == 0 {
 					alphaMask[i] = 0
@@ -387,14 +416,12 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 	// underlying page content (text) is not covered (38329.pdf). decodeStencilMask
 	// returns 255 where the image paints and 0 where it is masked out.
 	if hasStencilMask {
-		if mAlpha, mw, mh, ok := decodeStencilMask(objects, stream.Dict["/Mask"]); ok {
-			ms := mAlpha
-			if mw != img.Width || mh != img.Height {
-				ms = resampleAlpha(mAlpha, mw, mh, img.Width, img.Height)
-			}
+		if stencil := stencilMaskOf(objects, stream.Dict["/Mask"]); stencil != nil {
+			ms := resampleAlpha(stencil.alpha, stencil.w, stencil.h, img.Width, img.Height)
 			if alphaMask == nil {
 				alphaMask = ms
 			} else {
+				alphaMask = soft.ownAlpha(alphaMask)
 				for i := range alphaMask {
 					if i < len(ms) && ms[i] == 0 {
 						alphaMask[i] = 0
@@ -511,7 +538,7 @@ func decodeStencilMask(objects map[int]*pdfObject, maskVal pdfValue) (alpha []by
 	switch primaryFilter(stream.Dict) {
 	case "/JBIG2Decode", "/JBIG2":
 		var err error
-		bits, err = jbig2Decode(stream.Data, jbig2GlobalsData(objects, stream.Dict), w, h)
+		bits, err = jbig2DecodeImage(objects, stream, w, h)
 		if err != nil {
 			return nil, 0, 0, false
 		}
@@ -735,7 +762,7 @@ func decodeSoftMaskData(objects map[int]*pdfObject, smaskVal pdfValue) (alpha []
 	var data []byte
 	switch primaryFilter(stream.Dict) {
 	case "/JBIG2Decode", "/JBIG2":
-		dec, err := jbig2Decode(stream.Data, jbig2GlobalsData(objects, stream.Dict), w, h)
+		dec, err := jbig2DecodeImage(objects, stream, w, h)
 		if err != nil {
 			return nil, 0, 0, false
 		}
@@ -881,6 +908,82 @@ func fitSoftMask(pixels []byte, comps, iw, ih int, alpha []byte, mw, mh int) (ou
 		return applyStencilMask(pixels, comps, iw, ih, alpha, mw, mh)
 	}
 	return pixels, resampleAlpha(alpha, mw, mh, iw, ih), iw, ih
+}
+
+// maskAlpha is a soft mask or a stencil mask decoded to one alpha byte per
+// pixel. The alpha is shared by every image under the mask and must not be
+// changed.
+type maskAlpha struct {
+	alpha []byte
+	w, h  int
+	from  *pdfStream
+}
+
+// softMaskOf decodes the /SMask of an image, nil when there is none or it
+// cannot be read, and stencilMaskOf its /Mask stencil. A mask is decoded once
+// in a call that reads content, however many images lie under it
+// (call_work.go): it was decoded and expanded again for every one of them.
+func softMaskOf(objects map[int]*pdfObject, v pdfValue) *maskAlpha {
+	return maskOf(objects, v, "softmask", decodeSoftMaskData)
+}
+
+func stencilMaskOf(objects map[int]*pdfObject, v pdfValue) *maskAlpha {
+	return maskOf(objects, v, "stencil", decodeStencilMask)
+}
+
+func maskOf(objects map[int]*pdfObject, v pdfValue, kind string,
+	decode func(map[int]*pdfObject, pdfValue) ([]byte, int, int, bool)) *maskAlpha {
+	stream, ok := resolveRef(objects, v).(*pdfStream)
+	if !ok {
+		return nil
+	}
+	m, _ := madeOnce(stream, kind, func() (*maskAlpha, int, int) {
+		alpha, w, h, ok := decode(objects, stream)
+		if !ok {
+			return nil, 0, 0
+		}
+		return &maskAlpha{alpha: alpha, w: w, h: h, from: stream}, len(alpha), len(alpha)
+	})
+	return m
+}
+
+// fitSoft is fitSoftMask, and fitStencil applyStencilMask, for a mask that
+// several images may share. Bringing an image to the grid of a larger mask
+// makes mask-sized samples for every image, whatever the size of the image:
+// 32 one-pixel images under one 60 MiB mask took ExtractImages 36 s. The first
+// image of a call is brought to the mask's grid as before; later ones are
+// charged to the call's allowance for repeated work, and once that is spent
+// the mask is taken at the image's size instead.
+func (m *maskAlpha) fitSoft(pixels []byte, comps, iw, ih int) (outPix, outAlpha []byte, ow, oh int) {
+	if m.w >= iw && m.h >= ih && !m.mayGrow(iw, ih) {
+		return pixels, resampleAlpha(m.alpha, m.w, m.h, iw, ih), iw, ih
+	}
+	return fitSoftMask(pixels, comps, iw, ih, m.alpha, m.w, m.h)
+}
+
+func (m *maskAlpha) fitStencil(pixels []byte, comps, iw, ih int) (outPix, outAlpha []byte, ow, oh int) {
+	if !m.mayGrow(iw, ih) {
+		return pixels, resampleAlpha(m.alpha, m.w, m.h, iw, ih), iw, ih
+	}
+	return applyStencilMask(pixels, comps, iw, ih, m.alpha, m.w, m.h)
+}
+
+// mayGrow reports whether an image of iw x ih may be brought to the mask's
+// grid: always when that makes no more samples than the image has.
+func (m *maskAlpha) mayGrow(iw, ih int) bool {
+	if int64(m.w)*int64(m.h) <= int64(iw)*int64(ih) {
+		return true
+	}
+	return mayRepeat(m.from, "grow", 4*m.w*m.h) // as samples to draw
+}
+
+// ownAlpha returns alpha as a slice the caller may change: a copy when it is
+// the mask's own.
+func (m *maskAlpha) ownAlpha(alpha []byte) []byte {
+	if m != nil && len(alpha) > 0 && len(m.alpha) > 0 && &alpha[0] == &m.alpha[0] {
+		return append([]byte(nil), alpha...)
+	}
+	return alpha
 }
 
 // resolveIndexedPalette extracts the palette bytes and base component count
