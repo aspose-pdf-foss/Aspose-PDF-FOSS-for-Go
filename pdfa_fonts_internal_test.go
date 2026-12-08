@@ -3,6 +3,8 @@
 package asposepdf
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -205,6 +207,44 @@ func TestFallbackFontNameBeatsSerifFlag(t *testing.T) {
 		f := fallbackFontFor(fontInfo{name: name, serif: true})
 		if f == nil || !strings.HasPrefix(f.postScriptName, want) {
 			t.Errorf("%s: wrong substitute, want %s", name, want)
+		}
+	}
+}
+
+// The fonts are found in a map of objects, and the report listed them in the
+// order the map happened to give: two runs over one document disagreed.
+func TestPDFAFontIssuesComeInOneOrder(t *testing.T) {
+	doc := NewDocument(300, 200)
+	page, _ := doc.Page(1)
+	fonts := pdfDict{}
+	var content strings.Builder
+	var want []string
+	for i := 0; i < 24; i++ {
+		name := fmt.Sprintf("/Face%02d", i)
+		id := doc.addObject(pdfDict{
+			"/Type":     pdfName("/Font"),
+			"/Subtype":  pdfName("/Type1"),
+			"/BaseFont": pdfName(name),
+		})
+		fonts[fmt.Sprintf("/F%d", i)] = pdfRef{Num: id}
+		fmt.Fprintf(&content, "BT /F%d 12 Tf 20 20 Td (n) Tj ET\n", i)
+		want = append(want, name)
+	}
+	pd, _ := page.pageObj().Value.(pdfDict)
+	pd["/Resources"] = pdfDict{"/Font": fonts}
+	if err := page.appendToContentStream([]byte(content.String())); err != nil {
+		t.Fatal(err)
+	}
+
+	for run := 0; run < 8; run++ {
+		var got []string
+		for _, is := range doc.ValidatePDFA(PDFA2B).Issues {
+			if is.Rule == "FONT_NOT_EMBEDDED" {
+				got = append(got, strings.Fields(is.Message)[1])
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("run %d: fonts reported as %v, want them in object order %v", run, got, want)
 		}
 	}
 }

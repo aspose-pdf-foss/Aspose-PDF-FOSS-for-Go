@@ -233,7 +233,8 @@ func (d *Document) pdfaCheckEncryption(r *PDFAValidationReport) {
 
 func (d *Document) pdfaCheckFonts(r *PDFAValidationReport) {
 	used := d.pdfaUsedFonts()
-	for _, obj := range d.objects {
+	for _, num := range sortedObjectIDs(d.objects) { // in one order every run
+		obj := d.objects[num]
 		dict, ok := obj.Value.(pdfDict)
 		if !ok || !used[obj.Num] { // a font nothing renders with is not asked about
 			continue
