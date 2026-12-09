@@ -29,13 +29,14 @@ func newJBIG2Ctx(symCodeLen int) *jbig2Ctx {
 	}
 }
 
-// jbig2Log2 returns the number of bits needed to code values 0..x, matching the
-// reference SBSYMCODELEN / symbol-code-length convention (min 1).
+// jbig2Log2 returns ceil(log2(x)), the number of bits that tell x things apart:
+// the length of a symbol ID in arithmetic coding (SBSYMCODELEN, ITU-T T.88
+// §6.4.10, §6.5.8.2.3) and the number of bitplanes of a halftone (HBPP,
+// §6.6.5). One thing takes no bits: a text region over a single symbol codes
+// no ID at all, and reading a bit for it there takes every later decision of
+// the arithmetic decoder out of step.
 func jbig2Log2(x int) int {
-	if x <= 0 {
-		return 0
-	}
-	n := 1
+	n := 0
 	for x > (1 << uint(n)) {
 		n++
 	}

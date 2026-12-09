@@ -227,7 +227,16 @@ func jbig2MMRDecodeAdvance(d []byte, pos *int, width, height int) jbig2Bitmap {
 		}
 		ref = append(cur[:len(cur):len(cur)], width, width)
 	}
-	// Skip an EOFB (two EOL codes: 24 zero/one bits) if present, then byte-align.
+	// A plane ends with an EOFB (two EOL codes, 000000000001 twice) and is then
+	// padded to a whole byte: the next plane starts after both.
+	save := *br
+	eofb := 0
+	for i := 0; i < 24; i++ {
+		eofb = eofb<<1 | br.bit()
+	}
+	if eofb != 0x001001 {
+		*br = save
+	}
 	br.align()
 	*pos += br.pos
 	return bm

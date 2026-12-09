@@ -8,11 +8,11 @@ import (
 )
 
 // JBIG2 (ITU-T T.88) bilevel image decoding for the PDF /JBIG2Decode filter.
-// Phase 1 covers the embedded-organization segment stream with the arithmetic
-// (MQ) coding path: page info, generic regions, symbol dictionaries and text
-// regions — the combination scanned-document PDFs almost always use. Out of
-// scope (tracked separately): halftone/refinement regions, MMR coding, and the
-// Huffman-coded symbol/text variants.
+// It reads the embedded-organization segment stream: page info, generic
+// regions, symbol dictionaries and text regions on the arithmetic (MQ) coding
+// path — the combination scanned-document PDFs almost always use — and, in
+// the other jbig2_*.go files, their Huffman-coded variants, MMR coding, pattern
+// dictionaries with halftone regions, and refinement regions.
 //
 // jbig2Decode parses globals (from /DecodeParms /JBIG2Globals, may be nil) plus
 // the image stream, composes the page bitmap at width×height, and returns it
@@ -550,9 +550,6 @@ func (st *jbig2State) handleTextRegion(s jbig2Segment) {
 	}
 
 	symCodeLen := jbig2Log2(len(symbols))
-	if symCodeLen < 1 {
-		symCodeLen = 1
-	}
 	ctx := newJBIG2Ctx(symCodeLen)
 	dec := newMQDecoder(d, p, len(d))
 	region := dec.decodeTextRegion(ctx, symbols, textRegionParams{
