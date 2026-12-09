@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.4] — 2026-12-09
+
+Decoding checked against other readers. Every JBIG2 stream of the test corpus, and 243 thousand streams coded with the other filters, were decoded and compared bit for bit with what MuPDF gives; where the difference was ours it is fixed. Images stored with the TIFF predictor came out as streaks and were saved that way; streams with a PNG predictor whose last row is cut short, mixed Group 3 fax images and JBIG2 text over a single symbol were lost or misread. And what a call makes from a stream several images share is made once, which bounds the time and memory a small crafted file can take in rendering and image extraction.
+
 ### Security
 
 - **What a call makes from a shared stream is made once** (the pattern of the streams decoded once per call in v0.19.3, in the image pipeline, where it does not depend on how the stream was decoded). The segments of a JBIG2 globals stream were parsed and processed for every image naming it; the alpha of a soft mask or a stencil was decoded for every image under it, and each of those images was brought to the mask's size, whatever its own; an image the render cache had no room for was decoded at every `Do`; `ExtractImages` decoded and encoded an image for every placement. In files of 1.3 to 7 KB: eight images over 60 MiB of globals took `RenderImage` 4.0 s and 22 GB, now 0.6 s and 2.4 GB; 32 one-pixel images under one 60 MiB mask took `RenderImage` 13 s and 14 GB and `ExtractImages` 36 s, now 2.1 s, 1.8 GB and 5.9 s, and no more for 256 such images; a 100 MiB image drawn eight times took 4.8 s and 4.5 GB, now 0.9 s and 0.8 GB; 32 placements of a 60 MiB image took `ExtractImages` 7 s, now 0.3 s. While a call that reads content runs, each of these is made once and kept, the least recently used dropped once more than 256 MiB is kept. Making one again after it was dropped, and bringing a second and later image to the grid of a mask larger than it, is charged to an allowance of 1 GiB and 2,048 bytes for every byte of the file; past it a mask is taken at the image's own size and an image is not decoded again. Nothing is kept when the call returns. The pages one call renders now decode an image they share once. A sample of 1,652 corpus documents gives the same text, images, first-page rendering and PDF/A reports as before; the 88 corpus documents whose images name a JBIG2 globals stream give the same images and renderings on all 316 pages compared, and 855 of their 863 JBIG2 images decode as MuPDF decodes them (the other eight differed before this change too).
@@ -912,7 +916,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.3...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.4...HEAD
+[0.19.4]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.0...v0.19.1
