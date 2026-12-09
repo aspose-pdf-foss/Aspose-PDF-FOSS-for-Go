@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -489,7 +490,7 @@ func decodeStreamChain(d pdfDict, raw []byte, limit int) ([]byte, int, error) {
 	// decoding here would run with empty params (wrong /Columns, /K, /BlackIs1
 	// for CCITT) and mis-mark the stream Decoded, blocking the post-pass that
 	// would resolve the reference and decode correctly (39952.pdf).
-	if hasIndirectFilter(d["/DecodeParms"]) || hasIndirectFilter(d["/DP"]) {
+	if hasIndirectParms(d["/DecodeParms"]) || hasIndirectParms(d["/DP"]) {
 		return nil, 0, fmt.Errorf("indirect /DecodeParms reference")
 	}
 
@@ -523,39 +524,98 @@ func decodeStreamChain(d pdfDict, raw []byte, limit int) ([]byte, int, error) {
 		}
 		spent += len(data)
 		if params[i] != nil {
-			predictor := dictGetInt(params[i], "/Predictor")
-			if predictor >= 10 { // PNG predictor
-				columns := dictGetInt(params[i], "/Columns")
-				if columns == 0 {
-					columns = 1
-				}
-				colors := dictGetInt(params[i], "/Colors")
-				if colors == 0 {
-					colors = 1
-				}
-				bpcP := dictGetInt(params[i], "/BitsPerComponent")
-				if bpcP == 0 {
-					bpcP = 8
-				}
-				// Values a file can make negative, zero or overflowing
-				// (/Columns -2 divided by zero) are refused (GHSA-rfwg-
-				// hxcj-7pp5 point 6).
-				if columns < 1 || columns > 1<<24 || colors < 1 || colors > 32 || bpcP < 1 || bpcP > 16 {
-					return nil, spent, fmt.Errorf("PNG predictor: /Columns %d /Colors %d /BitsPerComponent %d out of range", columns, colors, bpcP)
-				}
-				rowBytes := (columns*colors*bpcP + 7) / 8
-				bpp := colors * bpcP / 8
-				if bpp < 1 {
-					bpp = 1
-				}
-				data, err = applyPNGPredictor(data, rowBytes, bpp)
-				if err != nil {
-					return nil, spent, err
-				}
+			if data, err = reversePredictor(params[i], data); err != nil {
+				return nil, spent, err
 			}
 		}
 	}
 	return data, spent, nil
+}
+
+// reversePredictor undoes the predictor a stream was coded with before it was
+// compressed (ISO 32000-1 §7.4.4.4): /Predictor 2, the TIFF one, and 10-15,
+// the PNG ones. The TIFF predictor was not undone at all, so an image coded
+// with it came out as the differences between its pixels, and was written
+// that way, without its /DecodeParms, when the document was saved.
+func reversePredictor(parms pdfDict, data []byte) ([]byte, error) {
+	predictor := dictGetInt(parms, "/Predictor")
+	if predictor != 2 && predictor < 10 {
+		return data, nil
+	}
+	columns := dictGetInt(parms, "/Columns")
+	if columns == 0 {
+		columns = 1
+	}
+	colors := dictGetInt(parms, "/Colors")
+	if colors == 0 {
+		colors = 1
+	}
+	bpc := dictGetInt(parms, "/BitsPerComponent")
+	if bpc == 0 {
+		bpc = 8
+	}
+	// Values a file can make negative, zero or overflowing (/Columns -2
+	// divided by zero) are refused (GHSA-rfwg-hxcj-7pp5 point 6).
+	if columns < 1 || columns > 1<<24 || colors < 1 || colors > 32 || bpc < 1 || bpc > 16 {
+		kind := "PNG"
+		if predictor == 2 {
+			kind = "TIFF"
+		}
+		return nil, fmt.Errorf("%s predictor: /Columns %d /Colors %d /BitsPerComponent %d out of range", kind, columns, colors, bpc)
+	}
+	rowBytes := (columns*colors*bpc + 7) / 8
+	if predictor == 2 {
+		return applyTIFFPredictor(data, columns, colors, bpc), nil
+	}
+	// The sample to the left is a whole pixel back, its size rounded up to
+	// bytes: two for three colours of four bits, which rounding down made one.
+	return applyPNGPredictor(data, rowBytes, (colors*bpc+7)/8)
+}
+
+// applyTIFFPredictor reverses TIFF predictor 2: each sample was stored as its
+// difference from the same component of the pixel to its left, row by row.
+// Samples of 8 and 16 bits are added as numbers, smaller ones within their
+// bits, the bits that pad a row to a whole byte left as they are. A last row
+// cut short is undone as far as it goes.
+func applyTIFFPredictor(data []byte, columns, colors, bpc int) []byte {
+	if len(data) == 0 || bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
+		return data
+	}
+	rowBytes := (columns*colors*bpc + 7) / 8
+	out := make([]byte, len(data))
+	for start := 0; start < len(data); start += rowBytes {
+		in := data[start:min(start+rowBytes, len(data))]
+		row := out[start : start+len(in)]
+		switch bpc {
+		case 8:
+			for j := range in {
+				row[j] = in[j]
+				if j >= colors {
+					row[j] += row[j-colors]
+				}
+			}
+		case 16:
+			copy(row, in)
+			for j := 2 * colors; j+1 < len(in); j += 2 {
+				v := uint16(in[j])<<8 | uint16(in[j+1])
+				v += uint16(row[j-2*colors])<<8 | uint16(row[j-2*colors+1])
+				row[j], row[j+1] = byte(v>>8), byte(v)
+			}
+		default:
+			mask := byte(1)<<uint(bpc) - 1
+			sample := func(b []byte, k int) byte {
+				return b[k*bpc/8] >> uint(8-bpc-k*bpc%8) & mask
+			}
+			copy(row, in)
+			for k := colors; k < columns*colors && (k+1)*bpc <= len(in)*8; k++ {
+				v := sample(in, k)
+				v = (v + sample(row, k-colors)) & mask
+				shift := uint(8 - bpc - k*bpc%8)
+				row[k*bpc/8] = row[k*bpc/8]&^(mask<<shift) | v<<shift
+			}
+		}
+	}
+	return out
 }
 
 // toParamsList returns a slice of DecodeParms dicts (one per filter).
@@ -586,29 +646,32 @@ func toParamsList(v pdfValue, n int) []pdfDict {
 // min 1) — for an RGB8 image that is 3, not 1, per the PNG spec.
 func applyPNGPredictor(data []byte, rowBytes, bpp int) ([]byte, error) {
 	stride := rowBytes + 1
-	if len(data)%stride != 0 {
-		return nil, fmt.Errorf("PNG predictor: data length %d not divisible by stride %d", len(data), stride)
+	// A last row cut short is undone as far as it goes: producers leave out
+	// the padding of the last row, and refusing the stream for it lost the
+	// whole image, shading or font.
+	rows := (len(data) + stride - 1) / stride
+	if len(data)%stride == 1 {
+		rows-- // a filter type with no row behind it
 	}
-	rows := len(data) / stride
 	if rows == 0 {
 		// No row at all: nothing to allocate a row buffer for, which /Columns
 		// can make a gigabyte (GHSA-rjcr-8c3j-4jpm point 4).
 		return []byte{}, nil
 	}
-	out := make([]byte, rows*rowBytes)
-	prev := make([]byte, rowBytes)
+	out := make([]byte, len(data)-(len(data)+stride-1)/stride)
+	prev := make([]byte, min(rowBytes, len(out)))
 
 	for i := 0; i < rows; i++ {
-		row := data[i*stride : (i+1)*stride]
+		row := data[i*stride : min((i+1)*stride, len(data))]
 		filterType := row[0]
 		curr := row[1:]
-		outRow := out[i*rowBytes : (i+1)*rowBytes]
+		outRow := out[i*rowBytes : i*rowBytes+len(curr)]
 
 		switch filterType {
 		case 0: // None
 			copy(outRow, curr)
 		case 1: // Sub
-			for j := 0; j < rowBytes; j++ {
+			for j := range curr {
 				a := byte(0)
 				if j >= bpp {
 					a = outRow[j-bpp]
@@ -616,11 +679,11 @@ func applyPNGPredictor(data []byte, rowBytes, bpp int) ([]byte, error) {
 				outRow[j] = curr[j] + a
 			}
 		case 2: // Up
-			for j := 0; j < rowBytes; j++ {
+			for j := range curr {
 				outRow[j] = curr[j] + prev[j]
 			}
 		case 3: // Average
-			for j := 0; j < rowBytes; j++ {
+			for j := range curr {
 				a := byte(0)
 				if j >= bpp {
 					a = outRow[j-bpp]
@@ -628,7 +691,7 @@ func applyPNGPredictor(data []byte, rowBytes, bpp int) ([]byte, error) {
 				outRow[j] = curr[j] + byte((int(a)+int(prev[j]))/2)
 			}
 		case 4: // Paeth
-			for j := 0; j < rowBytes; j++ {
+			for j := range curr {
 				a := byte(0)
 				c := byte(0)
 				if j >= bpp {
@@ -782,6 +845,30 @@ func hasIndirectFilter(v pdfValue) bool {
 		}
 	}
 	return false
+}
+
+// hasIndirectParms is hasIndirectFilter for /DecodeParms and /DP, looking
+// into the dictionaries as well: a parameter may itself be an indirect
+// reference (/Columns 14 0 R), and decoding with its default in its place
+// gives other data, which then passed for the stream's. /JBIG2Globals is a
+// stream, so always a reference.
+func hasIndirectParms(v pdfValue) bool {
+	if hasIndirectFilter(v) {
+		return true
+	}
+	inDict := func(el pdfValue) bool {
+		d, _ := el.(pdfDict)
+		for key, pv := range d {
+			if _, isRef := pv.(pdfRef); isRef && key != "/JBIG2Globals" {
+				return true
+			}
+		}
+		return false
+	}
+	if arr, ok := v.(pdfArray); ok {
+		return slices.ContainsFunc(arr, inDict)
+	}
+	return inDict(v)
 }
 
 func flateDecode(data []byte) ([]byte, error) {

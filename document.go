@@ -915,6 +915,13 @@ func resolveIndirectStreamFilters(objects map[int]*pdfObject, budget *eagerBudge
 				continue
 			}
 			if rv, didChange := resolveValueShallow(objects, v); didChange && filterValueOK(key, rv) {
+				st.Dict[key], v = rv, rv
+				changed = true
+			}
+			if key == "/Filter" {
+				continue
+			}
+			if rv, didChange := resolveParmValues(objects, v); didChange {
 				st.Dict[key] = rv
 				changed = true
 			}
@@ -925,6 +932,63 @@ func resolveIndirectStreamFilters(objects map[int]*pdfObject, budget *eagerBudge
 			budget.decode(st)
 		}
 	}
+}
+
+// resolveParmValues replaces the indirect references among the values of a
+// decode-parameters dictionary, or of each one in an array, with the number,
+// boolean or name they refer to (/Columns 14 0 R). A reference to no object
+// is the null the file says it is, so that entry goes and the default
+// applies. The dictionary is copied, since one named by several streams is
+// their shared object. Anything else behind a reference stays where it is,
+// /JBIG2Globals, a stream, among them.
+func resolveParmValues(objects map[int]*pdfObject, v pdfValue) (pdfValue, bool) {
+	one := func(el pdfValue) (pdfValue, bool) {
+		d, _ := el.(pdfDict)
+		var out pdfDict
+		for key, pv := range d {
+			ref, isRef := pv.(pdfRef)
+			if !isRef || key == "/JBIG2Globals" {
+				continue
+			}
+			obj, exists := objects[ref.Num]
+			if exists {
+				switch obj.Value.(type) {
+				case int, int64, float64, bool, pdfName, pdfNull:
+				default:
+					continue
+				}
+			}
+			if out == nil {
+				out = maps.Clone(d)
+			}
+			if exists {
+				out[key] = obj.Value
+			} else {
+				delete(out, key)
+			}
+		}
+		return out, out != nil
+	}
+	arr, ok := v.(pdfArray)
+	if !ok {
+		if rv, changed := one(v); changed {
+			return rv, true
+		}
+		return v, false
+	}
+	var out pdfArray
+	for i, el := range arr {
+		if rv, changed := one(el); changed {
+			if out == nil {
+				out = slices.Clone(arr)
+			}
+			out[i] = rv
+		}
+	}
+	if out == nil {
+		return v, false
+	}
+	return out, true
 }
 
 // indirectStreamKeys are the stream-dictionary entries every reader of an
