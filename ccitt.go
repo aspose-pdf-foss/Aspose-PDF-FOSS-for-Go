@@ -2,14 +2,13 @@
 
 package asposepdf
 
-import "fmt"
-
 // CCITTFaxDecode (ITU-T T.4 / T.6) decompresses Group 3/4 fax data, the codec
 // PDF uses for 1-bit scanned images and image masks (e.g. logos). This file
 // implements Group 4 (pure two-dimensional, /K < 0) — by far the most common in
-// PDF — plus Group 3 1-D (/K = 0). Mixed 1-D/2-D Group 3 (/K > 0) is not yet
-// handled. Output is packed 1 bit per pixel, MSB-first, one row per scanline,
-// 0 = white unless /BlackIs1 is true.
+// PDF — Group 3 1-D (/K = 0) and mixed 1-D/2-D Group 3 (/K > 0), where a tag
+// bit before each row says which of the two it is coded in. The uncompressed
+// mode extension is not handled. Output is packed 1 bit per pixel, MSB-first,
+// one row per scanline, 0 = white unless /BlackIs1 is true.
 
 // ccittParams are the relevant /DecodeParms entries.
 type ccittParams struct {
@@ -18,6 +17,7 @@ type ccittParams struct {
 	rows      int
 	blackIs1  bool
 	byteAlign bool
+	endOfLine bool // with byteAlign: rows follow EOLs, which the fill bits are in front of
 	// limit bounds the decoded bytes (0: maxDecodedStream). A row of white
 	// takes a bit or so, so a kilobyte of data could decode to a gigabyte
 	// past any limit the other filters keep (GHSA-rjcr-8c3j-4jpm).
@@ -40,10 +40,19 @@ func ccittFilter(data []byte, parms, streamDict pdfDict, limit int) ([]byte, err
 		}
 		p.blackIs1 = toBool(parms["/BlackIs1"])
 		p.byteAlign = toBool(parms["/EncodedByteAlign"])
+		p.endOfLine = toBool(parms["/EndOfLine"])
 	}
-	if p.rows <= 0 && streamDict != nil {
-		if v, ok := streamDict["/Height"]; ok {
-			p.rows = toInt(v)
+	// /EndOfBlock, true unless said otherwise, has the data end where its
+	// end-of-block pattern is and overrides /Rows (ISO 32000-1 Table 11), so
+	// /Rows does not cut short an image whose /Height is larger; the height
+	// of the image is as far as any row is used.
+	endOfBlock := true
+	if v, ok := parms["/EndOfBlock"].(bool); ok {
+		endOfBlock = v
+	}
+	if streamDict != nil {
+		if h := toInt(streamDict["/Height"]); p.rows <= 0 || endOfBlock && h > p.rows {
+			p.rows = h
 		}
 	}
 	return ccittDecode(data, p)
@@ -60,9 +69,6 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 	if p.columns <= 0 {
 		p.columns = 1728
 	}
-	if p.k > 0 {
-		return nil, fmt.Errorf("CCITTFaxDecode: mixed Group 3 2-D (/K=%d) unsupported", p.k)
-	}
 	br := &ccittBits{data: data}
 	cols := p.columns
 	rowBytes := (cols + 7) / 8
@@ -76,10 +82,35 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 		if p.rows > 0 && rowsDone >= p.rows {
 			break
 		}
-		if p.byteAlign {
+		// A row may follow EOL codes (000000000001), the fill bits before one
+		// counted as its own, and several in a row: a leading one, and the
+		// six that end the data. Without stepping over them the first row
+		// meets an EOL where a run is expected and the page comes out black
+		// (39646.pdf). Byte-aligned data starts a row on a byte boundary; where
+		// it has EOLs the fill is before the EOL, which is found from where
+		// the last row ended (aligning first would cut into an EOL that ends
+		// on the boundary, and data said to be aligned is not always).
+		aligned := !p.byteAlign || rowsDone == 0
+		if !aligned && !p.endOfLine {
+			br.align()
+			aligned = true
+		}
+		// Mixed Group 3 tags each row, after its EOL when there is one:
+		// 1 for a row coded in one dimension, 0 for two.
+		k, tagged := p.k, false
+		for br.skipEOL() {
+			aligned = true
+			if p.k > 0 {
+				k, tagged = br.bit()-1, true
+			}
+		}
+		if !aligned {
 			br.align()
 		}
-		cur, ok := ccittDecodeRow(br, ref, cols, p.k)
+		if p.k > 0 && !tagged {
+			k = br.bit() - 1
+		}
+		cur, ok := ccittDecodeRow(br, ref, cols, k)
 		if !ok {
 			break
 		}
@@ -129,9 +160,9 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 	return out, nil
 }
 
-// ccittDecodeRow decodes one scanline into a slice of changing-element columns.
-// For Group 4 (k<0) it uses 2-D modes against the reference line; for Group 3
-// 1-D (k==0) it reads alternating white/black runs directly.
+// ccittDecodeRow decodes one scanline into a slice of changing-element columns:
+// with k < 0 by the 2-D modes against the reference line, with k == 0 as
+// alternating white and black runs. The EOLs before the row are the caller's.
 func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
 	if br.eof() {
 		return nil, false
@@ -140,17 +171,7 @@ func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
 	a0 := -1
 	color := 0 // 0 white, 1 black
 
-	if k == 0 { // Group 3 one-dimensional
-		// G3 lines are delimited by EOL codes (000000000001), optionally
-		// preceded by fill bits and possibly several in a row (a leading EOL,
-		// and the 6-EOL RTC at end). Consume them before reading runs;
-		// without this the very first row hits an EOL where a white run is
-		// expected and decoding aborts to a black page (39646.pdf).
-		for br.skipEOL() {
-		}
-		if br.eof() {
-			return nil, false
-		}
+	if k == 0 { // one-dimensional
 		pos := 0
 		for pos < cols {
 			run, ok := ccittRun(br, color)

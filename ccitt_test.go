@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 // TestCCITTTablesBuilt spot-checks a few well-known T.4 run-length codes.
 func TestCCITTTablesBuilt(t *testing.T) {
@@ -102,11 +105,133 @@ func TestCCITTDecodeAllWhite(t *testing.T) {
 	}
 }
 
-// TestCCITTRejectsGroup3TwoD checks that mixed Group 3 2-D (/K>0) is reported
-// as unsupported rather than mis-decoded.
-func TestCCITTRejectsGroup3TwoD(t *testing.T) {
-	if _, err := ccittDecode([]byte{0x00}, ccittParams{k: 4, columns: 8, rows: 1}); err == nil {
-		t.Error("expected error for /K>0, got nil")
+// faxEOL is the end-of-line code.
+const faxEOL = "000000000001"
+
+// faxRuns codes a row in one dimension from its runs, white first.
+func faxRuns(runs ...int) string {
+	white := []string{"00110101", "000111", "0111", "1000", "1011", "1100", "1110", "1111", "10011"}
+	black := []string{"0000110111", "010", "11", "10", "011", "0011", "0010", "00011", "000101"}
+	s := ""
+	for i, run := range runs {
+		if i%2 == 0 {
+			s += white[run]
+		} else {
+			s += black[run]
+		}
+	}
+	return s
+}
+
+// The rows the tests below share, eight columns wide, black as 1:
+// 00011000, 01111110 and 11111111 in one dimension, and the first two in two
+// dimensions, the second against the first.
+var (
+	faxRowA   = faxRuns(3, 2, 3)            // 0x18
+	faxRowB   = faxRuns(1, 6, 1)            // 0x7e
+	faxRowC   = faxRuns(0, 8)               // 0xff
+	faxRowA2D = "001" + "1000" + "11" + "1" // horizontal 3 white 2 black, then V0 to the end
+	faxRowB2D = "000010" + "000011" + "1"   // VL2 to 1, VR2 to 7, V0 to the end
+	faxRowsAB = []byte{0x18, 0x7e}
+)
+
+// TestCCITTMixedGroup3 decodes /K > 0 data, where a tag bit before each row
+// says how it is coded: 1 in one dimension, 0 in two against the row above.
+// Such data was refused, so the image was lost.
+func TestCCITTMixedGroup3(t *testing.T) {
+	// The third row in two dimensions against 01111110: VR3 to 4, VL2 to 5,
+	// V0 to the end, which is 00001000.
+	third := "0000011" + "000010" + "1"
+	for _, c := range []struct{ name, bits string }{
+		{"tags after EOLs", faxEOL + "1" + faxRowA + faxEOL + "0" + faxRowB2D + faxEOL + "0" + third + faxEOL + "1" + faxRowC},
+		{"tags alone", "1" + faxRowA + "0" + faxRowB2D + "0" + third + "1" + faxRowC},
+		{"fill bits before an EOL", faxEOL + "1" + faxRowA + "000" + faxEOL + "0" + faxRowB2D + "00000" + faxEOL + "0" + third + "0" + faxEOL + "1" + faxRowC},
+	} {
+		out, err := ccittDecode(packBits(c.bits), ccittParams{k: 4, columns: 8, rows: 4, blackIs1: true})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if want := []byte{0x18, 0x7e, 0x08, 0xff}; !bytes.Equal(out, want) {
+			t.Errorf("%s: got % x, want % x", c.name, out, want)
+		}
+	}
+}
+
+// TestCCITTByteAlignedRows decodes /EncodedByteAlign data in the forms found:
+// rows padded to a byte and no EOL; EOLs with fill bits before them so that
+// each ends on a byte boundary; EOLs right where the last row ended, though
+// the data is said to be aligned; and /EndOfLine set on data without one.
+// Aligning before looking for the EOL cut into it, and every row after the
+// first was lost or misread.
+func TestCCITTByteAlignedRows(t *testing.T) {
+	for _, k := range []int{0, -1} {
+		a, b := faxRowA, faxRowB
+		if k < 0 {
+			a, b = faxRowA2D, faxRowB2D
+		}
+		pad := func(s string) string { // to a whole byte
+			for len(s)%8 != 0 {
+				s += "0"
+			}
+			return s
+		}
+		eolAtByte := func(s string) string { // fill bits, then an EOL ending on a byte boundary
+			for (len(s)+len(faxEOL))%8 != 0 {
+				s += "0"
+			}
+			return s + faxEOL
+		}
+		for _, c := range []struct {
+			name      string
+			bits      string
+			endOfLine bool
+		}{
+			{"rows padded to bytes", pad(a) + b, false},
+			{"EOLs ending on byte boundaries", eolAtByte(eolAtByte("")+a) + b, true},
+			{"EOLs where the row ended", faxEOL + a + faxEOL + b + faxEOL, true},
+			{"said to have EOLs, has none", pad(a) + b, true},
+		} {
+			parms := pdfDict{"/K": k, "/Columns": 8, "/Rows": 2, "/BlackIs1": true, "/EncodedByteAlign": true, "/EndOfLine": c.endOfLine}
+			out, err := ccittFilter(packBits(c.bits), parms, nil, 0)
+			if err != nil {
+				t.Fatalf("K %d, %s: %v", k, c.name, err)
+			}
+			if !bytes.Equal(out, faxRowsAB) {
+				t.Errorf("K %d, %s: got % x, want % x", k, c.name, out, faxRowsAB)
+			}
+		}
+	}
+}
+
+// TestCCITTRowsAndHeight checks how many rows are decoded. /EndOfBlock, true
+// by default, overrides /Rows, so an image higher than its /Rows says is
+// decoded to its /Height; it was cut at /Rows.
+func TestCCITTRowsAndHeight(t *testing.T) {
+	data := packBits(faxRowA + faxRowB + faxRowC)
+	for _, c := range []struct {
+		name   string
+		parms  pdfDict
+		height int
+		want   int
+	}{
+		{"rows below the height", pdfDict{"/Rows": 1}, 3, 3},
+		{"rows below the height, no end-of-block pattern", pdfDict{"/Rows": 1, "/EndOfBlock": false}, 3, 1},
+		{"no rows", pdfDict{}, 2, 2},
+		{"rows alone", pdfDict{"/Rows": 2}, 0, 2},
+		{"rows above the height", pdfDict{"/Rows": 3}, 1, 3},
+	} {
+		c.parms["/Columns"], c.parms["/BlackIs1"] = 8, true
+		dict := pdfDict{}
+		if c.height > 0 {
+			dict["/Height"] = c.height
+		}
+		out, err := ccittFilter(data, c.parms, dict, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if want := []byte{0x18, 0x7e, 0xff}[:c.want]; !bytes.Equal(out, want) {
+			t.Errorf("%s: got % x, want % x", c.name, out, want)
+		}
 	}
 }
 
