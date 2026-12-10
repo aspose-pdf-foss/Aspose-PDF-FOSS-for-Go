@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -183,6 +184,37 @@ func TestPNGPredictorLastRowCutShort(t *testing.T) {
 				t.Errorf("through the filter chain: got % d, want % d", got, c.want)
 			}
 		})
+	}
+}
+
+// TestPredictorRowSizeOverflow: /Columns, /Colors and /BitsPerComponent were
+// each within their range while their product, the bits of a row, was not
+// within that of an int on a 32-bit build: 2^24 columns of 16 colours of 8
+// bits are 2^31 bits, a negative row size there and a panic when the file
+// was opened, and 2^33 bits a row of no size, which the TIFF predictor
+// never got past. A row past 2^31 bits is refused on every build.
+func TestPredictorRowSizeOverflow(t *testing.T) {
+	data := flateOf(t, []byte{0, 1, 2, 3, 4, 5, 6, 7, 8})
+	for _, predictor := range []int{2, 12} {
+		for _, c := range []struct {
+			colors, bpc int
+			refused     bool
+		}{{16, 8, true}, {32, 16, true}, {31, 4, false}} {
+			t.Run(fmt.Sprintf("predictor %d, %d colours of %d bits", predictor, c.colors, c.bpc), func(t *testing.T) {
+				parms := pdfDict{"/Predictor": predictor, "/Columns": 1 << 24, "/Colors": c.colors, "/BitsPerComponent": c.bpc}
+				withinDeadline(t, hardeningDeadline, func() {
+					defer func() {
+						if r := recover(); r != nil {
+							t.Errorf("panic: %v", r)
+						}
+					}()
+					_, err := decodeStream(pdfDict{"/Filter": pdfName("/FlateDecode"), "/DecodeParms": parms}, data)
+					if refused := err != nil && strings.Contains(err.Error(), "out of range"); refused != c.refused {
+						t.Errorf("err = %v, refused %v, want %v", err, refused, c.refused)
+					}
+				})
+			})
+		}
 	}
 }
 

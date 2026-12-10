@@ -20,9 +20,20 @@ type ccittParams struct {
 	endOfLine bool // with byteAlign: rows follow EOLs, which the fill bits are in front of
 	// limit bounds the decoded bytes (0: maxDecodedStream). A row of white
 	// takes a bit or so, so a kilobyte of data could decode to a gigabyte
-	// past any limit the other filters keep (GHSA-rjcr-8c3j-4jpm).
+	// past any limit the other filters keep (GHSA-rjcr-8c3j-4jpm). The
+	// changing elements of the row being decoded are held within it too.
 	limit int
 }
+
+// ccittChangeBytes is what a changing element of a row is counted as against
+// the limit: a machine word in the row and one more while the row is the
+// reference line of the next. ccittFreeChanges of them are not counted, so
+// that a row is not refused for them where the limit has room for the row
+// and little more.
+const (
+	ccittChangeBytes = 16
+	ccittFreeChanges = 1 << 12
+)
 
 // ccittFilter reads the /DecodeParms (and the image /Height as a fallback for
 // /Rows) and runs the decoder.
@@ -69,14 +80,30 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 	if p.columns <= 0 {
 		p.columns = 1728
 	}
+	limit := p.limit
+	if limit <= 0 {
+		limit = maxDecodedStream
+	}
 	br := &ccittBits{data: data}
 	cols := p.columns
-	rowBytes := (cols + 7) / 8
+	// /Columns is the file's: a row is not allocated before it is known to
+	// fit, and neither is a row of an image whose rows cannot all fit. A row
+	// was allocated first and counted after, so two bytes of data took what
+	// /Columns said, up to all the memory there is (GHSA-fgj2-qh4m-rqwc).
+	// (cols+7)/8 overflows for the largest values.
+	rowBytes := cols / 8
+	if cols%8 != 0 {
+		rowBytes++
+	}
+	if rowBytes > limit || p.rows > limit/rowBytes {
+		return nil, errDecodedTooLarge
+	}
 	var out []byte
 
 	// Reference line: changing-element positions, terminated by two cols. The
 	// imaginary line above the first row is all white.
-	ref := []int{cols, cols}
+	ref := newCCITTLine(nil, cols)
+	var spare []int // the row before the reference line, for the next row's elements
 	rowsDone := 0
 	for {
 		if p.rows > 0 && rowsDone >= p.rows {
@@ -110,12 +137,24 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 		if p.k > 0 && !tagged {
 			k = br.bit() - 1
 		}
-		cur, ok := ccittDecodeRow(br, ref, cols, k)
+		// The changing elements are working memory the output does not show,
+		// 128 times the data they are read from; they are held within what
+		// the limit has left after the row.
+		room := limit - len(out) - rowBytes
+		cur, ok, err := ccittDecodeRow(br, ref, cols, k, ccittFreeChanges+max(room, 0)/ccittChangeBytes, spare)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			break
 		}
-		// Emit the row from its changing elements (runs alternate white→black…).
-		row := make([]byte, rowBytes)
+		if room < 0 {
+			return nil, errDecodedTooLarge
+		}
+		// Emit the row from its changing elements (runs alternate white→black…),
+		// in place at the end of the output.
+		out = append(out, make([]byte, rowBytes)...)
+		row := out[len(out)-rowBytes:]
 		color := byte(0) // 0 = white
 		pos := 0
 		for _, c := range cur {
@@ -123,9 +162,7 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 				c = cols
 			}
 			if color == 1 {
-				for x := pos; x < c; x++ {
-					row[x>>3] |= 0x80 >> uint(x&7)
-				}
+				ccittSetBits(row, pos, c)
 			}
 			pos = c
 			color ^= 1
@@ -140,16 +177,9 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 				row[i] = ^row[i]
 			}
 		}
-		limit := p.limit
-		if limit <= 0 {
-			limit = maxDecodedStream
-		}
-		if len(out)+len(row) > limit {
-			return nil, errDecodedTooLarge
-		}
-		out = append(out, row...)
 		rowsDone++
-		ref = append(cur[:len(cur):len(cur)], cols, cols)
+		spare = ref.at
+		ref = newCCITTLine(cur, cols)
 		if p.rows <= 0 && br.eof() {
 			break
 		}
@@ -163,11 +193,14 @@ func ccittDecode(data []byte, p ccittParams) ([]byte, error) {
 // ccittDecodeRow decodes one scanline into a slice of changing-element columns:
 // with k < 0 by the 2-D modes against the reference line, with k == 0 as
 // alternating white and black runs. The EOLs before the row are the caller's.
-func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
+// A row of more than most changing elements is refused with
+// errDecodedTooLarge. The elements are written into buf, which is not the
+// reference line's, when it has room.
+func ccittDecodeRow(br *ccittBits, ref ccittLine, cols, k, most int, buf []int) ([]int, bool, error) {
 	if br.eof() {
-		return nil, false
+		return nil, false, nil
 	}
-	var cur []int
+	cur := buf[:0]
 	a0 := -1
 	color := 0 // 0 white, 1 black
 
@@ -177,7 +210,7 @@ func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
 			run, ok := ccittRun(br, color)
 			if !ok {
 				if pos == 0 {
-					return nil, false
+					return nil, false, nil
 				}
 				break
 			}
@@ -185,19 +218,25 @@ func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
 			if pos > cols {
 				pos = cols
 			}
+			if len(cur) >= most {
+				return nil, false, errDecodedTooLarge
+			}
 			cur = append(cur, pos)
 			color ^= 1
 		}
-		return cur, true
+		return cur, true, nil
 	}
 
 	for a0 < cols {
 		mode, ok := ccittMode(br)
 		if !ok {
 			if len(cur) == 0 {
-				return nil, false
+				return nil, false, nil
 			}
 			break
+		}
+		if len(cur)+2 > most {
+			return nil, false, errDecodedTooLarge
 		}
 		b1, b2 := ccittB1B2(ref, a0, color, cols)
 		switch mode {
@@ -207,7 +246,7 @@ func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
 			r1, ok1 := ccittRun(br, color)
 			r2, ok2 := ccittRun(br, color^1)
 			if !ok1 || !ok2 {
-				return cur, len(cur) > 0
+				return cur, len(cur) > 0, nil
 			}
 			start := a0
 			if start < 0 {
@@ -235,24 +274,90 @@ func ccittDecodeRow(br *ccittBits, ref []int, cols, k int) ([]int, bool) {
 			a0 = a1
 			color ^= 1
 		default:
-			return cur, len(cur) > 0
+			return cur, len(cur) > 0, nil
 		}
 	}
-	return cur, true
+	return cur, true, nil
+}
+
+// ccittLine is a decoded row as the reference line of the next: the columns
+// its colour changes at, then cols twice.
+type ccittLine struct {
+	at []int
+	// top[i] is the largest of at[:i+1], kept when at is not in ascending
+	// order, which damaged data makes it: the first element past a column
+	// is then found in top, where it is at the same index.
+	top []int
+}
+
+// newCCITTLine makes the reference line of a row's changing elements, in
+// their own array where it has room for the two more.
+func newCCITTLine(changes []int, cols int) ccittLine {
+	l := ccittLine{at: append(changes, cols, cols)}
+	for i := 1; i < len(l.at); i++ {
+		if l.at[i] < l.at[i-1] {
+			l.top = make([]int, len(l.at))
+			l.top[0] = l.at[0]
+			for j := 1; j < len(l.at); j++ {
+				l.top[j] = max(l.top[j-1], l.at[j])
+			}
+			break
+		}
+	}
+	return l
+}
+
+// after returns the index of the first changing element past a0, counted
+// from the start of the row, or the number of elements when there is none.
+// It was looked for from the start of the row for every code, so a row of n
+// changes took n*n/2 steps: data of a megabyte, a few hundred bytes once
+// compressed, took hours when the file was opened.
+func (l ccittLine) after(a0 int) int {
+	s := l.top
+	if s == nil {
+		s = l.at
+	}
+	lo, hi := 0, len(s)
+	for lo < hi {
+		if mid := int(uint(lo+hi) >> 1); s[mid] <= a0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+// ccittSetBits sets the bits from to to-1 of a packed row, the first bit of a
+// byte being its highest.
+func ccittSetBits(row []byte, from, to int) {
+	if from >= to {
+		return
+	}
+	first, last := from>>3, (to-1)>>3
+	head := byte(0xff) >> uint(from&7)
+	tail := byte(0xff) << uint(7-((to-1)&7))
+	if first == last {
+		row[first] |= head & tail
+		return
+	}
+	row[first] |= head
+	for i := first + 1; i < last; i++ {
+		row[i] = 0xff
+	}
+	row[last] |= tail
 }
 
 // ccittB1B2 returns b1 (first changing element on the reference line right of a0
 // with colour opposite to the current colour) and b2 (the next one).
-func ccittB1B2(ref []int, a0, color, cols int) (int, int) {
+func ccittB1B2(line ccittLine, a0, color, cols int) (int, int) {
 	// Changing elements in ref alternate starting with the first being a white→
 	// black transition (index 0 has colour "black to its right"). The colour to
 	// the right of ref[i] is (i odd ? white : black); b1 must be a transition to
 	// the colour opposite the current coding colour, i.e. its index parity must
 	// make the element a changing element of colour != color.
-	i := 0
-	for i < len(ref) && ref[i] <= a0 {
-		i++
-	}
+	ref := line.at
+	i := line.after(a0)
 	// ref[i] is the first changing element strictly right of a0. Ensure its
 	// colour (parity) is opposite to current: element index parity even means a
 	// transition from white→black (b1 for current white). If parity mismatches,
