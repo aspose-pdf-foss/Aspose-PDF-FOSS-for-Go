@@ -5,7 +5,6 @@ package asposepdf
 import (
 	"fmt"
 	"math"
-	"strconv"
 )
 
 // ContentsResizeValue is one dimension of a ContentsResizeParameters: a
@@ -285,7 +284,7 @@ func (p *Page) applyResize(rp resizePlan) {
 	dict := p.pageDict()
 
 	entries, _ := contentsEntries(d.objects, dict["/Contents"])
-	num := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+	num := realString
 	cm := fmt.Sprintf("q %s %s %s %s %s %s cm\n", num(rp.m[0]), num(rp.m[1]), num(rp.m[2]), num(rp.m[3]), num(rp.m[4]), num(rp.m[5]))
 	start := newContentStream(d, []byte(cm), nil)
 	// The closing Q carries the append marker: the original content is now

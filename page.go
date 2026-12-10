@@ -306,6 +306,7 @@ func (p *Page) contentStreams() ([]byte, error) {
 					decoded[s] = data
 				}
 				if len(buf)+len(data)+1 > maxDecodedStream {
+					p.doc.decodes().notRead(p.pageObj())
 					return nil, fmt.Errorf("page %d: content streams: %w", p.Number(), errDecodedTooLarge)
 				}
 				buf = append(buf, data...)

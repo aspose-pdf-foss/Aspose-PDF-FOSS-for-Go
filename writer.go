@@ -282,8 +282,42 @@ func writeFloatValue(buf *bytes.Buffer, val float64) error {
 	if math.IsNaN(val) || math.IsInf(val, 0) {
 		return fmt.Errorf("asposepdf: cannot write non-finite number %v to a PDF dictionary/array (ISO 32000-1 §7.3.3 defines no such value)", val)
 	}
-	buf.WriteString(strconv.FormatFloat(val, 'f', -1, 64))
+	buf.WriteString(realString(val))
 	return nil
+}
+
+// realString is a real in fixed notation, the shortest that reads back as the
+// same number. A whole value is written without a decimal point (200, not
+// 200.0) while it is one an integer object may hold; past that it gets ".0",
+// since PDF/A keeps integers within 32 bits and sets no such limit on a real:
+// 3000000000.0 came back as 3000000000, and a file that conformed did not
+// (GitHub issue #33).
+func realString(val float64) string {
+	return wholeAsReal(strconv.FormatFloat(val, 'f', -1, 64), val)
+}
+
+// wholeAsReal appends ".0" to digits, the number val as it would be written,
+// when it has no decimal point and is not written as an integer.
+func wholeAsReal(digits string, val float64) string {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return digits // no number either way; the callers refuse it or write 0
+	}
+	if strings.IndexByte(digits, '.') >= 0 || writtenAsInteger(math.Round(val)) {
+		return digits
+	}
+	return digits + ".0"
+}
+
+// writtenAsInteger reports whether the whole number val is written as an
+// integer: one within 32 bits, and where an int is 32 bits one within 32 bits
+// unsigned too. There an integer past the range of an int is read as a real
+// (parseValueFromToken), /P 4294967292 and flags with the high bit set among
+// them, and it has to be written back as it was.
+func writtenAsInteger(val float64) bool {
+	if val >= math.MinInt32 && val <= math.MaxInt32 {
+		return true
+	}
+	return strconv.IntSize == 32 && math.Abs(val) <= math.MaxUint32
 }
 
 // writeNameValue writes a PDF name per ISO 32000-1 §7.3.5: every byte

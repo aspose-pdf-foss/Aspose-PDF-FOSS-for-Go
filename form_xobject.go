@@ -5,7 +5,6 @@ package asposepdf
 import (
 	"fmt"
 	"sort"
-	"strconv"
 )
 
 // XForm is a reusable Form XObject (ISO 32000-1 §8.10) — a self-contained
@@ -247,5 +246,5 @@ func (p *Page) AddForm(form *XForm, rect Rectangle) error {
 // formNum formats a coordinate compactly (no exponent, trimmed) for the cm
 // operator.
 func formNum(v float64) string {
-	return strconv.FormatFloat(v, 'f', -1, 64)
+	return realString(v)
 }

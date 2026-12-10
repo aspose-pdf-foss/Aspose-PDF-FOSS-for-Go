@@ -46,7 +46,7 @@ func serializeOperand(buf *bytes.Buffer, v pdfValue) {
 			buf.WriteByte('0')
 			break
 		}
-		buf.WriteString(strconv.FormatFloat(val, 'f', -1, 64))
+		buf.WriteString(realString(val))
 	case pdfName:
 		// Same escaping as the main writer's pdfValue path (writeValue,
 		// writer.go) — content-stream operands go through this
