@@ -107,6 +107,11 @@ func (r *PDFAValidationReport) add(rule, msg string) {
 // PDF/A-4 what ISO 19005-4 asks of /Info, actions and attachments (pdfa4.go). These
 // do not cover every rule of the standards: veraPDF has the last word.
 //
+// A stream is decoded within limits (1 GiB for a stream, and for a call 1 GiB
+// and 2,048 bytes for each byte of the file). What is past them is not read, and
+// the report then has a STREAM_NOT_DECODED issue: the document is not called
+// conformant on the strength of content nobody looked at.
+//
 // Scope: the "a" (tagged/accessible) levels are not validated. This mirrors the
 // intent of Aspose.PDF for .NET's Document.Validate(PdfFormat) but returns a
 // structured report instead of writing an XML log.
@@ -126,7 +131,29 @@ func (d *Document) ValidatePDFA(format PDFAFormat) *PDFAValidationReport {
 	d.pdfaCheckAssociatedFiles(format, r)
 	d.pdfaCheckTagged(format, r)
 	d.pdfaCheckConformity(format, r)
+	if msg := d.contentNotRead(); msg != "" {
+		r.add("STREAM_NOT_DECODED", msg)
+	}
 	return r
+}
+
+// contentNotRead says, for a report, what the running call did not read for
+// a decoding limit: the streams the call's allowance or the size a stream may
+// decode to left encoded, and the pages whose content together is past that
+// size. Nothing was checked in them, so the report cannot call the document
+// conformant. Called last, and in a conversion after its passes, it counts
+// what they were refused as well: the fonts a pass did not see were not
+// embedded. Empty when everything was read.
+func (d *Document) contentNotRead() string {
+	n := d.decodes().unread()
+	if n == 0 {
+		return ""
+	}
+	what := "streams or pages were"
+	if n == 1 {
+		what = "stream or page was"
+	}
+	return fmt.Sprintf("%d %s not decoded, being past the decoding limits; what is drawn there was not checked", n, what)
 }
 
 var (

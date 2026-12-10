@@ -2,6 +2,8 @@
 
 package asposepdf
 
+import "errors"
+
 // streamMemo holds what has been made from a stream's data, by kind, for the
 // data it was made from: a CMap parsed from a /ToUnicode stream is shared by
 // every font naming it. A stream left encoded at open (larger than
@@ -18,6 +20,10 @@ type streamMemo struct {
 // memoized returns make(decodedStreamData(s)) for kind, made once while the
 // stream's data stays the same. The map is replaced, never changed, so
 // concurrent readers of a document see a consistent one.
+//
+// A stream the call is refused, its allowance spent (errLazyBudget), gives
+// make(nil), and that is not kept: the next call decodes the stream, and a
+// CMap made of the encoded bytes would have stayed with the document.
 func memoized[T any](s *pdfStream, kind string, make func(data []byte) T) T {
 	var src *byte
 	if len(s.Data) > 0 {
@@ -31,7 +37,14 @@ func memoized[T any](s *pdfStream, kind string, make func(data []byte) T) T {
 	} else {
 		m = nil
 	}
-	v := make(decodedStreamData(s))
+	data, err := decodeStreamOnce(s)
+	if errors.Is(err, errLazyBudget) {
+		return make(nil)
+	}
+	if err != nil {
+		data = s.Data // as decodedStreamData reads it
+	}
+	v := make(data)
 	vals := map[string]any{kind: v}
 	if m != nil {
 		for k, old := range m.vals {

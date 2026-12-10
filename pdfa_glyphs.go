@@ -805,6 +805,11 @@ func (d *Document) fixOutOfRangeIntegers() {
 		if n, ok := pdfIntValue(v); ok && n > math.MaxInt32 && n <= math.MaxUint32 {
 			return int(n - 1<<32)
 		}
+		// Where an int is 32 bits such an integer was read as a real, and is
+		// written as the integer it was (writtenAsInteger).
+		if f, ok := v.(float64); ok && f == math.Trunc(f) && f > math.MaxInt32 && writtenAsInteger(f) {
+			return int(int64(f) - 1<<32)
+		}
 		return v
 	}
 	var walk func(v pdfValue)
@@ -839,6 +844,56 @@ func pdfIntValue(v pdfValue) (int64, bool) {
 	return 0, false
 }
 
+// The limits of ISO 19005-2 §6.1.13 on a real, which part 3 keeps: no larger
+// than the largest single-precision number, and no closer to zero than the
+// smallest (veraPDF 6.1.13-2 and 6.1.13-5).
+const (
+	pdfaMaxReal = 3.403e38
+	pdfaMinReal = 1.175e-38
+)
+
+// The limits of ISO 19005-2 §6.1.13 on a page boundary, in units, in either
+// direction (veraPDF 6.1.13-11).
+const (
+	pdfaMinPageSide = 3
+	pdfaMaxPageSide = 14400
+)
+
+// pdfaPageBoxes are the page boundaries of ISO 32000-1 §14.11.2.
+var pdfaPageBoxes = []string{"/MediaBox", "/CropBox", "/BleedBox", "/TrimBox", "/ArtBox"}
+
+// pdfaCheckPageBoxes reports a page boundary shorter than 3 units or longer
+// than 14,400 in either direction, which parts 2 and 3 forbid (ISO 19005-2
+// §6.1.13): NewDocument(20000, 200) was called conformant (GitHub issue #33).
+// Every boundary a page has counts, by the distance between its edges
+// whichever way round they are written; a media or crop box a page inherits
+// is in its dictionary since the file was opened. Part 1 sets no such limit
+// that veraPDF checks, and part 4 none at all.
+func (d *Document) pdfaCheckPageBoxes(format PDFAFormat, r *PDFAValidationReport) {
+	if format.part() != 2 && format.part() != 3 {
+		return
+	}
+	bad := func(side float64) bool { return !(side >= pdfaMinPageSide && side <= pdfaMaxPageSide) }
+	for i, p := range d.Pages() {
+		dict := p.pageDict()
+		for _, name := range pdfaPageBoxes {
+			arr, ok := resolveRefToArray(d.objects, dict[name])
+			if !ok {
+				continue
+			}
+			box, err := rectFromArray(arr)
+			if err != nil {
+				continue
+			}
+			if w, h := box.URX-box.LLX, box.URY-box.LLY; bad(w) || bad(h) {
+				r.add("PAGE_SIZE_OUT_OF_RANGE", fmt.Sprintf("page %d: %s is %s by %s units; %s allows %d to %d in each direction",
+					i+1, name, formatFloat(w), formatFloat(h), format, pdfaMinPageSide, pdfaMaxPageSide))
+				return
+			}
+		}
+	}
+}
+
 // pdfaCheckLimits reports the implementation limits a file can exceed (ISO 19005-1
 // §6.1.12, ISO 19005-2 §6.1.13), and for part 2 and later a name that is not UTF-8
 // (ISO 19005-2 §6.1.8).
@@ -870,8 +925,21 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 		if n, ok := pdfIntValue(v); ok && (n > math.MaxInt32 || n < math.MinInt32) {
 			badInt = true
 		}
-		if f, ok := v.(float64); ok && format.part() == 1 && math.Abs(f) > 32767 {
-			badReal = true
+		f, ok := v.(float64)
+		if !ok {
+			return
+		}
+		switch a := math.Abs(f); {
+		case f == math.Trunc(f) && a > math.MaxInt32 && writtenAsInteger(f):
+			// Where an int is 32 bits, an integer past it that was read as a
+			// real and is written back as the integer it was.
+			badInt = true
+		case format.part() == 1:
+			badReal = badReal || a > 32767
+		default:
+			// Parts 2 and 3: a real as large as 1e39, or as close to zero as
+			// 1e-43, went unreported.
+			badReal = badReal || a > pdfaMaxReal || (a != 0 && a < pdfaMinReal)
 		}
 	}
 	var walk func(v pdfValue)
@@ -945,9 +1013,12 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	if badInt {
 		r.add("NUMBER_OUT_OF_RANGE", "the document has an integer outside the 32-bit range PDF/A allows")
 	}
-	if badReal {
+	if badReal && format.part() == 1 {
 		r.add("NUMBER_OUT_OF_RANGE", "the document has a real number outside the ±32767 PDF/A-1 allows")
+	} else if badReal {
+		r.add("NUMBER_OUT_OF_RANGE", fmt.Sprintf("the document has a real number larger than ±3.403e38 or, not being zero, closer to it than ±1.175e-38, the range %s allows", format))
 	}
+	d.pdfaCheckPageBoxes(format, r)
 	if longString > 0 {
 		r.add("STRING_TOO_LONG", fmt.Sprintf("the document has a string of %d bytes; %s allows at most %d", longString, format, maxString))
 	}

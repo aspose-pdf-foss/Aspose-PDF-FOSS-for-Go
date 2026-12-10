@@ -58,6 +58,9 @@ func (d *Document) ValidatePDFUA() *PDFUAValidationReport {
 	if rule, msg := d.sharedConformanceIssues(false); rule != "" {
 		r.add("UA_"+rule, msg)
 	}
+	if msg := d.contentNotRead(); msg != "" {
+		r.add("UA_STREAM_NOT_DECODED", msg)
+	}
 	return r
 }
 

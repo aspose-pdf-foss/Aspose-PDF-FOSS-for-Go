@@ -26,6 +26,12 @@ import (
 // it a stream reads as one that does not decode. Nothing is kept once the
 // last call ends. Outside such a call a stream is decoded at each read, as
 // before.
+//
+// What a call was refused for a limit it remembers (refused), so that a check
+// can say it did not see everything: a stream read as one that does not
+// decode shows a PDF/A pass no fonts, and ConvertToPDFA called a file
+// conformant whose text was set in a font it had not embedded (GitHub issue
+// #33).
 type lazyDecodes struct {
 	mu    sync.Mutex
 	calls int
@@ -34,6 +40,9 @@ type lazyDecodes struct {
 	held  int // bytes kept
 	data  map[*pdfStream]*lazyDecoded
 	order *list.List // of *pdfStream, the most recently read first
+	// What the running calls did not read for a limit: streams, and pages (by
+	// their object) whose content together is past the limit of a stream.
+	refused map[any]struct{}
 
 	// What the calls made from streams (call_work.go).
 	again  int // what the running calls may still spend on repeated work
@@ -126,7 +135,7 @@ func (l *lazyDecodes) release() {
 	}
 	l.mu.Lock()
 	if l.calls--; l.calls == 0 {
-		l.data, l.order = nil, nil
+		l.data, l.order, l.refused = nil, nil, nil
 		l.work, l.made, l.worder, l.makes = nil, nil, nil, nil
 	}
 	l.mu.Unlock()
@@ -193,14 +202,23 @@ func (l *lazyDecodes) decode(s *pdfStream) ([]byte, error) {
 		e.err = errLazyBudget
 	} else {
 		var spent int
-		e.data, spent, e.err = decodeStreamSpent(s.Dict, s.Data, min(maxDecodedStream, l.left))
+		limit := min(maxDecodedStream, l.left)
+		e.data, spent, e.err = decodeStreamSpent(s.Dict, s.Data, limit)
 		l.left -= spent
 		if e.err != nil {
 			e.data = nil
 		}
+		if limit < maxDecodedStream && errors.Is(e.err, errDecodedTooLarge) {
+			// Stopped by what was left of the allowance, not by the limit
+			// of a stream: another call may decode it.
+			e.err = errLazyBudget
+		}
 		// Shared by every reader: an append to it must not write into room
 		// another reader's append would use.
 		e.data = e.data[:len(e.data):len(e.data)]
+	}
+	if notDecodedForLimit(e.err) {
+		l.refuse(s)
 	}
 	l.data[s], e.at = e, l.order.PushFront(s)
 	l.held += len(e.data)
@@ -210,6 +228,47 @@ func (l *lazyDecodes) decode(s *pdfStream) ([]byte, error) {
 		l.drop(oldest, l.data[oldest])
 	}
 	return e.data, e.err
+}
+
+// notDecodedForLimit reports whether err is a stream left encoded for a
+// limit of ours, the call's allowance or the size a stream may decode to,
+// where its data may well be sound. A stream whose data is damaged is another
+// matter: it has no content to miss, and veraPDF passes a file holding one.
+func notDecodedForLimit(err error) bool {
+	return errors.Is(err, errLazyBudget) || errors.Is(err, errDecodedTooLarge)
+}
+
+// refuse records that the running calls did not read what: a stream, or a
+// page's object. The caller holds l.mu.
+func (l *lazyDecodes) refuse(what any) {
+	if l.refused == nil {
+		l.refused = map[any]struct{}{}
+	}
+	l.refused[what] = struct{}{}
+}
+
+// notRead records that the running calls did not read a page's content, as
+// decode does for a stream.
+func (l *lazyDecodes) notRead(page *pdfObject) {
+	if l == nil || page == nil {
+		return
+	}
+	l.mu.Lock()
+	if l.calls > 0 {
+		l.refuse(page)
+	}
+	l.mu.Unlock()
+}
+
+// unread is the number of streams and pages the running calls did not read
+// for a limit.
+func (l *lazyDecodes) unread() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.refused)
 }
 
 func (l *lazyDecodes) drop(s *pdfStream, e *lazyDecoded) {

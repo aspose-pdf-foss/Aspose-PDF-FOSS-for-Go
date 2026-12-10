@@ -148,17 +148,32 @@ func TestContentIntegerLimitBeyondPDFA1(t *testing.T) {
 			t.Errorf("%s, %q: NUMBER_OUT_OF_RANGE reported %v, want %v", c.format, strings.TrimSpace(c.content)[:min(40, len(c.content)-1)], got, c.want)
 		}
 	}
-	// Through the public drawing call, and after conversion.
-	d := NewDocument(200, 200)
-	if err := pageN(t, d, 1).DrawLine(Point{X: 10, Y: 10}, Point{X: 3e9, Y: 10}, LineStyle{Width: 1, Color: &Color{A: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := d.ConvertToPDFA(PDFA2B)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Conformant || !pdfaHasRule(r, "NUMBER_OUT_OF_RANGE") {
-		t.Errorf("a line to x = 3e9: conformant %v, issues %v", r.Conformant, r.Issues)
+	// Through the public drawing call, and after conversion. The coordinate
+	// is a real and is written as one (3000000000.0, GitHub issue #33), which
+	// parts 2 and 3 allow and part 1 does not; it was written as the integer
+	// 3000000000, which none of them allows.
+	for _, c := range []struct {
+		format     PDFAFormat
+		conformant bool
+	}{{PDFA2B, true}, {PDFA3B, true}, {PDFA1B, false}} {
+		d := NewDocument(200, 200)
+		if err := pageN(t, d, 1).DrawLine(Point{X: 10, Y: 10}, Point{X: 3e9, Y: 10}, LineStyle{Width: 1, Color: &Color{A: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := d.ConvertToPDFA(c.format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Conformant != c.conformant || pdfaHasRule(r, "NUMBER_OUT_OF_RANGE") == c.conformant {
+			t.Errorf("%s, a line to x = 3e9: conformant %v, issues %v", c.format, r.Conformant, r.Issues)
+		}
+		content, err := pageN(t, d, 1).contentStreams()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "3000000000.0 10 l"; !bytes.Contains(content, []byte(want)) {
+			t.Errorf("%s: the content has no %q: %q", c.format, want, content)
+		}
 	}
 }
 

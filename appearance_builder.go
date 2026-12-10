@@ -50,7 +50,7 @@ func formatFloat(f float64) string {
 	s := strconv.FormatFloat(f, 'f', 6, 64)
 	s = strings.TrimRight(s, "0")
 	s = strings.TrimRight(s, ".")
-	return s
+	return wholeAsReal(s, f)
 }
 
 // PushState saves the current graphics state (q operator).
