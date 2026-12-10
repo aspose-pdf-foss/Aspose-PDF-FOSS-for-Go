@@ -324,25 +324,28 @@ func cjkASCIIFallback(cm *cidCMap, cidToUni map[uint16]rune) map[uint16]rune {
 	return m
 }
 
+// cidToGIDEntries is the most entries of a /CIDToGIDMap that are read: a CID
+// is two bytes.
+const cidToGIDEntries = 1 << 16
+
 // parseCIDToGIDMap returns the CID→GID table, or nil for /Identity (or absent).
-// The table of a stream decoded at open is made once for the fonts sharing
-// it, which only read it: each had a copy of its own.
+// The table is made once for the fonts sharing the stream, which only read
+// it, and holds the entries a CID can reach, 128 KB at most. For a stream
+// left encoded at open each font made a table of its own with an entry for
+// every two bytes of the stream, and the PDF/A passes held all of them at
+// once: 40 fonts over a stream of a gigabyte took 80 GiB (GHSA-w4vh-2rqr-f347).
 func parseCIDToGIDMap(objects map[int]*pdfObject, v pdfValue) []uint16 {
 	stream, ok := resolveRef(objects, v).(*pdfStream)
 	if !ok {
 		return nil // /Identity or absent → GID = CID
 	}
-	table := func(b []byte) []uint16 {
-		m := make([]uint16, len(b)/2)
+	return memoized(stream, "cidtogid", func(b []byte) []uint16 {
+		m := make([]uint16, min(len(b)/2, cidToGIDEntries))
 		for i := range m {
 			m[i] = uint16(b[i*2])<<8 | uint16(b[i*2+1])
 		}
 		return m
-	}
-	if stream.Decoded {
-		return memoized(stream, "cidtogid", table)
-	}
-	return table(decodedStreamData(stream))
+	})
 }
 
 // showGlyph fills one glyph (if its font is renderable) and advances tm.
