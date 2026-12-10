@@ -201,10 +201,13 @@ func jbig2MMRDecodeAdvance(d []byte, pos *int, width, height int) jbig2Bitmap {
 		return bm
 	}
 	br := &ccittBits{data: d[*pos:]}
-	ref := []int{width, width}
+	ref := newCCITTLine(nil, width)
+	var spare []int
 	for y := 0; y < height; y++ {
-		cur, ok := ccittDecodeRow(br, ref, width, -1)
-		if !ok {
+		// A row has a changing element a column at most; damaged data can
+		// repeat one without end, so twice that is where a row is given up.
+		cur, ok, err := ccittDecodeRow(br, ref, width, -1, ccittFreeChanges+2*width, spare)
+		if err != nil || !ok {
 			break
 		}
 		row := bm[y]
@@ -225,7 +228,8 @@ func jbig2MMRDecodeAdvance(d []byte, pos *int, width, height int) jbig2Bitmap {
 				break
 			}
 		}
-		ref = append(cur[:len(cur):len(cur)], width, width)
+		spare = ref.at
+		ref = newCCITTLine(cur, width)
 	}
 	// A plane ends with an EOFB (two EOL codes, 000000000001 twice) and is then
 	// padded to a whole byte: the next plane starts after both.

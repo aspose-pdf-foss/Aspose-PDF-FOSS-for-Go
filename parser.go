@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -556,7 +557,12 @@ func reversePredictor(parms pdfDict, data []byte) ([]byte, error) {
 	}
 	// Values a file can make negative, zero or overflowing (/Columns -2
 	// divided by zero) are refused (GHSA-rfwg-hxcj-7pp5 point 6).
-	if columns < 1 || columns > 1<<24 || colors < 1 || colors > 32 || bpc < 1 || bpc > 16 {
+	// The bits of a row are their product, which with each in its range
+	// still passed an int on a 32-bit build: a negative row size and a panic
+	// when the file was opened, or a row of no size the TIFF predictor never
+	// got past. A row past 2^31 bits is refused on every build.
+	tooWide := columns > 0 && colors > 0 && bpc > 0 && int64(columns)*int64(colors)*int64(bpc) > math.MaxInt32-7
+	if columns < 1 || columns > 1<<24 || colors < 1 || colors > 32 || bpc < 1 || bpc > 16 || tooWide {
 		kind := "PNG"
 		if predictor == 2 {
 			kind = "TIFF"
