@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.5] — 2026-12-10
+
+A security release. Opening a crafted PDF of 750 bytes could end the process, or keep it busy for minutes, in the CCITT fax decoder (GHSA-fgj2-qh4m-rqwc), and fonts sharing one `/CIDToGIDMap` stream each made a table of it, which took `ConvertToPDFA` gigabytes for a file of 19 KB (GHSA-w4vh-2rqr-f347). Also three cases, reported in #33, where `ConvertToPDFA` called a document conformant and veraPDF failed the file written.
+
 ### Security
 
 - **A CCITT fax image takes no more to decode than the limit allows** ([GHSA-fgj2-qh4m-rqwc](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-fgj2-qh4m-rqwc), a gap in the limits of GHSA-rjcr-8c3j-4jpm, reported by shadowhunter1470-svg). The decoder allocated each row at the width `/Columns` gives and counted it against the limit afterwards, and a CCITT stream is decoded when the file is read: a 750-byte file with `/Columns` 2,147,483,647 took 256 MiB for a row, with 2^40 the process ran out of memory, and with the largest value it panicked, all inside `Open`. A row wider than the limit is now refused before anything is allocated for it, and so is an image whose `/Rows`, or `/Height`, of such rows cannot all fit; an inline image mask, decoded when the page is drawn, went the same way. Found alongside, in the same decoder: every code of a row searched the row above from its start, so a row with n changes of colour took n²/2 steps. An 830-byte file of 40 rows with 100,000 changes each took 39 s to open, and 2 min 38 s with twice the changes; they now take 0.14 s and 0.3 s, the search being by halving, and 12 MiB in place of 199. The columns a row changes colour at, a machine word each where the row itself takes a bit a column, were counted by no limit, up to 128 times the data they are read from; they are now held within what the limit has left. The 28,618 CCITT streams in 732 files of the test corpus decode to the same bytes as before, and so do 400,000 random and damaged streams; the 275 corpus files with JBIG2 images, whose MMR regions are read by the same decoder, give the same images and renderings.
@@ -931,7 +935,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.4...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.5...HEAD
+[0.19.5]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.1...v0.19.2
