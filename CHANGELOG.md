@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.6] — 2026-12-11
+
+PDF/A reports, continued from v0.19.5. A stream too large to decode is reported by every call that uses what was made of it, not by the first alone, and the implementation limits that count something — the length of names, the nesting of `q`, the colourants of a DeviceN space, CIDs, the number of objects, and in PDF/A-1 the size of arrays and dictionaries — are checked, each as veraPDF counts it.
+
 ### Fixed
 
 Two follow-ups to #33 where `ValidatePDFA` or `ConvertToPDFA` called a document conformant and veraPDF fails the file ([#34](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/issues/34), reported by shadowhunter1470-svg).
@@ -942,7 +946,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.5...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.6...HEAD
+[0.19.6]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.2...v0.19.3
