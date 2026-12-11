@@ -247,15 +247,17 @@ func (l *lazyDecodes) refuse(what any) {
 	l.refused[what] = struct{}{}
 }
 
-// notRead records that the running calls did not read a page's content, as
-// decode does for a stream.
-func (l *lazyDecodes) notRead(page *pdfObject) {
-	if l == nil || page == nil {
+// notRead records that the running calls did not read what, as decode does
+// for a stream it leaves encoded: a page's object, when its content together
+// is past the limit, or a stream whose kept value was made without it
+// (memoized).
+func (l *lazyDecodes) notRead(what any) {
+	if l == nil || what == nil {
 		return
 	}
 	l.mu.Lock()
 	if l.calls > 0 {
-		l.refuse(page)
+		l.refuse(what)
 	}
 	l.mu.Unlock()
 }

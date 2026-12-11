@@ -894,11 +894,107 @@ func (d *Document) pdfaCheckPageBoxes(format PDFAFormat, r *PDFAValidationReport
 	}
 }
 
+// The limits of ISO 19005-1 §6.1.12 and ISO 19005-2 §6.1.13 that count
+// something, as veraPDF 1.30 applies them (6.1.12-4 to -10; 6.1.13-4 and -7
+// to -10). Part 4 has none of them.
+const (
+	pdfaMaxName     = 127   // bytes of a name, its solidus aside
+	pdfaMaxQNesting = 28    // q operators open at once in a content stream
+	pdfaMaxCID      = 65535 // a CID an embedded CMap maps a code to
+	pdfaMaxDeviceN1 = 8     // colourants of a DeviceN space, part 1
+	pdfaMaxDeviceN  = 32    // and parts 2 and 3
+	pdfaMaxArray1   = 8191  // elements of an array, part 1 alone
+	pdfaMaxDict1    = 4095  // entries of a dictionary, part 1 alone
+)
+
+// pdfaMaxObjects is the most indirect objects a conforming file holds; a
+// variable so that a test need not make eight million.
+var pdfaMaxObjects = 8388607
+
+// objectsWritten is the number of indirect objects a save writes: the
+// document's own (a source file's cross-reference and object streams are not
+// kept), the page tree's root, the catalog, the information dictionary and
+// an encryption dictionary, and with object streams those streams and the
+// cross-reference stream. The outline and named-destination trees count as
+// they stand in memory; a save builds them afresh.
+func (d *Document) objectsWritten() int {
+	n, packable := 0, 0
+	for id, obj := range d.objects {
+		if st, ok := obj.Value.(*pdfStream); ok {
+			if t := dictGetName(st.Dict, "/Type"); t == "/XRef" || t == "/ObjStm" {
+				continue
+			}
+		}
+		n++
+		if objectPackable(id, obj.Value, 0) {
+			packable++
+		}
+	}
+	n, packable = n+2, packable+2 // the page tree's root and the catalog
+	if d.info != nil {
+		n, packable = n+1, packable+1
+	}
+	if d.preserved != nil || d.encrypt != nil {
+		n++
+	}
+	if d.compressObjects && !d.isPDFA1() {
+		n += (packable+objStmCapacity-1)/objStmCapacity + 1
+	}
+	return n
+}
+
+// deviceNColorants is the number of colourants of the DeviceN space v is, or
+// an Indexed space rests on; 0 for any other space. A name is looked up among
+// the colour spaces of res. The space under a Pattern space does not count:
+// veraPDF passes a pattern over 33 colourants.
+func (d *Document) deviceNColorants(v pdfValue, res pdfDict, depth int) int {
+	if depth > maxColorSpaceDepth {
+		return 0
+	}
+	switch t := resolveRef(d.objects, v).(type) {
+	case pdfName:
+		if csd, ok := resolveRefToDict(d.objects, res["/ColorSpace"]); ok && csd[string(t)] != nil {
+			return d.deviceNColorants(csd[string(t)], nil, depth+1)
+		}
+	case pdfArray:
+		if len(t) < 2 {
+			return 0
+		}
+		switch operandName(t[0]) {
+		case "/DeviceN":
+			names, _ := resolveRefToArray(d.objects, t[1])
+			return len(names)
+		case "/Indexed", "/I":
+			return d.deviceNColorants(t[1], res, depth+1)
+		}
+	}
+	return 0
+}
+
 // pdfaCheckLimits reports the implementation limits a file can exceed (ISO 19005-1
 // §6.1.12, ISO 19005-2 §6.1.13), and for part 2 and later a name that is not UTF-8
 // (ISO 19005-2 §6.1.8).
+//
+// The limits that count something came with GitHub issue #34: a name of 128
+// bytes and q nested 29 deep went through ConvertToPDFA as conformant. A
+// name counts wherever it is written, as a key, a value or an operand; q by
+// content stream, a page's streams being one, and not through the forms a
+// stream draws; a DeviceN space where content selects it or an image or a
+// shading is in it; a CMap where a font in use names it. Nothing here can be
+// repaired by a conversion, so each is reported.
 func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	badInt, badReal, badName := false, false, ""
+	limited := format.part() != 4 // PDF/A-4 leaves the limits to PDF 2.0, which has none
+	longName, longArray, bigDict, deepQ, colorants := 0, 0, 0, 0, 0
+	name := func(n string) {
+		if limited {
+			longName = max(longName, len(strings.TrimPrefix(n, "/")))
+		}
+	}
+	maxColorants := pdfaMaxDeviceN
+	if format.part() == 1 {
+		maxColorants = pdfaMaxDeviceN1
+	}
 	// Strings: 65,535 bytes in PDF/A-1 (PDF 1.4's limit), 32,767 in parts 2
 	// and 3 (GitHub issue #28: a long /Info title passed).
 	maxString, longString := 32767, 0
@@ -946,11 +1042,21 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	walk = func(v pdfValue) {
 		number(v)
 		switch x := v.(type) {
+		case pdfName:
+			name(string(x))
 		case pdfDict:
+			bigDict = max(bigDict, len(x))
 			for _, k := range slices.Sorted(maps.Keys(x)) {
+				name(k)
 				walk(x[k])
 			}
+			// An image or a shading in a DeviceN space; the colour spaces
+			// of a resource dictionary count where content selects them.
+			if space, ok := resolveRef(d.objects, x["/ColorSpace"]).(pdfArray); ok {
+				colorants = max(colorants, d.deviceNColorants(space, nil, 0))
+			}
 		case pdfArray:
+			longArray = max(longArray, len(x))
 			for _, e := range x {
 				walk(e)
 			}
@@ -963,10 +1069,24 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	}
 	walk(d.info)    // written as an object of its own
 	walk(d.catalog) // so is the catalog, taken out of the objects on open (GitHub issue #31 point 2)
+	// The arrays a save writes of what is not an object in memory: the page
+	// tree's one /Kids, and the one /Names of the named destinations.
+	longArray = max(longArray, len(d.pages))
+	if d.namedDests != nil {
+		longArray = max(longArray, 2*d.namedDests.Count())
+	}
+	maxCID, cidFont := uint32(0), ""
 	for _, id := range slices.Sorted(maps.Keys(d.pdfaUsedFonts())) {
-		if font, ok := d.objects[id].Value.(pdfDict); ok && badName == "" {
-			if n := dictGetName(font, "/BaseFont"); !utf8.ValidString(n) {
-				badName = n
+		font, ok := d.objects[id].Value.(pdfDict)
+		if !ok {
+			continue
+		}
+		if n := dictGetName(font, "/BaseFont"); badName == "" && !utf8.ValidString(n) {
+			badName = n
+		}
+		if cmap, ok := resolveRef(d.objects, font["/Encoding"]).(*pdfStream); ok && dictGetName(font, "/Subtype") == "/Type0" {
+			if cm := memoized(cmap, "cidcmap", parseEmbeddedCIDCMap); cm != nil && cm.maxCID > maxCID {
+				maxCID, cidFont = cm.maxCID, dictGetName(font, "/BaseFont")
 			}
 		}
 	}
@@ -986,11 +1106,23 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 			}
 		}
 	})
-	if format.part() < 4 {
-		d.forEachContentStream(func(data []byte, _ pdfDict) {
+	if limited {
+		content := func(data []byte, res pdfDict) {
 			ops, err := parseContentStream(data)
 			if err != nil {
 				return
+			}
+			open := 0
+			for _, op := range ops {
+				switch op.Operator {
+				case "q":
+					open++
+					deepQ = max(deepQ, open)
+				case "Q":
+					open = max(open-1, 0)
+				case "cs", "CS":
+					colorants = max(colorants, d.deviceNColorants(at(op, 0), res, 0))
+				}
 			}
 			// The numbers of every part with limits, not of part 1 alone: parts 2
 			// and 3 keep the integer range (ISO 19005-2 §6.1.13), and a line drawn
@@ -1008,7 +1140,19 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 					walk(v) // into a TJ or dash array, and a dictionary written in the content
 				}
 			}
-		})
+		}
+		d.forEachContentStream(content)
+		// A form or a pattern cell with no /Resources of its own, which that
+		// walk leaves out for having no fonts to look for.
+		for _, id := range slices.Sorted(maps.Keys(d.objects)) {
+			st, ok := d.objects[id].Value.(*pdfStream)
+			if !ok || (dictGetName(st.Dict, "/Subtype") != "/Form" && st.Dict["/PatternType"] == nil) {
+				continue
+			}
+			if _, own := resolveRefToDict(d.objects, st.Dict["/Resources"]); !own {
+				content(decodedStreamData(st), nil)
+			}
+		}
 	}
 	if badInt {
 		r.add("NUMBER_OUT_OF_RANGE", "the document has an integer outside the 32-bit range PDF/A allows")
@@ -1021,6 +1165,27 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	d.pdfaCheckPageBoxes(format, r)
 	if longString > 0 {
 		r.add("STRING_TOO_LONG", fmt.Sprintf("the document has a string of %d bytes; %s allows at most %d", longString, format, maxString))
+	}
+	if longName > pdfaMaxName {
+		r.add("NAME_TOO_LONG", fmt.Sprintf("the document has a name of %d bytes; %s allows at most %d", longName, format, pdfaMaxName))
+	}
+	if deepQ > pdfaMaxQNesting {
+		r.add("GRAPHICS_STATE_NESTING_TOO_DEEP", fmt.Sprintf("a content stream nests the q operator %d deep; %s allows at most %d", deepQ, format, pdfaMaxQNesting))
+	}
+	if limited && colorants > maxColorants {
+		r.add("DEVICEN_TOO_MANY_COLORANTS", fmt.Sprintf("a DeviceN colour space has %d colourants; %s allows at most %d", colorants, format, maxColorants))
+	}
+	if limited && maxCID > pdfaMaxCID {
+		r.add("CID_OUT_OF_RANGE", fmt.Sprintf("the CMap of font %s maps a code to CID %d; %s allows at most %d", cidFont, maxCID, format, pdfaMaxCID))
+	}
+	if format.part() == 1 && longArray > pdfaMaxArray1 {
+		r.add("ARRAY_TOO_LONG", fmt.Sprintf("the document has an array of %d elements, or is written with one (the pages of the page tree, the named destinations); %s allows at most %d", longArray, format, pdfaMaxArray1))
+	}
+	if format.part() == 1 && bigDict > pdfaMaxDict1 {
+		r.add("DICTIONARY_TOO_LARGE", fmt.Sprintf("the document has a dictionary of %d entries; %s allows at most %d", bigDict, format, pdfaMaxDict1))
+	}
+	if n := d.objectsWritten(); limited && n > pdfaMaxObjects {
+		r.add("TOO_MANY_OBJECTS", fmt.Sprintf("the document is written with %d indirect objects; %s allows at most %d", n, format, pdfaMaxObjects))
 	}
 	if badName != "" && format.part() > 1 {
 		r.add("NAME_NOT_UTF8", fmt.Sprintf("the name %q is not valid UTF-8", badName))
