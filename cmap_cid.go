@@ -3,6 +3,8 @@
 package asposepdf
 
 import (
+	"errors"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +26,10 @@ type cidCMap struct {
 	singles            map[uint32]uint16 // cidchar: code → CID
 	ranges             []cmapCIDRange    // cidrange: sorted by lo for binary search
 	parent             *cidCMap          // usecmap: consulted for what this CMap does not define
+	// The largest CID a cidchar or cidrange of the CMap's own gives a code,
+	// as written: a CID is kept as 16 bits, and one past them is what PDF/A
+	// forbids (pdfaCheckLimits).
+	maxCID uint32
 }
 
 type cmapCodespace struct {
@@ -208,6 +214,9 @@ func parseCIDCMap(data []byte, usecmapResolver func(name string) *cidCMap) *cidC
 				if ok1 && ok2 && ok3 {
 					c.ranges = append(c.ranges, cmapCIDRange{lo: lo, hi: hi, cid: cid})
 				}
+				if ok1 && ok2 && hi >= lo {
+					c.noteCID(toks[i+2], hi-lo)
+				}
 				i += 3
 			}
 			i++ // skip end*range
@@ -219,6 +228,9 @@ func parseCIDCMap(data []byte, usecmapResolver func(name string) *cidCMap) *cidC
 				if ok1 && ok2 {
 					c.singles[code] = cid
 				}
+				if ok1 {
+					c.noteCID(toks[i+1], 0)
+				}
 				i += 2
 			}
 			i++ // skip end*char
@@ -228,6 +240,18 @@ func parseCIDCMap(data []byte, usecmapResolver func(name string) *cidCMap) *cidC
 	}
 	c.finalize()
 	return c
+}
+
+// noteCID keeps the largest CID the CMap maps a code to: tok is the first CID
+// of a range, a decimal number (the hexadecimal string of a bfchar is no
+// CID) of any length, and more the codes after the first.
+func (c *cidCMap) noteCID(tok string, more uint32) {
+	first, err := strconv.ParseUint(tok, 10, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return
+	}
+	last := min(first, math.MaxUint32) + uint64(more)
+	c.maxCID = max(c.maxCID, uint32(min(last, math.MaxUint32)))
 }
 
 func (c *cidCMap) inheritFrom(parent *cidCMap) {

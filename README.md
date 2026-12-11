@@ -940,8 +940,15 @@ stays free of network code.
   flags and appearances, and metadata compression, and reads the embedded font programs for widths
   that disagree with the font dictionary, glyphs they do not define, and `.notdef`; the "a" levels
   additionally require a Tagged PDF (structure tree + `/Lang`). It checks the limits the parts set:
-  the range of integers and reals, the length of strings, and for PDF/A-2 and PDF/A-3 page
-  boundaries of 3 to 14,400 units in each direction (`PAGE_SIZE_OUT_OF_RANGE`). A stream past the
+  the range of integers and reals, the length of strings and of names (`NAME_TOO_LONG`, 127
+  bytes), the nesting of `q` in a content stream (`GRAPHICS_STATE_NESTING_TOO_DEEP`, 28), the
+  colourants of a DeviceN space (`DEVICEN_TOO_MANY_COLORANTS`: 8 in PDF/A-1, 32 in PDF/A-2 and
+  PDF/A-3), the CIDs of an embedded CMap (`CID_OUT_OF_RANGE`, 65,535), the number of indirect
+  objects (`TOO_MANY_OBJECTS`, 8,388,607), for PDF/A-1 arrays of more than 8,191 elements and
+  dictionaries of more than 4,095 entries (`ARRAY_TOO_LONG`, `DICTIONARY_TOO_LARGE`; a PDF/A-1
+  document of more than 8,191 pages is reported, as its page tree is written as one array), and
+  for PDF/A-2 and PDF/A-3 page boundaries of 3 to 14,400 units in each direction
+  (`PAGE_SIZE_OUT_OF_RANGE`). PDF/A-4 sets none of these limits. A stream past the
   decoding limits (1 GiB for a stream; for a call 1 GiB and 2,048 bytes for each byte of the file)
   is not read, and the report then carries `STREAM_NOT_DECODED` and is not conformant, as nothing
   in that stream was checked; `ValidatePDFUA` does the same with `UA_STREAM_NOT_DECODED`.
