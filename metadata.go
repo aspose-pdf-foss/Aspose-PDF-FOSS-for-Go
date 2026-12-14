@@ -135,5 +135,9 @@ func buildInfoDict(meta DocumentInfo) pdfDict {
 // mark comes back exactly as stored, so a file an earlier version of this
 // library wrote (raw UTF-8 bytes) still reads back unchanged.
 func infoTextString(d pdfDict, key string) string {
-	return decodeFormString(d[key])
+	// An entry that is not a string has no text. A name read as one gave
+	// "/Creator" for the author of "/Author /Creator (Scanner)", where the
+	// producer wrote the key of an entry it had no value for.
+	s, _ := d[key].(string)
+	return decodeFormString(s)
 }
