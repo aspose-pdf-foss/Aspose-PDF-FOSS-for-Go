@@ -72,6 +72,16 @@ func parseXRef(data []byte, startOffset int64, budget *openBudget) (*xrefTable, 
 	return table, trailer, nil
 }
 
+// entryIsFree reports whether an entry written as in use is a free one: object
+// number 0, which heads the list of free entries and is never an object (ISO
+// 32000-1 §7.5.4), and an entry at offset 0, where the file's header is. Some
+// producers write "0000000000 00000 n" for an object they left out. Read as
+// written, it named the first object of the file, whatever its number, under
+// a second number.
+func entryIsFree(num int, offset int64) bool {
+	return num == 0 || offset == 0
+}
+
 // isXRefStream checks if the data at offset starts with an indirect object
 // (not an "xref" keyword), meaning it's a cross-reference stream.
 func isXRefStream(data []byte, offset int64) bool {
@@ -201,7 +211,7 @@ func parseXRefTable(data []byte, offset int64, table *xrefTable) (pdfDict, error
 				continue // later xref tables take precedence; skip older
 			}
 
-			if flag == "f" {
+			if flag == "f" || entryIsFree(objNum, offset) {
 				table.entries[objNum] = xrefEntry{Free: true}
 			} else {
 				table.entries[objNum] = xrefEntry{Offset: offset}
@@ -332,6 +342,10 @@ func parseXRefStream(data []byte, offset int64, table *xrefTable, budget *openBu
 			case 0: // free
 				table.entries[objNum] = xrefEntry{Free: true}
 			case 1: // uncompressed
+				if entryIsFree(objNum, int64(f2)) {
+					table.entries[objNum] = xrefEntry{Free: true}
+					break
+				}
 				table.entries[objNum] = xrefEntry{Offset: int64(f2)}
 			case 2: // compressed in object stream
 				table.entries[objNum] = xrefEntry{

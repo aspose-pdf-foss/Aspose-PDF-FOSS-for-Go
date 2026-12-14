@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 )
 
 // ValidationIssue describes a single problem found in a PDF file.
@@ -377,6 +378,10 @@ type rawDocument struct {
 	// budget is everything opening the document may decode; object streams
 	// are decoded within budget.structure. Nil leaves the per-stream limit.
 	budget *openBudget
+	// misplaced holds the numbers whose entry does not lead to their object:
+	// at its offset is another object's header, or none. Nothing is read
+	// for them (see getObject).
+	misplaced map[int]bool
 }
 
 func (d *rawDocument) getObject(num int) (*pdfObject, error) {
@@ -406,6 +411,21 @@ func (d *rawDocument) getObject(num int) (*pdfObject, error) {
 		// not separately encrypted per ISO 32000-1 §7.5.7.
 		obj, err = d.getFromObjStream(entry.StreamObjNum, num)
 	} else {
+		// The entry leads to its object only where a header with its number
+		// stands. At another object's the file has no object of this number
+		// there, and readers take none for it: read as the object found, it
+		// was one object under two numbers, and pages collected by type
+		// listed it twice.
+		if at, ok := objectNumberAt(d.data, entry.Offset); !ok || at != num {
+			if d.misplaced == nil {
+				d.misplaced = map[int]bool{}
+			}
+			d.misplaced[num] = true
+			if !ok {
+				return nil, fmt.Errorf("entry %d is at no object", num)
+			}
+			return nil, fmt.Errorf("entry %d is at object %d", num, at)
+		}
 		obj, err = parseIndirectObjectBudget(d.data, entry.Offset, d.eager)
 		if err == nil && d.encState != nil && num != d.encryptObjNum {
 			d.encState.eager = d.eager
@@ -419,6 +439,69 @@ func (d *rawDocument) getObject(num int) (*pdfObject, error) {
 	}
 	d.cache[num] = obj
 	return obj, nil
+}
+
+// objectNumberAt returns the number in the object header ("N G obj") at
+// offset, without reading the object; false when no header is there.
+func objectNumberAt(data []byte, offset int64) (int, bool) {
+	if offset < 0 || offset >= int64(len(data)) {
+		return 0, false
+	}
+	l := newLexerAt(data, int(offset))
+	tok, err := l.Next()
+	if err != nil || tok.kind != tokInt {
+		return 0, false
+	}
+	if gen, err := l.Next(); err != nil || gen.kind != tokInt {
+		return 0, false
+	}
+	if kw, err := l.Next(); err != nil || kw.kind != tokKeyword || string(kw.raw) != "obj" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(string(tok.raw))
+	if err != nil {
+		return -1, true // past the range of an int: no entry's number
+	}
+	return n, true
+}
+
+// usesMisplaced reports whether anything reached from roots refers to a
+// number whose entry does not lead to its object: the table is then wrong
+// about an object the document uses.
+func (d *rawDocument) usesMisplaced(objects map[int]*pdfObject, roots ...pdfValue) bool {
+	if len(d.misplaced) == 0 {
+		return false
+	}
+	seen := map[int]bool{}
+	stack := append([]pdfValue(nil), roots...)
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch val := v.(type) {
+		case pdfRef:
+			if d.misplaced[val.Num] {
+				return true
+			}
+			if seen[val.Num] {
+				continue
+			}
+			seen[val.Num] = true
+			if obj := objects[val.Num]; obj != nil {
+				stack = append(stack, obj.Value)
+			}
+		case pdfDict:
+			for _, x := range val {
+				stack = append(stack, x)
+			}
+		case pdfArray:
+			stack = append(stack, val...)
+		case *pdfStream:
+			for _, x := range val.Dict {
+				stack = append(stack, x)
+			}
+		}
+	}
+	return false
 }
 
 func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject, error) {

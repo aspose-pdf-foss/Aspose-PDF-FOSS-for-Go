@@ -85,6 +85,7 @@ type Document struct {
 	sign         *signConfig            // nil unless Sign() configured a digital signature
 	source       []byte                 // raw bytes the document was opened from; nil for built docs (used by VerifySignatures for /ByteRange)
 	repair       RepairReport           // what had to be reconstructed to open the file; zero when it parsed as written
+	tableWrong   bool                   // the file's cross-reference table does not lead to an object the document uses; set while opening
 	// revisionAppended marks a document whose source bytes already carry an
 	// appended revision built in memory (AddValidationInfo). Rebuilding such a
 	// document would drop that revision, so it is written back verbatim.
@@ -265,6 +266,13 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 	// document, whatever the password.
 	var firstErr error
 	var primaryTrailer pdfDict
+	// fromTable is the document built from a table with an entry that does
+	// not lead to its object — at its offset is another object or none —
+	// for an object the document uses (pdf-go-niy7). Such a table is
+	// rebuilt, as one that cannot be read is; fromTable, with nothing read
+	// for the entries that are wrong, is the answer when rebuilding fails
+	// or loses pages, so that no file opens worse for it.
+	var fromTable *Document
 	// One budget for everything it takes to open the file: what an attempt
 	// that failed decoded is not there for the next.
 	budget := newOpenBudget(len(data))
@@ -288,6 +296,12 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 			doc.ownStreams(len(data))
 			doc.version = headerVersion(data)
 			doc.linearized = fileIsLinearized(data)
+			if doc.tableWrong {
+				if fromTable == nil {
+					fromTable = doc
+				}
+				return nil, false, errors.New("the cross-reference table does not lead to an object in use")
+			}
 			return doc, true, nil
 		}
 		if errors.Is(err, ErrEncrypted) {
@@ -316,6 +330,9 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 	var trailerSynthesised bool
 	xref, trailer, rerr := reconstructXRef(data, &trailerSynthesised, budget)
 	if rerr != nil {
+		if fromTable != nil {
+			return fromTable, nil
+		}
 		return nil, fmt.Errorf("parse PDF: %w", coalesceErr(firstErr, rerr))
 	}
 	// The file's own trailer parsed but the document did not build from it
@@ -329,6 +346,9 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 		}
 	}
 	doc, derr := buildWithEmptyUserPassword(data, xref, trailer, cred, budget)
+	if fromTable != nil && (derr != nil || len(doc.pages) < len(fromTable.pages)) {
+		return fromTable, nil
+	}
 	if derr != nil {
 		if errors.Is(derr, ErrEncrypted) {
 			return nil, derr
@@ -461,6 +481,12 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 			pageTreeRecovered = true
 		}
 	}
+	// Before the page tree's nodes go: a page may be reached only through them.
+	roots := []pdfValue{trailer}
+	for _, p := range pages {
+		roots = append(roots, p.Value)
+	}
+	tableWrong := raw.usesMisplaced(objects, roots...)
 
 	// Remove structural page-tree and catalog objects — the writer rebuilds them.
 	// Keeping them would produce orphaned /Pages nodes that fail validation.
@@ -482,6 +508,8 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 		encrypt:   pendingEncrypt,
 		preserved: pendingPreserved,
 		repair:    RepairReport{PageTreeRecovered: pageTreeRecovered},
+
+		tableWrong: tableWrong,
 	}
 	// Capture trailer facts needed for incremental save (Document.Sign on an
 	// existing PDF appends a revision rather than rewriting).

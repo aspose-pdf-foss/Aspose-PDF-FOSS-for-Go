@@ -47,7 +47,7 @@ func reconstructXRef(data []byte, trailerSynthesised *bool, budget *openBudget) 
 			continue
 		}
 		num, err := strconv.Atoi(string(data[loc[2]:loc[3]]))
-		if err != nil {
+		if err != nil || num == 0 { // 0 is never an object's number (entryIsFree)
 			continue
 		}
 		table.entries[num] = xrefEntry{Offset: int64(start)} // last wins

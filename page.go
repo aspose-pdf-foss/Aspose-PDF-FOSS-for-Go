@@ -285,9 +285,10 @@ func (p *Page) contentStreams() ([]byte, error) {
 	switch cv := contentsVal.(type) {
 	case *pdfStream:
 		return decodedStreamData(cv), nil
-	case pdfNull, nil:
-		// A /Contents reference resolving to null (or a missing object) means
-		// no content — same as an absent key (ISO 32000-1 §7.3.10).
+	case pdfNull, nil, pdfRef:
+		// A /Contents reference resolving to null, or naming an object the
+		// document does not have (resolveRef leaves such a reference as it
+		// is), means no content — same as an absent key (ISO 32000-1 §7.3.10).
 		return nil, nil
 	case pdfArray:
 		// An array may name one stream many times. Each is decoded once (one
