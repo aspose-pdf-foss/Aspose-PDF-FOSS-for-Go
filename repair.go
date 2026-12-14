@@ -27,7 +27,8 @@ package asposepdf
 type RepairReport struct {
 	// XRefReconstructed is set when the cross-reference table was rebuilt by
 	// scanning the file for "N G obj" headers, because the one in the file
-	// was missing, unparseable, or did not lead to a usable catalog.
+	// was missing, unparseable, did not lead to a usable catalog, or did not
+	// lead to an object the document uses.
 	XRefReconstructed bool
 	// ObjectsRecovered is how many objects that scan found. Zero unless
 	// XRefReconstructed is set.
