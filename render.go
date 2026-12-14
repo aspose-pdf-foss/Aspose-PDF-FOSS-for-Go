@@ -68,6 +68,15 @@ type renderer struct {
 	base  [6]float64 // user space → device pixels
 	ras   *rasterizer
 
+	// patCTM is the space a pattern selected now is set in, as a matrix to
+	// user space: the default space of the content stream being executed
+	// (ISO 32000-1 §8.7.3.1). That is the page's on the page, so the
+	// identity; in a form XObject, the group of a soft mask included, the
+	// form's, which is its /Matrix and the matrix current when it was
+	// painted; in the cell of a tiling pattern, that tile's. A pattern keeps
+	// the space it was selected in (fillShadingM, tilingPattern.matrix).
+	patCTM [6]float64
+
 	gs    gstate
 	stack []gstate
 	fl    *flattener // current path, accumulated in device space
@@ -141,12 +150,13 @@ type renderer struct {
 
 func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer {
 	return &renderer{
-		page: p,
-		img:  img,
-		w:    w,
-		h:    h,
-		base: base,
-		ras:  newRasterizer(w, h),
+		page:   p,
+		img:    img,
+		w:      w,
+		h:      h,
+		base:   base,
+		patCTM: identityMatrix(),
+		ras:    newRasterizer(w, h),
 		gs: gstate{
 			ctm:        identityMatrix(),
 			fillA:      1,
@@ -543,7 +553,8 @@ func operandFloats(o []pdfValue) []float64 {
 
 // resolveShadingPattern looks up a /Pattern resource; if it is a shading pattern
 // (PatternType 2) it returns the parsed shading and its shading-space → device
-// matrix (the pattern /Matrix composed with the page base). Otherwise nil.
+// matrix: the pattern /Matrix, then the space the pattern is set in (patCTM),
+// then the page base. Otherwise nil.
 func (rd *renderer) resolveShadingPattern(name string) (*shading, [6]float64) {
 	objects := rd.page.doc.objects
 	pats, ok := resolveRefToDict(objects, rd.res["/Pattern"])
@@ -558,9 +569,9 @@ func (rd *renderer) resolveShadingPattern(name string) (*shading, [6]float64) {
 	if s == nil {
 		return nil, identityMatrix()
 	}
-	m := rd.base
+	m := matMul(rd.patCTM, rd.base)
 	if pm := shFloats(objects, pd["/Matrix"]); len(pm) == 6 {
-		m = matMul([6]float64{pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]}, rd.base)
+		m = matMul([6]float64{pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]}, m)
 	}
 	return s, m
 }

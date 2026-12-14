@@ -76,7 +76,7 @@ func (rd *renderer) parseTilingPattern(stream *pdfStream, pd pdfDict) *tilingPat
 	return &tilingPattern{
 		content:   decodedStreamData(stream),
 		resources: res,
-		matrix:    m,
+		matrix:    matMul(m, rd.patCTM), // to user space, from the space it is set in
 		xstep:     math.Abs(xs),
 		ystep:     math.Abs(ys),
 	}
@@ -156,6 +156,7 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 		return
 	}
 	savedGS, savedRes, savedStack, savedFl := rd.gs, rd.res, len(rd.stack), rd.fl
+	savedPat := rd.patCTM
 	rd.depth++
 	savedLive := rd.clipLive
 	var live [][]float32
@@ -168,6 +169,7 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 		rd.gs.fillPattern, rd.gs.fillShading, rd.gs.fillTiling = false, nil, nil
 		rd.gs.clip = clip
 		rd.gs.ctm = matMul(translateMatrix(float64(t.i)*tp.xstep, float64(t.j)*tp.ystep), tp.matrix)
+		rd.patCTM = rd.gs.ctm // a pattern the cell selects is set in this tile
 		if tp.resources != nil {
 			rd.res = tp.resources
 		}
@@ -184,6 +186,7 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 	rd.clipLive = savedLive
 	rd.depth--
 	rd.gs, rd.res, rd.fl = savedGS, savedRes, savedFl
+	rd.patCTM = savedPat
 	if len(rd.stack) > savedStack {
 		rd.stack = rd.stack[:savedStack]
 	}

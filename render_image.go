@@ -133,6 +133,7 @@ func (rd *renderer) drawFormXObject(stream *pdfStream) {
 	savedStack := len(rd.stack)
 	savedTS, savedTSStack := rd.ts, len(rd.tsStack)
 	savedMC, savedHidden := len(rd.mcStack), rd.ocHidden
+	savedPat := rd.patCTM
 
 	if matVal, ok := stream.Dict["/Matrix"].(pdfArray); ok && len(matVal) == 6 {
 		var fm [6]float64
@@ -141,6 +142,11 @@ func (rd *renderer) drawFormXObject(stream *pdfStream) {
 		}
 		rd.gs.ctm = matMul(fm, rd.gs.ctm)
 	}
+	// Form space, which the patterns the form selects are set in. They were
+	// set in the page's: a shading fading a soft mask's group, written for
+	// a form painted at 1/508 of a point to the unit, was white all over
+	// the page and the mask let everything through.
+	rd.patCTM = rd.gs.ctm
 	if r, ok := resolveRefToDict(rd.page.doc.objects, stream.Dict["/Resources"]); ok {
 		rd.res = r
 	}
@@ -152,6 +158,7 @@ func (rd *renderer) drawFormXObject(stream *pdfStream) {
 	// Restore (and drop any q's / unbalanced marked content the form left).
 	rd.gs = savedGS
 	rd.res = savedRes
+	rd.patCTM = savedPat
 	rd.ts = savedTS
 	if len(rd.stack) > savedStack {
 		rd.stack = rd.stack[:savedStack]
