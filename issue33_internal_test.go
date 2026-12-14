@@ -328,7 +328,7 @@ func TestPDFANumberLimitsThroughAFile(t *testing.T) {
 		{"3000000000.0", PDFA2B, "/X 3000000000.0", false},
 		{"3000000000.0", PDFA3B, "/X 3000000000.0", false},
 		// An integer of 32 bits unsigned is taken for the signed one it was
-		// written for (fixOutOfRangeIntegers), a larger one is left.
+		// written for (fixOutOfRangeNumbers), a larger one is left.
 		{"3000000000", PDFA2B, "/X -1294967296", false},
 		{"5000000000", PDFA2B, "/X 5000000000", true},
 		{"-5000000000", PDFA3B, "/X -5000000000", true},
@@ -345,14 +345,16 @@ func TestPDFANumberLimitsThroughAFile(t *testing.T) {
 		{"-1" + zeros(39) + ".0", PDFA2B, "", true},
 		{"1" + zeros(39) + ".0", PDFA3B, "", true},
 		{"1" + zeros(39) + ".0", PDFA4, "", false},
-		// As close to zero.
-		{"0." + zeros(37) + "1176", PDFA2B, "", false},
-		{"0." + zeros(37) + "1175", PDFA2B, "", false},
-		{"0." + zeros(37) + "11749", PDFA2B, "", true},
-		{"-0." + zeros(42) + "1", PDFA2B, "", true},
-		{"0." + zeros(42) + "1", PDFA3B, "", true},
-		{"0." + zeros(42) + "1", PDFA1B, "", false}, // veraPDF's part 1 has no such rule
-		{"0." + zeros(42) + "1", PDFA4, "", false},
+		// As close to zero. Closer, and it is written as 0, which a conversion
+		// makes it (GitHub issue #35); as opened it is reported
+		// (TestPDFAConversionZeroesRealsNearZero).
+		{"0." + zeros(37) + "1176", PDFA2B, "/X 0." + zeros(37) + "1176", false},
+		{"0." + zeros(37) + "1175", PDFA2B, "/X 0." + zeros(37) + "1175", false},
+		{"0." + zeros(37) + "11749", PDFA2B, "/X 0", false},
+		{"-0." + zeros(42) + "1", PDFA2B, "/X 0", false},
+		{"0." + zeros(42) + "1", PDFA3B, "/X 0", false},
+		{"0." + zeros(42) + "1", PDFA1B, "/X 0", false}, // veraPDF's part 1 has no such rule
+		{"0." + zeros(42) + "1", PDFA4, "/X 0", false},
 		{"0.0", PDFA2B, "", false},
 	} {
 		d, err := openCrafted(t, extGStateFile(c.x))

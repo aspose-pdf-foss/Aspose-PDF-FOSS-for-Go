@@ -798,10 +798,18 @@ func (d *Document) hasSignature() bool {
 	return found
 }
 
-// fixOutOfRangeIntegers repairs integers a producer wrote as unsigned 32-bit values
-// (a /Descent of 4294967076 means -220), which PDF/A's limits rule out.
-func (d *Document) fixOutOfRangeIntegers() {
+// fixOutOfRangeNumbers repairs integers a producer wrote as unsigned 32-bit values
+// (a /Descent of 4294967076 means -220), which PDF/A's limits rule out, and
+// makes a real closer to zero than they allow the 0 it is written as
+// (realString), so that the report of a conversion is of the file a save
+// writes (GitHub issue #35). A document only validated keeps such a real and
+// has it reported: the file it was opened from holds it. Numbers in content
+// streams are not touched.
+func (d *Document) fixOutOfRangeNumbers() {
 	wrap := func(v pdfValue) pdfValue {
+		if f, ok := v.(float64); ok && nearZero(f) {
+			return 0
+		}
 		if n, ok := pdfIntValue(v); ok && n > math.MaxInt32 && n <= math.MaxUint32 {
 			return int(n - 1<<32)
 		}
@@ -832,6 +840,7 @@ func (d *Document) fixOutOfRangeIntegers() {
 	for _, id := range slices.Sorted(maps.Keys(d.objects)) {
 		walk(d.objects[id].Value)
 	}
+	walk(d.catalog) // written as an object of its own, and checked as the rest are
 }
 
 func pdfIntValue(v pdfValue) (int64, bool) {

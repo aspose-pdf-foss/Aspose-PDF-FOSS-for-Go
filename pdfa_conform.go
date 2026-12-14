@@ -364,7 +364,7 @@ func pdfDateWithZone(s string) string {
 // /CIDToGIDMap.
 func (d *Document) fixSharedConformance(keepAS bool) {
 	d.fixFilespecNames()
-	d.fixOutOfRangeIntegers()
+	d.fixOutOfRangeNumbers()
 	if d.catalog != nil {
 		delete(d.catalog, "/NeedsRendering")
 		if form, ok := resolveRefToDict(d.objects, d.catalog["/AcroForm"]); ok {

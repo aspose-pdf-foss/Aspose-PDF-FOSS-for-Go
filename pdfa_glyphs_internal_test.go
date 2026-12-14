@@ -658,7 +658,7 @@ func TestNumberLimits(t *testing.T) {
 	if !pdfaHasRule(d.ValidatePDFA(PDFA2B), "NUMBER_OUT_OF_RANGE") {
 		t.Fatal("not reported")
 	}
-	d.fixOutOfRangeIntegers()
+	d.fixOutOfRangeNumbers()
 	if desc["/Descent"] != -220 || nested[0] != -220 || desc["/Ok"] != 7 {
 		t.Errorf("%v", desc)
 	}
