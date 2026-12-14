@@ -572,9 +572,10 @@ func (d *Document) Append(others ...*Document) error {
 		}
 		// The appended pages may use features of their own file's version.
 		d.version = max(d.version, other.version)
-		// Build ID mapping: other's object IDs → new IDs in d.
+		// Build ID mapping: other's object IDs → new IDs in d, in the order
+		// of the old ones, so that the file written is the same every run.
 		idMap := make(map[int]int, len(other.objects))
-		for oldID := range other.objects {
+		for _, oldID := range sortedObjectIDs(other.objects) {
 			idMap[oldID] = d.nextID
 			d.nextID++
 		}

@@ -302,18 +302,17 @@ func (f *Form) ensureFont(font Font) (string, error) {
 
 	base := font.BaseFont()
 	// Reuse an existing resource with the same /BaseFont.
-	for name, v := range fonts {
+	if name, ok := leastName(fonts, func(v pdfValue) bool {
 		dict, ok := resolveRefToDict(f.doc.objects, v)
 		if !ok {
 			dict, ok = v.(pdfDict)
 		}
-		if ok {
-			if bf, ok := dict["/BaseFont"].(pdfName); ok && string(bf) == "/"+base {
-				resName := strings.TrimPrefix(name, "/")
-				f.rememberFormFont(resName, font)
-				return resName, nil
-			}
-		}
+		bf, isName := dict["/BaseFont"].(pdfName)
+		return ok && isName && string(bf) == "/"+base
+	}); ok {
+		resName := strings.TrimPrefix(name, "/")
+		f.rememberFormFont(resName, font)
+		return resName, nil
 	}
 
 	resName := newFontResourceName(font, fonts)

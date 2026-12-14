@@ -147,7 +147,11 @@ func (d *Document) embedStandardFonts() {
 		usedCodes[gf.num] = gf.seen
 		maps.Copy(gf.seen, gf.seenTr3)
 	}
-	for _, obj := range d.objects {
+	// In the order of the object numbers: each font embedded takes the next
+	// numbers for its descriptor and program, and in the order a map gives
+	// the fonts the file written differed from run to run.
+	for _, num := range sortedObjectIDs(d.objects) {
+		obj := d.objects[num]
 		dict, ok := obj.Value.(pdfDict)
 		if !ok || dictGetName(dict, "/Type") != "/Font" {
 			continue

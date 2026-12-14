@@ -382,8 +382,11 @@ func (cv *cmykConverter) colorDict(dict pdfDict) {
 		// Done by image; one it could not convert stays as it was.
 	default:
 		if named, ok := resolveRefToDict(objects, dict["/ColorSpace"]); ok {
-			for key, v := range named {
-				if nv, changed := cv.colorSpace(v, 0); changed {
+			// In the order of the names, here and below: a space converted
+			// may take a new object for its function, and in the order of a
+			// map the numbers, and the file, differed from run to run.
+			for _, key := range sortedDictKeys(named) {
+				if nv, changed := cv.colorSpace(named[key], 0); changed {
 					named[key] = nv
 				}
 			}
@@ -416,8 +419,8 @@ func (cv *cmykConverter) colorDict(dict pdfDict) {
 			dict["/DA"] = string(bytes.TrimSpace(serializeContentOps(ops)))
 		}
 	}
-	for _, v := range dict {
-		switch t := v.(type) {
+	for _, key := range sortedDictKeys(dict) {
+		switch t := dict[key].(type) {
 		case pdfDict:
 			cv.colorDict(t)
 		case pdfArray:
