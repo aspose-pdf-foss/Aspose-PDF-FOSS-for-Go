@@ -284,15 +284,34 @@ func readStreamData(l *lexer, d pdfDict) ([]byte, error) {
 	return data, nil
 }
 
-// followedByEndstream reports whether the "endstream" keyword begins at pos,
-// after skipping the optional end-of-line (and any stray whitespace) that may
-// separate the stream data from the keyword. Used to validate a direct /Length
-// before trusting it.
+// followedByEndstream reports whether the "endstream" keyword, whole or cut
+// short (cutEndstream), begins at pos, after skipping the optional end-of-line
+// (and any stray whitespace) that may separate the stream data from the
+// keyword. Used to validate a direct /Length before trusting it.
 func followedByEndstream(data []byte, pos int) bool {
 	for pos < len(data) && isWhitespace(data[pos]) {
 		pos++
 	}
-	return bytes.HasPrefix(data[pos:], []byte("endstream"))
+	return bytes.HasPrefix(data[pos:], []byte("endstream")) || cutEndstream(data, pos)
+}
+
+// cutEndstream reports whether the "endstream" keyword stands at pos cut
+// short: "endstr", "endstre" or "endstrea" (or, for that matter, whole) and
+// then white space or the end of the file, so not a longer word that starts
+// the same. Some tool ends every
+// stream it writes in "endstrea" (pdf-go-2ngy: three corpus files, the
+// /Length of each stream right); with no "endstream" to find, every stream
+// object of such a file was left out.
+func cutEndstream(data []byte, pos int) bool {
+	const kw = "endstream"
+	n := 0
+	for n < len(kw) && pos+n < len(data) && data[pos+n] == kw[n] {
+		n++
+	}
+	if n < len("endstr") {
+		return false
+	}
+	return pos+n == len(data) || isWhitespace(data[pos+n])
 }
 
 // streamEndIndex returns the offset within data of the "endstream" keyword that
@@ -302,26 +321,38 @@ func followedByEndstream(data []byte, pos int) bool {
 // truncate the stream mid-data. The real terminator is "endstream" followed by
 // the object's "endobj" (optionally separated by whitespace), so prefer the
 // first match confirmed that way and fall back to the first match otherwise.
+//
+// The keyword cut short (cutEndstream) ends the stream too, but only confirmed
+// by "endobj": a file that cuts it may still hold a whole "endstream" further
+// on, at the end of another object's stream, and reading up to that one took
+// the objects in between for stream data.
 func streamEndIndex(data []byte) int {
 	kw := []byte("endstream")
 	first := -1
 	for off := 0; ; {
-		rel := bytes.Index(data[off:], kw)
+		rel := bytes.Index(data[off:], kw[:len("endstr")])
 		if rel < 0 {
 			break
 		}
 		abs := off + rel
-		if first < 0 {
+		off = abs + 1
+		whole := bytes.HasPrefix(data[abs:], kw)
+		if !whole && !cutEndstream(data, abs) {
+			continue
+		}
+		if whole && first < 0 {
 			first = abs
 		}
-		j := abs + len(kw)
+		j := abs
+		for j < len(data) && !isWhitespace(data[j]) && j-abs < len(kw) {
+			j++
+		}
 		for j < len(data) && isWhitespace(data[j]) {
 			j++
 		}
 		if bytes.HasPrefix(data[j:], []byte("endobj")) {
 			return abs
 		}
-		off = abs + 1
 	}
 	return first
 }
