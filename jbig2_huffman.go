@@ -55,9 +55,24 @@ type huffLine struct {
 	code                        int
 }
 
-type huffTable struct{ lines []huffLine }
+// huffTable is a table of lines and, for decoding, the line of each prefix:
+// byCode[length][code]. A prefix was looked for by going through the lines at
+// every bit read, which for the table of a text region's symbol IDs, a line a
+// symbol, made a region of n instances over m symbols take n times m steps.
+type huffTable struct {
+	lines  []huffLine
+	byCode [jbig2MaxPrefix + 1]map[int]int32
+}
 
-// newHuffTable assigns canonical prefix codes to the lines (ITU-T T.88 §B.3).
+// jbig2MaxPrefix is the longest prefix decode reads: a line with a longer one
+// is never matched.
+const jbig2MaxPrefix = 32
+
+// jbig2LineCost is what a line of a table read from the file is charged.
+const jbig2LineCost = 64
+
+// newHuffTable assigns canonical prefix codes to the lines (ITU-T T.88 §B.3),
+// length by length and within a length in the order of the lines.
 func newHuffTable(lines []huffLine) *huffTable {
 	maxLen := 0
 	for _, l := range lines {
@@ -71,38 +86,50 @@ func newHuffTable(lines []huffLine) *huffTable {
 			lenCount[l.prefLen]++
 		}
 	}
-	firstCode := make([]int, maxLen+2)
+	// next[n] is the code the next line of length n takes: the first code of
+	// each length to begin with.
+	next := make([]int, maxLen+2)
 	for curLen := 1; curLen <= maxLen; curLen++ {
-		firstCode[curLen] = (firstCode[curLen-1] + lenCount[curLen-1]) << 1
-		cur := firstCode[curLen]
-		for i := range lines {
-			if lines[i].prefLen == curLen {
-				lines[i].code = cur
-				cur++
-			}
-		}
+		next[curLen] = (next[curLen-1] + lenCount[curLen-1]) << 1
 	}
-	return &huffTable{lines: lines}
+	t := &huffTable{lines: lines}
+	for i := range lines {
+		n := lines[i].prefLen
+		if n <= 0 {
+			continue
+		}
+		lines[i].code = next[n]
+		next[n]++
+		if n > jbig2MaxPrefix {
+			continue
+		}
+		if t.byCode[n] == nil {
+			t.byCode[n] = map[int]int32{}
+		}
+		t.byCode[n][lines[i].code] = int32(i)
+	}
+	return t
 }
 
 // decode reads one value (ITU-T T.88 §B.4); oob is true for the OOB symbol.
 func (t *huffTable) decode(r *jbig2Reader) (value int, oob bool) {
 	code, length := 0, 0
-	for length < 32 {
+	for length < jbig2MaxPrefix {
 		code = code<<1 | r.readBit()
 		length++
-		for _, l := range t.lines {
-			if l.prefLen == length && l.code == code {
-				if l.isOOB {
-					return 0, true
-				}
-				off := r.readBits(l.rangeLen)
-				if l.isLower {
-					return l.rangeLow - off, false
-				}
-				return l.rangeLow + off, false
-			}
+		i, ok := t.byCode[length][code]
+		if !ok {
+			continue
 		}
+		l := t.lines[i]
+		if l.isOOB {
+			return 0, true
+		}
+		off := r.readBits(l.rangeLen)
+		if l.isLower {
+			return l.rangeLow - off, false
+		}
+		return l.rangeLow + off, false
 	}
 	return 0, false
 }

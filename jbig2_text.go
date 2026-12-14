@@ -31,8 +31,8 @@ type textRegionParams struct {
 // arithmetic, non-refinement path: it walks strips of symbol instances, reading
 // each instance's strip-T offset (IADT/IAIT), S position (IAFS/IADS) and symbol
 // id (IAID), and blits the referenced symbol bitmap onto the region.
-func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p textRegionParams) jbig2Bitmap {
-	bitmap := newJBIG2Bitmap(p.width, p.height)
+func (dec *mqDecoder) decodeTextRegion(wk *jbig2Work, ctx *jbig2Ctx, symbols []jbig2Bitmap, p textRegionParams) jbig2Bitmap {
+	bitmap := wk.bitmap(p.width, p.height)
 	if len(bitmap) != p.height || p.width <= 0 {
 		return bitmap // size rejected
 	}
@@ -53,7 +53,7 @@ func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p t
 	firstS := 0
 	i := 0
 	stripGuard := 0
-	for i < p.numInstances {
+	for i < p.numInstances && !wk.spent() {
 		dt, _ := dec.decodeInt(ctx.iadt)
 		stripT += dt
 		dfs, _ := dec.decodeInt(ctx.iafs)
@@ -63,7 +63,7 @@ func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p t
 		// Decode each symbol instance in the strip until IADS returns OOB. The
 		// first instance uses curS = firstS; every instance reads IADS *after*
 		// it (so the terminating OOB that ends the strip is always consumed).
-		for {
+		for wk.take(jbig2InstanceCost) {
 			curT := 0
 			if stripSize > 1 {
 				curT, _ = dec.decodeInt(ctx.iait)
@@ -89,7 +89,7 @@ func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p t
 					rdx, _ := dec.decodeInt(ctx.iardx)
 					rdy, _ := dec.decodeInt(ctx.iardy)
 					nw, nh := wi+rdw, hi+rdh
-					sym = decodeRefinement(nw, nh, p.rTemplate, sym, (rdw>>1)+rdx, (rdh>>1)+rdy, p.rat, dec, ctx.gr)
+					sym = decodeRefinement(wk, nw, nh, p.rTemplate, sym, (rdw>>1)+rdx, (rdh>>1)+rdy, p.rat, dec, ctx.gr)
 					wi, hi = nw, nh
 				}
 			}
@@ -100,7 +100,7 @@ func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p t
 				if p.refCorner >= 2 { // right corner: TOPRIGHT/BOTTOMRIGHT
 					x0 = T - (wi - 1)
 				}
-				jbig2Blit(bitmap, sym, x0, y0, p.combOp)
+				wk.blit(bitmap, sym, x0, y0, p.combOp)
 				curS += hi - 1
 			} else {
 				x0 := curS
@@ -108,7 +108,7 @@ func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p t
 				if p.refCorner&1 == 0 { // bottom corner: BOTTOMLEFT/BOTTOMRIGHT
 					y0 = T - (hi - 1)
 				}
-				jbig2Blit(bitmap, sym, x0, y0, p.combOp)
+				wk.blit(bitmap, sym, x0, y0, p.combOp)
 				curS += wi - 1
 			}
 			i++
@@ -129,30 +129,42 @@ func (dec *mqDecoder) decodeTextRegion(ctx *jbig2Ctx, symbols []jbig2Bitmap, p t
 	return bitmap
 }
 
+// jbig2InstanceCost is what a symbol instance of a text region is charged
+// beside the pixels it draws: the values read to place it.
+const jbig2InstanceCost = 32
+
+// jbig2Overlap is the part of src that falls on dst when its top left is at
+// (x0, y0): the first column and row of src there, and how many of each. A
+// bitmap's rows are of one length.
+func jbig2Overlap(dst, src jbig2Bitmap, x0, y0 int) (sx0, sy0, cols, rows int) {
+	if len(src) == 0 || len(dst) == 0 || y0 >= len(dst) || x0 >= len(dst[0]) || y0 <= -len(src) || x0 <= -len(src[0]) {
+		return 0, 0, 0, 0
+	}
+	if x0 < 0 {
+		sx0 = -x0
+	}
+	if y0 < 0 {
+		sy0 = -y0
+	}
+	cols = min(len(src[0])-sx0, len(dst[0])-(x0+sx0))
+	rows = min(len(src)-sy0, len(dst)-(y0+sy0))
+	if cols <= 0 || rows <= 0 {
+		return 0, 0, 0, 0
+	}
+	return sx0, sy0, cols, rows
+}
+
 // jbig2Blit draws src into dst with its top-left at (x0,y0) using the JBIG2
 // combination operator (0 OR, 1 AND, 2 XOR, 3 XNOR, 4 replace). Pixels outside
-// dst are clipped.
+// dst are clipped: only the part of src that falls on dst is gone through,
+// where every pixel of src was, however little of it fell there.
 func jbig2Blit(dst, src jbig2Bitmap, x0, y0, op int) {
-	if len(src) == 0 {
-		return
-	}
-	h := len(dst)
-	if h == 0 {
-		return
-	}
-	w := len(dst[0])
-	for sy := 0; sy < len(src); sy++ {
-		dy := y0 + sy
-		if dy < 0 || dy >= h {
-			continue
-		}
+	sx0, sy0, cols, rows := jbig2Overlap(dst, src, x0, y0)
+	for sy := sy0; sy < sy0+rows; sy++ {
 		srow := src[sy]
-		drow := dst[dy]
-		for sx := 0; sx < len(srow); sx++ {
+		drow := dst[y0+sy]
+		for sx := sx0; sx < sx0+cols && sx < len(srow) && x0+sx < len(drow); sx++ {
 			dx := x0 + sx
-			if dx < 0 || dx >= w {
-				continue
-			}
 			s := srow[sx]
 			switch op {
 			case 1:

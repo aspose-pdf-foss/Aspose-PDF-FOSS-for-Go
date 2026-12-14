@@ -28,13 +28,16 @@ type huffTextParams struct {
 // 35 four-bit run-code lengths build a run-code table, which then decodes the
 // per-symbol code lengths (with the 32/33/34 repeat codes); those lengths build
 // the final symbol-id table.
-func buildSymbolIDTable(r *jbig2Reader, numSyms int) *huffTable {
+func buildSymbolIDTable(wk *jbig2Work, r *jbig2Reader, numSyms int) *huffTable {
 	runLines := make([]huffLine, 0, 35)
 	for i := 0; i < 35; i++ {
 		runLines = append(runLines, huffLine{prefLen: r.readBits(4), rangeLow: i})
 	}
 	runTable := newHuffTable(runLines)
 
+	if !wk.take(jbig2LineCost * numSyms) {
+		return newHuffTable(nil)
+	}
 	codeLens := make([]int, numSyms)
 	i := 0
 	guard := 0
@@ -85,8 +88,8 @@ func buildSymbolIDTable(r *jbig2Reader, numSyms int) *huffTable {
 	return newHuffTable(lines)
 }
 
-func decodeHuffTextRegion(r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParams) jbig2Bitmap {
-	bitmap := newJBIG2Bitmap(p.width, p.height)
+func decodeHuffTextRegion(wk *jbig2Work, r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParams) jbig2Bitmap {
+	bitmap := wk.bitmap(p.width, p.height)
 	if len(bitmap) != p.height || p.width <= 0 {
 		return bitmap
 	}
@@ -104,13 +107,13 @@ func decodeHuffTextRegion(r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParam
 	firstS := 0
 	i := 0
 	stripGuard := 0
-	for i < p.numInstances {
+	for i < p.numInstances && !wk.spent() {
 		dt, _ := p.dtTable.decode(r)
 		stripT += dt
 		dfs, _ := p.fsTable.decode(r)
 		firstS += dfs
 		curS := firstS
-		for {
+		for wk.take(jbig2InstanceCost) {
 			curT := 0
 			if stripSize > 1 {
 				curT = r.readBits(p.logStrips)
@@ -134,7 +137,7 @@ func decodeHuffTextRegion(r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParam
 				if p.refCorner >= 2 {
 					x0 = T - (wi - 1)
 				}
-				jbig2Blit(bitmap, sym, x0, y0, p.combOp)
+				wk.blit(bitmap, sym, x0, y0, p.combOp)
 				curS += hi - 1
 			} else {
 				x0 := curS
@@ -142,7 +145,7 @@ func decodeHuffTextRegion(r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParam
 				if p.refCorner&1 == 0 {
 					y0 = T - (hi - 1)
 				}
-				jbig2Blit(bitmap, sym, x0, y0, p.combOp)
+				wk.blit(bitmap, sym, x0, y0, p.combOp)
 				curS += wi - 1
 			}
 			i++

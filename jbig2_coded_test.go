@@ -506,7 +506,7 @@ func TestJBIG2TestEncoderRoundTrip(t *testing.T) {
 			t.Fatalf("ID %d: read %d", i, got)
 		}
 	}
-	got := decodeGenericBitmap(len(bm[0]), len(bm), 0, false, nil, jbig2Template0AT, d, ctx.gb)
+	got := decodeGenericBitmap(nil, len(bm[0]), len(bm), 0, false, nil, jbig2Template0AT, d, ctx.gb)
 	if jbig2Drawn(got) != jbig2Drawn(bm) {
 		t.Errorf("bitmap:\n%swant:\n%s", jbig2Drawn(got), jbig2Drawn(bm))
 	}

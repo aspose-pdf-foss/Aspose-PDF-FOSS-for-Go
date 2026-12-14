@@ -37,11 +37,12 @@ func pickTable(sel int, stdByFlag map[int]int, custom *customTables) *huffTable 
 	return jbig2StdTables[1] // defensive fallback
 }
 
-func decodeHuffSymbolDict(r *jbig2Reader, dhTable, dwTable, bmTable, exTable *huffTable, input []jbig2Bitmap, numNew, numEx int) []jbig2Bitmap {
-	newSyms := make([]jbig2Bitmap, 0, numNew)
+func decodeHuffSymbolDict(wk *jbig2Work, r *jbig2Reader, dhTable, dwTable, bmTable, exTable *huffTable, input []jbig2Bitmap, numNew, numEx int) []jbig2Bitmap {
+	// As in decodeSymbolDict: the list of new symbols grows as they are read.
+	var newSyms []jbig2Bitmap
 	hcHeight := 0
 	guard := 0
-	for len(newSyms) < numNew {
+	for len(newSyms) < numNew && !wk.spent() {
 		dh, _ := dhTable.decode(r)
 		hcHeight += dh
 		if hcHeight <= 0 || hcHeight > 1<<16 {
@@ -55,7 +56,7 @@ func decodeHuffSymbolDict(r *jbig2Reader, dhTable, dwTable, bmTable, exTable *hu
 				break // end of height class
 			}
 			symWidth += dw
-			if symWidth <= 0 || symWidth > 1<<16 || len(newSyms)+len(classWidths) >= numNew {
+			if symWidth <= 0 || symWidth > 1<<16 || len(newSyms)+len(classWidths) >= numNew || !wk.take(jbig2RowCost) {
 				break
 			}
 			totWidth += symWidth
@@ -72,7 +73,7 @@ func decodeHuffSymbolDict(r *jbig2Reader, dhTable, dwTable, bmTable, exTable *hu
 		r.align()
 		var collective jbig2Bitmap
 		if bmsize == 0 {
-			collective = newJBIG2Bitmap(totWidth, hcHeight)
+			collective = wk.bitmap(totWidth, hcHeight)
 			for y := 0; y < hcHeight && y < len(collective); y++ {
 				for x := 0; x < totWidth; x++ {
 					collective[y][x] = byte(r.readBit())
@@ -84,13 +85,13 @@ func decodeHuffSymbolDict(r *jbig2Reader, dhTable, dwTable, bmTable, exTable *hu
 			if end > len(r.data) {
 				end = len(r.data)
 			}
-			collective = jbig2MMRDecode(r.data[r.bytePos:end], totWidth, hcHeight)
+			collective = jbig2MMRDecode(wk, r.data[r.bytePos:end], totWidth, hcHeight)
 			r.bytePos = end
 		}
 
 		x := 0
 		for _, w := range classWidths {
-			sym := newJBIG2Bitmap(w, hcHeight)
+			sym := wk.bitmap(w, hcHeight)
 			for yy := 0; yy < hcHeight && yy < len(sym) && yy < len(collective); yy++ {
 				for xx := 0; xx < w && x+xx < totWidth; xx++ {
 					sym[yy][xx] = collective[yy][x+xx]
@@ -105,8 +106,11 @@ func decodeHuffSymbolDict(r *jbig2Reader, dhTable, dwTable, bmTable, exTable *hu
 	}
 
 	// Exported-symbol flags: run-lengths decoded with the EX table (B.1).
-	all := append(append([]jbig2Bitmap{}, input...), newSyms...)
-	total := len(all)
+	if wk.spent() {
+		return nil
+	}
+	total := len(input) + len(newSyms)
+	all := append(append(make([]jbig2Bitmap, 0, total), input...), newSyms...)
 	flags := make([]bool, 0, total)
 	cur := false
 	g := 0
@@ -123,11 +127,5 @@ func decodeHuffSymbolDict(r *jbig2Reader, dhTable, dwTable, bmTable, exTable *hu
 			break
 		}
 	}
-	exported := make([]jbig2Bitmap, 0, numEx)
-	for i := 0; i < total && i < len(flags); i++ {
-		if flags[i] {
-			exported = append(exported, all[i])
-		}
-	}
-	return exported
+	return jbig2Exported(all, flags, numEx)
 }

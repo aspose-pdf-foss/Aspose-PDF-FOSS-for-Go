@@ -41,6 +41,11 @@ type jbig2State struct {
 	// globals is the state the image's globals stream left, read and never
 	// changed: the images naming one globals stream share it.
 	globals *jbig2State
+
+	// work is what decoding the stream may still take (jbig2_work.go), and
+	// over tells, of the state a globals stream left, that it took more.
+	work *jbig2Work
+	over bool
 }
 
 func newJBIG2State() *jbig2State {
@@ -74,9 +79,11 @@ func (st *jbig2State) tableOf(seg uint32) (*huffTable, bool) {
 	return st.globals.tableOf(seg)
 }
 
-// jbig2GlobalsState processes the segments of a globals stream and returns the
-// state they leave, nil when there are none or they cannot be read.
-func jbig2GlobalsState(globals []byte) *jbig2State {
+// jbig2GlobalsState processes the segments of a globals stream, within wk, and
+// returns the state they leave, nil when there are none or they cannot be
+// read. A state that took more than wk is marked over, and an image naming it
+// is not decoded.
+func jbig2GlobalsState(globals []byte, wk *jbig2Work) *jbig2State {
 	if len(globals) == 0 {
 		return nil
 	}
@@ -85,9 +92,14 @@ func jbig2GlobalsState(globals []byte) *jbig2State {
 		return nil
 	}
 	st := newJBIG2State()
+	st.work = wk
 	for _, s := range segs {
+		if wk.spent() {
+			break
+		}
 		st.process(s)
 	}
+	st.work, st.over = nil, wk.spent()
 	return st
 }
 
@@ -105,7 +117,11 @@ func (st *jbig2State) cost() int {
 		}
 		return n
 	}
-	return bitmaps(st.symbols) + bitmaps(st.patterns) + 1024*len(st.tables) + st.page.cost()
+	tables := 0
+	for _, t := range st.tables {
+		tables += 1024 + jbig2LineCost*len(t.lines)
+	}
+	return bitmaps(st.symbols) + bitmaps(st.patterns) + tables + st.page.cost()
 }
 
 func (b jbig2Bitmap) cost() int {
@@ -116,30 +132,47 @@ func (b jbig2Bitmap) cost() int {
 }
 
 // jbig2Decode decodes an image stream over the state its globals left (nil
-// for none), which it does not change.
+// for none), which it does not change, within what an image of its size may
+// take.
 func jbig2Decode(stream []byte, globals *jbig2State, width, height int) ([]byte, error) {
+	return jbig2DecodeWithin(&jbig2Work{left: jbig2WorkLimit(width, height)}, stream, globals, width, height)
+}
+
+// jbig2DecodeWithin is jbig2Decode within wk. A stream that takes more is not
+// decoded: the page as far as it got is not the image.
+func jbig2DecodeWithin(wk *jbig2Work, stream []byte, globals *jbig2State, width, height int) ([]byte, error) {
+	if globals != nil && globals.over {
+		return nil, errDecodedTooLarge
+	}
 	segs, err := jbig2ParseSegments(stream)
 	if err != nil {
 		return nil, err
 	}
 	st := newJBIG2State()
+	st.work = wk
 	if g := globals; g != nil {
 		st.globals = g
 		st.pageW, st.pageH, st.pageDef, st.pageCombo = g.pageW, g.pageH, g.pageDef, g.pageCombo
-		if g.page != nil { // globals that draw: a page of the image's own
-			st.page = make(jbig2Bitmap, len(g.page))
-			for i, row := range g.page {
-				st.page[i] = append([]byte(nil), row...)
+		if len(g.page) > 0 { // globals that draw: a page of the image's own
+			st.page = wk.bitmap(len(g.page[0]), len(g.page))
+			for i := range st.page {
+				copy(st.page[i], g.page[i])
 			}
 		}
 	}
 	for _, s := range segs {
+		if wk.spent() {
+			break
+		}
 		st.process(s)
 	}
 
 	if st.page == nil {
 		// No page-info segment produced a bitmap; fall back to the PDF size.
 		st.ensurePage(width, height)
+	}
+	if wk.spent() {
+		return nil, wk.err()
 	}
 	return jbig2Pack(st.page, width, height), nil
 }
@@ -154,14 +187,22 @@ func jbig2DecodeImage(objects map[int]*pdfObject, stream *pdfStream, width, heig
 		var ok bool
 		globals, ok = madeOnce(g, "jbig2globals", func() (*jbig2State, int, int) {
 			data := decodedStreamData(g)
-			st := jbig2GlobalsState(data)
+			wk := jbig2WorkFor(g, jbig2GlobalsLimit(len(data)))
+			st := jbig2GlobalsState(data, wk)
+			wk.settle(g)
 			return st, st.cost(), st.cost() + len(data)
 		})
 		if !ok {
 			return nil, errRepeatedWork
 		}
 	}
-	return jbig2Decode(stream.Data, globals, width, height)
+	wk := jbig2WorkFor(stream, jbig2WorkLimit(width, height))
+	out, err := jbig2DecodeWithin(wk, stream.Data, globals, width, height)
+	wk.settle(stream)
+	if notDecodedForLimit(err) {
+		stream.lazy.notRead(stream) // its globals may be what took too much
+	}
+	return out, err
 }
 
 // jbig2GlobalsStream resolves the optional /JBIG2Globals stream referenced from an
@@ -214,6 +255,12 @@ func jbig2ParseSegments(data []byte) ([]jbig2Segment, error) {
 			refCount = int(binary.BigEndian.Uint32(data[p:]) & 0x1fffffff)
 			p += 4
 			p += (refCount + 8) / 8 // retention flag bytes
+			// The count is the header's and each segment named takes a byte
+			// at least: the list was allocated for the count first, 2 GB for
+			// the largest, and found short afterwards.
+			if p > len(data) || refCount > len(data)-p {
+				return segs, fmt.Errorf("jbig2: truncated referred-to segment list")
+			}
 		} else {
 			refCount = int(rtFlags >> 5)
 			p++
@@ -299,7 +346,9 @@ func jbig2ParseSegments(data []byte) ([]jbig2Segment, error) {
 			}
 			dataLen = uint32(found + 6 - p)
 		}
-		if p+int(dataLen) > len(data) {
+		// Compared as it is: as an int a length past 2^31 is negative where
+		// an int has 32 bits, and passed for one that fits.
+		if dataLen > uint32(len(data)-p) {
 			dataLen = uint32(len(data) - p) // tolerate a short final segment
 		}
 		segs = append(segs, jbig2Segment{
@@ -316,7 +365,7 @@ func (st *jbig2State) ensurePage(w, h int) {
 		return
 	}
 	st.pageW, st.pageH = w, h
-	st.page = newJBIG2Bitmap(w, h)
+	st.page = st.work.bitmap(w, h)
 	if st.pageDef != 0 {
 		for i := range st.page {
 			for j := range st.page[i] {
@@ -377,7 +426,7 @@ func (st *jbig2State) handlePageInfo(s jbig2Segment) {
 	st.pageW = w
 	st.pageH = h
 	if w > 0 && h > 0 && w < 1<<20 && h < 1<<20 {
-		st.page = newJBIG2Bitmap(w, h)
+		st.page = st.work.bitmap(w, h)
 		if st.pageDef != 0 {
 			for i := range st.page {
 				for j := range st.page[i] {
@@ -393,7 +442,9 @@ func (st *jbig2State) handlePageInfo(s jbig2Segment) {
 func (st *jbig2State) gatherInputSymbols(refs []uint32) []jbig2Bitmap {
 	var in []jbig2Bitmap
 	for _, r := range refs {
-		if syms, ok := st.symbolsOf(r); ok {
+		// A segment may name a dictionary any number of times, and each
+		// naming adds its symbols to the list.
+		if syms, ok := st.symbolsOf(r); ok && st.work.take(jbig2RowCost*len(syms)) {
 			in = append(in, syms...)
 		}
 	}
@@ -459,14 +510,19 @@ func (st *jbig2State) handleSymbolDict(s jbig2Segment) {
 		dwTable := pickTable(int(flags>>4)&3, map[int]int{0: 2, 1: 3}, custom)
 		bmTable := pickTable(int(flags>>6)&1, map[int]int{0: 1}, custom)
 		r := newJBIG2Reader(d, p)
-		st.symbols[s.number] = decodeHuffSymbolDict(r, dhTable, dwTable, bmTable, jbig2StdTables[1], input, numNew, numEx)
+		st.symbols[s.number] = decodeHuffSymbolDict(st.work, r, dhTable, dwTable, bmTable, jbig2StdTables[1], input, numNew, numEx)
 		return
 	}
 
 	symCodeLen := jbig2Log2(len(input) + numNew)
+	// The contexts of the symbol IDs are sized by the count of new symbols
+	// the segment gives, 4 MB for the most, whatever it goes on to hold.
+	if !st.work.take(2 << uint(symCodeLen)) {
+		return
+	}
 	ctx := newJBIG2Ctx(symCodeLen)
 	dec := newMQDecoder(d, p, len(d))
-	exported := dec.decodeSymbolDict(ctx, symbolDictParams{
+	exported := dec.decodeSymbolDict(st.work, ctx, symbolDictParams{
 		template: template, at: at, refagg: sdrefagg == 1, rTemplate: rTemplate,
 		rat: rat, symCodeLen: symCodeLen, numNew: numNew, numEx: numEx,
 	}, input)
@@ -538,8 +594,8 @@ func (st *jbig2State) handleTextRegion(s jbig2Segment) {
 			return // Huffman + refinement text regions: rare; not yet supported.
 		}
 		r := newJBIG2Reader(d, p)
-		symIDTable := buildSymbolIDTable(r, len(symbols))
-		region := decodeHuffTextRegion(r, symbols, huffTextParams{
+		symIDTable := buildSymbolIDTable(st.work, r, len(symbols))
+		region := decodeHuffTextRegion(st.work, r, symbols, huffTextParams{
 			width: rw, height: rh, numInstances: numInstances,
 			logStrips: logStrips, refCorner: refCorner, transposed: transposed,
 			combOp: combOp, dsOffset: dsOffset, defPixel: defPixel,
@@ -552,7 +608,7 @@ func (st *jbig2State) handleTextRegion(s jbig2Segment) {
 	symCodeLen := jbig2Log2(len(symbols))
 	ctx := newJBIG2Ctx(symCodeLen)
 	dec := newMQDecoder(d, p, len(d))
-	region := dec.decodeTextRegion(ctx, symbols, textRegionParams{
+	region := dec.decodeTextRegion(st.work, ctx, symbols, textRegionParams{
 		width: rw, height: rh, numInstances: numInstances, symCodeLen: symCodeLen,
 		logStrips: logStrips, refCorner: refCorner, transposed: transposed,
 		combOp: combOp, dsOffset: dsOffset, defPixel: defPixel,
@@ -597,11 +653,11 @@ func (st *jbig2State) handleGenericRegion(s jbig2Segment) {
 	}
 	var region jbig2Bitmap
 	if mmr == 1 {
-		region = jbig2MMRDecode(d[p:], rw, rh)
+		region = jbig2MMRDecode(st.work, d[p:], rw, rh)
 	} else {
 		ctx := newJBIG2Ctx(1)
 		dec := newMQDecoder(d, p, len(d))
-		region = decodeGenericBitmap(rw, rh, template, tpgdon, nil, at, dec, ctx.gb)
+		region = decodeGenericBitmap(st.work, rw, rh, template, tpgdon, nil, at, dec, ctx.gb)
 	}
 	st.composite(region, rx, ry, regionCombo)
 }
@@ -623,7 +679,7 @@ func (st *jbig2State) handleTableSegment(s jbig2Segment) {
 
 	var lines []huffLine
 	cur := low
-	for cur < high {
+	for cur < high && st.work.take(jbig2LineCost) {
 		prefLen := r.readBits(htps)
 		rangeLen := r.readBits(htrs)
 		lines = append(lines, huffLine{prefLen: prefLen, rangeLen: rangeLen, rangeLow: cur})
@@ -640,6 +696,9 @@ func (st *jbig2State) handleTableSegment(s jbig2Segment) {
 	if oob {
 		oobLen := r.readBits(htps)
 		lines = append(lines, huffLine{prefLen: oobLen, isOOB: true})
+	}
+	if st.work.spent() {
+		return
 	}
 	st.tables[s.number] = newHuffTable(lines)
 }
@@ -673,7 +732,7 @@ func (st *jbig2State) handleRefinementRegion(s jbig2Segment) {
 		return
 	}
 	// Reference is the current page content under the region rectangle.
-	ref := newJBIG2Bitmap(rw, rh)
+	ref := st.work.bitmap(rw, rh)
 	for y := 0; y < rh && y < len(ref); y++ {
 		py := ry + y
 		if py < 0 || py >= len(st.page) {
@@ -688,7 +747,7 @@ func (st *jbig2State) handleRefinementRegion(s jbig2Segment) {
 	}
 	ctx := newJBIG2Ctx(1)
 	dec := newMQDecoder(d, p, len(d))
-	region := decodeRefinement(rw, rh, rTemplate, ref, 0, 0, rat, dec, ctx.gr)
+	region := decodeRefinement(st.work, rw, rh, rTemplate, ref, 0, 0, rat, dec, ctx.gr)
 	st.composite(region, rx, ry, 4) // replace
 }
 
@@ -702,13 +761,22 @@ func (st *jbig2State) composite(region jbig2Bitmap, x, y, op int) {
 	if st.page == nil {
 		st.pageH = needH
 		st.ensurePage(st.pageW, st.pageH)
-	} else if needH > len(st.page) {
-		for len(st.page) < needH {
-			st.page = append(st.page, make([]byte, st.pageW))
-		}
+	} else if needH > len(st.page) && st.pageFits(needH) {
+		rows := st.work.bitmap(st.pageW, needH-len(st.page))
+		st.page = append(st.page, rows...)
 		st.pageH = len(st.page)
 	}
-	jbig2Blit(st.page, region, x, y, op)
+	st.work.blit(st.page, region, x, y, op)
+}
+
+// pageFits reports whether the page may grow to rows rows: it stays a bitmap
+// that could have been made whole. Where a region is put is the file's, and
+// the page grew down to it a row at a time, each of the width the page
+// information gives: 4 GB a row for the widest, and three million rows for a
+// region of one pixel placed that far down.
+func (st *jbig2State) pageFits(rows int) bool {
+	return st.pageW > 0 && st.pageW <= 1<<16 && rows <= 1<<16 && !imageTooLarge(st.pageW, rows) &&
+		(len(st.page) == 0 || len(st.page[0]) == st.pageW)
 }
 
 // jbig2Pack converts the bilevel page bitmap to packed 1-bpp rows (MSB-first),

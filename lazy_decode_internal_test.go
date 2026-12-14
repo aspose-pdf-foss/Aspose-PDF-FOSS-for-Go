@@ -81,6 +81,9 @@ func TestStreamLeftEncodedDecodedOncePerCall(t *testing.T) {
 	}
 	render := func(d *Document) { _, _ = d.RenderImage(1, RenderOptions{DPI: 36}) }
 	text := func(d *Document) { _, _ = d.ExtractText() }
+	// What a call takes of its allowance beside decoding the stream: the page
+	// of each JBIG2 image, 8 rows of 8 (jbig2_work.go).
+	more := map[string]int{"JBIG2 globals of several images": n * 8 * (jbig2RowCost + 8) / jbig2WorkShare}
 	for _, c := range []struct {
 		name string
 		objs []string
@@ -126,8 +129,8 @@ func TestStreamLeftEncodedDecodedOncePerCall(t *testing.T) {
 				switch spent := lazySpent(d, func() { op(d) }); {
 				case spent == 0:
 					t.Error("the stream was not read")
-				case spent > lazySize:
-					t.Errorf("decoded %d bytes of a stream of %d", spent, lazySize)
+				case spent > lazySize+more[c.name]:
+					t.Errorf("decoded %d bytes of a stream of %d and %d more", spent, lazySize, more[c.name])
 				}
 				if l := d.decodes(); l.data != nil || l.calls != 0 {
 					t.Errorf("kept after the call: %d streams, %d calls", len(l.data), l.calls)

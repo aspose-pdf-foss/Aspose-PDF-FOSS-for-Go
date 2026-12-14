@@ -247,7 +247,7 @@ func TestCCITTRowWithMoreChangesThanTheRowAbove(t *testing.T) {
 	}
 	// The planes of a JBIG2 halftone are read by the same rows.
 	pos := 0
-	plane := jbig2MMRDecodeAdvance(data, &pos, 16, 2)
+	plane := jbig2MMRDecodeAdvance(nil, data, &pos, 16, 2)
 	for y := range plane {
 		for x, v := range plane[y] {
 			if bit := want[y*2+x/8] >> uint(7-x%8) & 1; v != bit {

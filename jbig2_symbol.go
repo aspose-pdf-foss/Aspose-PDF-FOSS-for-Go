@@ -61,11 +61,15 @@ type symbolDictParams struct {
 // refining a previously-decoded symbol (REFAGGNINST==1) or by an aggregate text
 // region (REFAGGNINST>1). An export run-length list (IAEX) then selects which
 // input+new symbols this dictionary exports.
-func (dec *mqDecoder) decodeSymbolDict(ctx *jbig2Ctx, p symbolDictParams, inputSymbols []jbig2Bitmap) []jbig2Bitmap {
+func (dec *mqDecoder) decodeSymbolDict(wk *jbig2Work, ctx *jbig2Ctx, p symbolDictParams, inputSymbols []jbig2Bitmap) []jbig2Bitmap {
 	numNew, numEx := p.numNew, p.numEx
-	newSymbols := make([]jbig2Bitmap, 0, numNew)
+	// The count of new symbols is the segment's: the list grows as they are
+	// decoded, each charged its place in it.
+	var newSymbols []jbig2Bitmap
 	currentHeight := 0
-	for len(newSymbols) < numNew {
+	// A height class may hold no symbol, and nothing else ends a run of such
+	// classes: each is charged as it is read.
+	for len(newSymbols) < numNew && wk.take(jbig2RowCost) {
 		dh, _ := dec.decodeInt(ctx.iadh)
 		currentHeight += dh
 		if currentHeight <= 0 || currentHeight > 1<<20 {
@@ -78,21 +82,24 @@ func (dec *mqDecoder) decodeSymbolDict(ctx *jbig2Ctx, p symbolDictParams, inputS
 				break // end of this height class
 			}
 			currentWidth += dw
-			if currentWidth <= 0 || currentWidth > 1<<20 || len(newSymbols) >= numNew {
+			if currentWidth <= 0 || currentWidth > 1<<20 || len(newSymbols) >= numNew || !wk.take(jbig2RowCost) {
 				break
 			}
 			var bm jbig2Bitmap
 			if p.refagg {
-				bm = dec.decodeRefAggSymbol(ctx, p, currentWidth, currentHeight, inputSymbols, newSymbols)
+				bm = dec.decodeRefAggSymbol(wk, ctx, p, currentWidth, currentHeight, inputSymbols, newSymbols)
 			} else {
-				bm = decodeGenericBitmap(currentWidth, currentHeight, p.template, false, nil, p.at, dec, ctx.gb)
+				bm = decodeGenericBitmap(wk, currentWidth, currentHeight, p.template, false, nil, p.at, dec, ctx.gb)
 			}
 			newSymbols = append(newSymbols, bm)
 		}
 	}
 
-	all := append(append([]jbig2Bitmap{}, inputSymbols...), newSymbols...)
-	total := len(all)
+	if wk.spent() {
+		return nil
+	}
+	total := len(inputSymbols) + len(newSymbols)
+	all := append(append(make([]jbig2Bitmap, 0, total), inputSymbols...), newSymbols...)
 	flags := make([]bool, 0, total)
 	cur := false
 	guard := 0
@@ -109,8 +116,15 @@ func (dec *mqDecoder) decodeSymbolDict(ctx *jbig2Ctx, p symbolDictParams, inputS
 			break
 		}
 	}
-	exported := make([]jbig2Bitmap, 0, numEx)
-	for i := 0; i < total && i < len(flags); i++ {
+	return jbig2Exported(all, flags, numEx)
+}
+
+// jbig2Exported is the symbols of all a dictionary exports: those flagged.
+// numEx is the count the segment gives, which is only a hint here: the list
+// was allocated for it, any 32-bit number, before a single flag was looked at.
+func jbig2Exported(all []jbig2Bitmap, flags []bool, numEx int) []jbig2Bitmap {
+	exported := make([]jbig2Bitmap, 0, max(0, min(numEx, len(all))))
+	for i := 0; i < len(all) && i < len(flags); i++ {
 		if flags[i] {
 			exported = append(exported, all[i])
 		}
@@ -121,7 +135,7 @@ func (dec *mqDecoder) decodeSymbolDict(ctx *jbig2Ctx, p symbolDictParams, inputS
 // decodeRefAggSymbol decodes one symbol in a refinement/aggregate dictionary
 // (SDREFAGG): REFAGGNINST==1 refines a single referenced symbol; >1 aggregates
 // several via a refining text region (ITU-T T.88 §6.5.8.2).
-func (dec *mqDecoder) decodeRefAggSymbol(ctx *jbig2Ctx, p symbolDictParams, width, height int, input, newSyms []jbig2Bitmap) jbig2Bitmap {
+func (dec *mqDecoder) decodeRefAggSymbol(wk *jbig2Work, ctx *jbig2Ctx, p symbolDictParams, width, height int, input, newSyms []jbig2Bitmap) jbig2Bitmap {
 	nInst, _ := dec.decodeInt(ctx.iaai)
 	if nInst == 1 {
 		id := dec.decodeIAID(ctx.iaid, p.symCodeLen)
@@ -135,12 +149,15 @@ func (dec *mqDecoder) decodeRefAggSymbol(ctx *jbig2Ctx, p symbolDictParams, widt
 				ref = newSyms[id-len(input)]
 			}
 		}
-		return decodeRefinement(width, height, p.rTemplate, ref, rdx, rdy, p.rat, dec, ctx.gr)
+		return decodeRefinement(wk, width, height, p.rTemplate, ref, rdx, rdy, p.rat, dec, ctx.gr)
 	}
 	// REFAGGNINST > 1: aggregate via a refining text region over all symbols
-	// available so far.
+	// available so far, listed anew for each symbol made this way.
+	if !wk.take(jbig2RowCost * (len(input) + len(newSyms))) {
+		return jbig2Bitmap{}
+	}
 	all := append(append([]jbig2Bitmap{}, input...), newSyms...)
-	return dec.decodeTextRegion(ctx, all, textRegionParams{
+	return dec.decodeTextRegion(wk, ctx, all, textRegionParams{
 		width: width, height: height, numInstances: nInst, symCodeLen: p.symCodeLen,
 		logStrips: 0, refCorner: jbig2RefTopLeft, transposed: false,
 		combOp: 0, dsOffset: 0, defPixel: 0, refine: true, rTemplate: p.rTemplate, rat: p.rat,

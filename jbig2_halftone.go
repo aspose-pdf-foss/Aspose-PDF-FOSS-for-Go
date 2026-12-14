@@ -27,7 +27,7 @@ func (st *jbig2State) handlePatternDict(s jbig2Segment) {
 	collW := n * hdpw
 	var collective jbig2Bitmap
 	if hdmmr == 1 {
-		collective = jbig2MMRDecode(d[7:], collW, hdph)
+		collective = jbig2MMRDecode(st.work, d[7:], collW, hdph)
 	} else {
 		at := []jbig2Point{{-hdpw, 0}, {-3, -1}, {2, -2}, {-2, -2}}
 		if hdTemplate != 0 {
@@ -35,18 +35,22 @@ func (st *jbig2State) handlePatternDict(s jbig2Segment) {
 		}
 		ctx := newJBIG2Ctx(1)
 		dec := newMQDecoder(d, 7, len(d))
-		collective = decodeGenericBitmap(collW, hdph, hdTemplate, false, nil, at, dec, ctx.gb)
+		collective = decodeGenericBitmap(st.work, collW, hdph, hdTemplate, false, nil, at, dec, ctx.gb)
+	}
+	// The patterns are cut from the collective bitmap, so there are none
+	// when it could not be made: 65,537 patterns of 255 by 255 were made of
+	// seven bytes that way, 4 GB of them.
+	if len(collective) != hdph {
+		return
 	}
 	patterns := make([]jbig2Bitmap, n)
 	for i := 0; i < n; i++ {
-		pat := newJBIG2Bitmap(hdpw, hdph)
-		for y := 0; y < hdph && y < len(collective); y++ {
-			for x := 0; x < hdpw; x++ {
-				sx := i*hdpw + x
-				if sx < len(collective[y]) {
-					pat[y][x] = collective[y][sx]
-				}
-			}
+		pat := st.work.bitmap(hdpw, hdph)
+		if len(pat) != hdph {
+			return
+		}
+		for y := 0; y < hdph; y++ {
+			copy(pat[y], collective[y][i*hdpw:])
 		}
 		patterns[i] = pat
 	}
@@ -103,7 +107,10 @@ func (st *jbig2State) handleHalftoneRegion(s jbig2Segment) {
 	// Optional skip bitmap: grid cells whose pattern lies entirely off-region.
 	var skip jbig2Bitmap
 	if hEnableSkip {
-		skip = newJBIG2Bitmap(hgw, hgh)
+		skip = st.work.bitmap(hgw, hgh)
+		if len(skip) != hgh {
+			return // a grid no bitmap can hold: its cells were written to anyway
+		}
 		for m := 0; m < hgh; m++ {
 			for nn := 0; nn < hgw; nn++ {
 				x := (hgx + m*hry + nn*hrx) >> 8
@@ -116,9 +123,9 @@ func (st *jbig2State) handleHalftoneRegion(s jbig2Segment) {
 	}
 
 	bpp := jbig2Log2(len(patterns))
-	gray := st.decodeGrayscale(d, p, hgw, hgh, bpp, hmmr, hTemplate, skip)
+	planes := st.decodeGrayscale(d, p, hgw, hgh, bpp, hmmr, hTemplate, skip)
 
-	region := newJBIG2Bitmap(rw, rh)
+	region := st.work.bitmap(rw, rh)
 	if hDefPixel != 0 {
 		for i := range region {
 			for j := range region[i] {
@@ -126,26 +133,44 @@ func (st *jbig2State) handleHalftoneRegion(s jbig2Segment) {
 			}
 		}
 	}
-	for m := 0; m < hgh; m++ {
+	// A cell's value is read from the planes as the cell is drawn. The values
+	// were first put in a table of a machine word a cell, of the size the
+	// segment gives whether or not a plane of that size could be made: a grid
+	// of 70,000 by 1,000 took 540 MB, a larger one all the memory there is.
+	for m := 0; m < hgh && len(region) > 0 && st.work.take(hgw); m++ {
 		for nn := 0; nn < hgw; nn++ {
 			if skip != nil && skip[m][nn] != 0 {
 				continue
 			}
-			gi := gray[m][nn]
-			if gi < 0 || gi >= len(patterns) {
+			gi := jbig2GrayValue(planes, m, nn)
+			if gi >= len(patterns) {
 				continue
 			}
 			x := (hgx + m*hry + nn*hrx) >> 8
 			y := (hgy + m*hrx - nn*hry) >> 8
-			jbig2Blit(region, patterns[gi], x, y, hCombOp)
+			st.work.blit(region, patterns[gi], x, y, hCombOp)
 		}
 	}
 	st.composite(region, rx, ry, regionCombo)
 }
 
+// jbig2GrayValue is the value of cell (m, n) of a halftone's grayscale image,
+// from its Gray-coded bitplanes, the lowest first (ITU-T T.88 Annex C.5). A
+// plane that could not be made reads as zeros.
+func jbig2GrayValue(planes []jbig2Bitmap, m, n int) int {
+	bit, val := 0, 0
+	for j := len(planes) - 1; j >= 0; j-- {
+		if m < len(planes[j]) && n < len(planes[j][m]) {
+			bit ^= int(planes[j][m][n])
+		}
+		val = val<<1 | bit
+	}
+	return val
+}
+
 // decodeGrayscale decodes the bpp Gray-coded bitplanes of a halftone grayscale
-// image (ITU-T T.88 Annex C.5) and returns the per-cell pattern indices.
-func (st *jbig2State) decodeGrayscale(d []byte, off, hgw, hgh, bpp int, hmmr byte, hTemplate int, skip jbig2Bitmap) [][]int {
+// image (ITU-T T.88 Annex C.5), the lowest first.
+func (st *jbig2State) decodeGrayscale(d []byte, off, hgw, hgh, bpp int, hmmr byte, hTemplate int, skip jbig2Bitmap) []jbig2Bitmap {
 	planes := make([]jbig2Bitmap, bpp)
 	at := []jbig2Point{{3, -1}, {-3, -1}, {2, -2}, {-2, -2}}
 	if hTemplate >= 2 {
@@ -159,44 +184,23 @@ func (st *jbig2State) decodeGrayscale(d []byte, off, hgw, hgh, bpp int, hmmr byt
 		// from a single advancing reader over the data.
 		pos := off
 		for j := bpp - 1; j >= 0; j-- {
-			planes[j] = jbig2MMRDecodeAdvance(d, &pos, hgw, hgh)
+			planes[j] = jbig2MMRDecodeAdvance(st.work, d, &pos, hgw, hgh)
 		}
 	} else {
 		ctx := newJBIG2Ctx(1)
 		dec := newMQDecoder(d, off, len(d))
 		for j := bpp - 1; j >= 0; j-- {
-			planes[j] = decodeGenericBitmap(hgw, hgh, hTemplate, false, skip, at, dec, ctx.gb)
+			planes[j] = decodeGenericBitmap(st.work, hgw, hgh, hTemplate, false, skip, at, dec, ctx.gb)
 		}
 	}
-
-	gray := make([][]int, hgh)
-	for m := 0; m < hgh; m++ {
-		gray[m] = make([]int, hgw)
-		for n := 0; n < hgw; n++ {
-			bit := 0
-			if bpp > 0 && m < len(planes[bpp-1]) && n < len(planes[bpp-1][m]) {
-				bit = int(planes[bpp-1][m][n])
-			}
-			val := bit
-			for j := bpp - 2; j >= 0; j-- {
-				pb := 0
-				if m < len(planes[j]) && n < len(planes[j][m]) {
-					pb = int(planes[j][m][n])
-				}
-				bit ^= pb
-				val = val<<1 | bit
-			}
-			gray[m][n] = val
-		}
-	}
-	return gray
+	return planes
 }
 
 // jbig2MMRDecodeAdvance decodes one MMR (Group 4) bitplane starting at *pos and
 // advances *pos past the bytes consumed (byte-aligned, skipping a trailing EOFB),
 // so consecutive halftone bitplanes can be decoded from one buffer.
-func jbig2MMRDecodeAdvance(d []byte, pos *int, width, height int) jbig2Bitmap {
-	bm := newJBIG2Bitmap(width, height)
+func jbig2MMRDecodeAdvance(wk *jbig2Work, d []byte, pos *int, width, height int) jbig2Bitmap {
+	bm := wk.bitmap(width, height)
 	if len(bm) != height || width <= 0 {
 		return bm
 	}

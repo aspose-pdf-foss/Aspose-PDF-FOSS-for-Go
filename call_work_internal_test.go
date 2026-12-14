@@ -437,7 +437,7 @@ func TestJBIG2GlobalsStateIsShared(t *testing.T) {
 		if blank, _ := jbig2Decode(globals, nil, 8, 8); bytes.Equal(want, blank) {
 			t.Fatalf("globals with %s: the image draws nothing, the test shows nothing", name)
 		}
-		shared = jbig2GlobalsState(globals)
+		shared = jbig2GlobalsState(globals, nil)
 		var before jbig2Bitmap
 		if shared != nil {
 			for _, row := range shared.page {
@@ -454,7 +454,7 @@ func TestJBIG2GlobalsStateIsShared(t *testing.T) {
 			t.Errorf("globals with %s: their page was drawn on", name)
 		}
 	}
-	shared = jbig2GlobalsState(jbig2Seg(0, 48, info(8)))
+	shared = jbig2GlobalsState(jbig2Seg(0, 48, info(8)), nil)
 
 	a, b := jbig2Bitmap{{1}}, jbig2Bitmap{{0}}
 	shared.symbols[7] = []jbig2Bitmap{a}
