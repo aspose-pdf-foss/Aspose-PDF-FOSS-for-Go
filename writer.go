@@ -292,8 +292,25 @@ func writeFloatValue(buf *bytes.Buffer, val float64) error {
 // since PDF/A keeps integers within 32 bits and sets no such limit on a real:
 // 3000000000.0 came back as 3000000000, and a file that conformed did not
 // (GitHub issue #33).
+//
+// A value closer to zero than a reader keeps (nearZero) is written as 0: in
+// full, 1e-40 took 42 characters and the smallest float64 326, and PDF/A
+// allows no real that close to zero, so a form placed at a computed x of
+// 1e-40 made a file that could not conform (GitHub issue #35). The six
+// decimals of formatFloat already wrote 0 for it.
 func realString(val float64) string {
+	if nearZero(val) {
+		return "0"
+	}
 	return wholeAsReal(strconv.FormatFloat(val, 'f', -1, 64), val)
+}
+
+// nearZero reports whether val is not zero and closer to it than the smallest
+// real of ISO 32000-1 Annex C, ±1.175e-38, which is the limit ISO 19005-2
+// §6.1.13 sets too: the smallest single-precision number, below which a
+// reader takes the value for 0.
+func nearZero(val float64) bool {
+	return val != 0 && math.Abs(val) < pdfaMinReal
 }
 
 // wholeAsReal appends ".0" to digits, the number val as it would be written,
