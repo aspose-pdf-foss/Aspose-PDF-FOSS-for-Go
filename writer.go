@@ -90,6 +90,7 @@ func buildDocumentPDF(d *Document) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer d.releaseWriterObjects(asm.refs)
 	encState := asm.encState
 	contentIDs := asm.contentIDs
 	remap := asm.remap

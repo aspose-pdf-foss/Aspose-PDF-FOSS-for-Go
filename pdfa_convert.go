@@ -128,6 +128,8 @@ func (d *Document) ConvertToPDFA(format PDFAFormat) (*PDFAValidationReport, erro
 	if err := d.setPDFAMetadata(format); err != nil {
 		return nil, err
 	}
+	// The report is of the file a save writes now, not of the one opened.
+	d.sourceObjects = 0
 	rep := d.ValidatePDFA(format)
 	rep.RasterizedPages = rasterized
 	return rep, nil

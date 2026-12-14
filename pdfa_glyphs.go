@@ -924,8 +924,9 @@ var pdfaMaxObjects = 8388607
 // document's own (a source file's cross-reference and object streams are not
 // kept), the page tree's root, the catalog, the information dictionary and
 // an encryption dictionary, and with object streams those streams and the
-// cross-reference stream. The outline and named-destination trees count as
-// they stand in memory; a save builds them afresh.
+// cross-reference stream, and the outline and named-destination trees a save
+// builds (GitHub issue #36: they were counted only once a save had left them
+// in memory, where it no longer leaves them).
 func (d *Document) objectsWritten() int {
 	n, packable := 0, 0
 	for id, obj := range d.objects {
@@ -940,6 +941,9 @@ func (d *Document) objectsWritten() int {
 		}
 	}
 	n, packable = n+2, packable+2 // the page tree's root and the catalog
+	if w := d.writerObjectCount(); w > 0 {
+		n, packable = n+w, packable+w
+	}
 	if d.info != nil {
 		n, packable = n+1, packable+1
 	}
@@ -989,8 +993,10 @@ func (d *Document) deviceNColorants(v pdfValue, res pdfDict, depth int) int {
 // name counts wherever it is written, as a key, a value or an operand; q by
 // content stream, a page's streams being one, and not through the forms a
 // stream draws; a DeviceN space where content selects it or an image or a
-// shading is in it; a CMap where a font in use names it. Nothing here can be
-// repaired by a conversion, so each is reported.
+// shading is in it, an inline image as much as an image XObject (GitHub issue
+// #36: a space an inline image names among the resources went uncounted); a
+// CMap where a font in use names it. Nothing here can be repaired by a
+// conversion, so each is reported.
 func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	badInt, badReal, badName := false, false, ""
 	limited := format.part() != 4 // PDF/A-4 leaves the limits to PDF 2.0, which has none
@@ -1131,6 +1137,10 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 					open = max(open-1, 0)
 				case "cs", "CS":
 					colorants = max(colorants, d.deviceNColorants(at(op, 0), res, 0))
+				case "BI":
+					if space, ok := inlineImageSpace(op); ok {
+						colorants = max(colorants, d.deviceNColorants(space, res, 0))
+					}
 				}
 			}
 			// The numbers of every part with limits, not of part 1 alone: parts 2
@@ -1195,6 +1205,11 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 	}
 	if n := d.objectsWritten(); limited && n > pdfaMaxObjects {
 		r.add("TOO_MANY_OBJECTS", fmt.Sprintf("the document is written with %d indirect objects; %s allows at most %d", n, format, pdfaMaxObjects))
+	} else if n := d.sourceObjects; limited && n > pdfaMaxObjects {
+		// The file a document was opened from is not the file a save would
+		// write: its object streams and cross-reference stream are objects
+		// too, and a save packs nothing unless asked.
+		r.add("TOO_MANY_OBJECTS", fmt.Sprintf("the file the document was opened from has %d indirect objects, its object streams and cross-reference stream among them; %s allows at most %d", n, format, pdfaMaxObjects))
 	}
 	if badName != "" && format.part() > 1 {
 		r.add("NAME_NOT_UTF8", fmt.Sprintf("the name %q is not valid UTF-8", badName))

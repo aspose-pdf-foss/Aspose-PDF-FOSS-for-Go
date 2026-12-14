@@ -71,6 +71,7 @@ func buildLinearizedPDF(d *Document) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer d.releaseWriterObjects(asm.refs)
 	if asm.encState != nil {
 		return nil, fmt.Errorf("linearize: encryption and linearization cannot be combined")
 	}
