@@ -121,6 +121,11 @@ type Document struct {
 	origSize      int      // original trailer /Size (new object numbers start here)
 	encryptObjNum int      // original /Encrypt object number (0 if unencrypted)
 	infoNum       int      // original trailer /Info object number (0 if none), repeated in appended trailers
+	// sourceObjects is the number of indirect objects of the file opened
+	// from: the entries of its cross-reference that are in use, its object
+	// streams and cross-reference stream among them. Zero for a built
+	// document, and once a conversion has made the document another.
+	sourceObjects int
 
 	// embeddedFonts lists every TTF loaded via LoadFont, in load order, so
 	// (*Document).SubsetFonts can walk them and shrink each /FontFile2 to
@@ -499,12 +504,26 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 		}
 	}
 
+	// The information dictionary is the document's from here on, and a save
+	// writes it as an object of its own, as it does the catalog. Left among
+	// the objects it was written twice, so every open and save added an
+	// object to the file, and after ClearInfo or SetInfo the file still held
+	// the dictionary that was replaced (GitHub issue #36). Its number is not
+	// given to a new object: an incremental save writes the dictionary under
+	// it. Where something else in the file refers to the object it stays one:
+	// in four files of the test corpus a catalog entry, private data of a
+	// page, or a bookmark the trailer names as /Info by mistake.
+	info, nextID := extractInfo(objects, trailer), maxObjectID(objects)+1
+	if r, ok := trailer["/Info"].(pdfRef); ok && info != nil && !refersTo(objects, catalog, r.Num) {
+		delete(objects, r.Num)
+	}
+
 	doc := &Document{
 		objects:   objects,
 		pages:     pages,
 		catalog:   catalog,
-		info:      extractInfo(objects, trailer),
-		nextID:    maxObjectID(objects) + 1,
+		info:      info,
+		nextID:    nextID,
 		encrypt:   pendingEncrypt,
 		preserved: pendingPreserved,
 		repair:    RepairReport{PageTreeRecovered: pageTreeRecovered},
@@ -527,6 +546,11 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 	}
 	if doc.origSize < doc.nextID {
 		doc.origSize = doc.nextID
+	}
+	for n, e := range xref.entries {
+		if n != 0 && !e.Free {
+			doc.sourceObjects++
+		}
 	}
 	doc.encryptObjNum = raw.encryptObjNum
 	return doc, nil

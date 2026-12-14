@@ -160,6 +160,7 @@ func buildIncrementalPDF(d *Document) ([]byte, error) {
 
 	d.refreshShapedText()
 	refs := d.injectWriterObjects()
+	defer d.releaseWriterObjects(refs)
 
 	// Objects the file does not hold as the same object (new ones, and new
 	// ones that took the number of a page-tree node, the catalog or a free

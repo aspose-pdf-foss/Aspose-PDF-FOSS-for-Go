@@ -258,6 +258,37 @@ func extractInfo(objects map[int]*pdfObject, trailer pdfDict) pdfDict {
 	return d
 }
 
+// refersTo reports whether the catalog or any object refers to object num. A
+// cross-reference stream does not count: its dictionary is the trailer.
+func refersTo(objects map[int]*pdfObject, catalog pdfDict, num int) bool {
+	stack := []pdfValue{catalog}
+	for _, obj := range objects {
+		if st, ok := obj.Value.(*pdfStream); ok && dictGetName(st.Dict, "/Type") == "/XRef" {
+			continue
+		}
+		stack = append(stack, obj.Value)
+	}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch val := v.(type) {
+		case pdfRef:
+			if val.Num == num {
+				return true
+			}
+		case pdfDict:
+			for _, x := range val {
+				stack = append(stack, x)
+			}
+		case pdfArray:
+			stack = append(stack, val...)
+		case *pdfStream:
+			stack = append(stack, val.Dict)
+		}
+	}
+	return false
+}
+
 // extractCatalog resolves the /Root reference from the trailer.
 func extractCatalog(objects map[int]*pdfObject, trailer pdfDict) (pdfDict, error) {
 	rootVal, ok := trailer["/Root"]

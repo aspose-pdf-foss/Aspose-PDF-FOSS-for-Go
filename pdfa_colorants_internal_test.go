@@ -60,6 +60,18 @@ func colorantCases() []colorantCase {
 	add("no attributes, of an image", true, false,
 		append(pageWith("", "", "<< /XObject << /Im0 10 0 R >> >>", "q 10 0 0 10 0 0 cm /Im0 Do Q"), append(fns,
 			streamObject("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+plain, make([]byte, 2)))...))
+	// An inline image names its space among the resources (GitHub issue #36:
+	// the space went unseen, so the entry was neither missed nor added).
+	inline := func(space, data string) string {
+		return "q 10 0 0 10 0 0 cm\nBI /W 1 /H 1 /BPC 8 " + space + " /F /AHx ID\n" + data + ">\nEI\nQ"
+	}
+	add("no attributes, of an inline image", true, false, page("/CS0 "+plain, inline("/CS /CS0", "8080")))
+	// No cs, CS or "CS" anywhere in this content: it is read for its BI.
+	add("no attributes, of an inline image with its key in full", true, false, page("/Inks "+plain, inline("/ColorSpace /Inks", "8080")))
+	add("no attributes, under an Indexed space of an inline image", true, false, page("/CS0 [/Indexed "+plain+" 0 <0000>]", inline("/CS /CS0", "00")))
+	// An Indexed space written in the image is to rest on a device space;
+	// veraPDF does not look the name up, and neither rule applies.
+	add("no attributes, named under an Indexed space written in an inline image", false, false, page("/CS0 "+plain, inline("/CS [/I /CS0 0 <0000>]", "00")))
 	add("no attributes, of a shading", true, false,
 		append(pageWith("", "", "<< /Shading << /Sh0 << /ShadingType 2 /ColorSpace "+plain+" /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0] /C1 [1 1] /N 1 >> >> >> >>", "/Sh0 sh"), fns...))
 	add("no attributes, in a form", true, false,

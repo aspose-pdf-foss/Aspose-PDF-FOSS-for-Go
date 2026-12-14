@@ -75,9 +75,20 @@ func (d *Document) hasSpotSpaces() bool {
 	return has(d.catalog)
 }
 
+// inlineImageSpace is the colour space an inline image names among the
+// resources of its content stream (ISO 32000-1 §8.9.7; the parser has made
+// its /CS a /ColorSpace). A space written out in the image is not this: it is
+// a device space, or an Indexed space that is to rest on one, and a name under
+// it is not looked up, as veraPDF does not look it up.
+func inlineImageSpace(op contentOp) (pdfName, bool) {
+	dict, _ := at(op, 0).(pdfDict)
+	name, ok := dict["/ColorSpace"].(pdfName)
+	return name, ok
+}
+
 // spotSpacesInUse finds the spaces: the dictionaries with a /ColorSpace that
-// is an array (an image, a shading), and the cs and CS operators of every
-// content stream.
+// is an array (an image, a shading), the cs and CS operators of every
+// content stream, and the spaces its inline images name.
 func (d *Document) spotSpacesInUse() *spotSpaces {
 	s := &spotSpaces{d: d, seen: map[*pdfValue]bool{}, sigs: map[int]string{}}
 	d.pdfaWalkDicts(func(dict pdfDict) {
@@ -86,7 +97,7 @@ func (d *Document) spotSpacesInUse() *spotSpaces {
 		}
 	})
 	d.forEachContentStream(func(data []byte, res pdfDict) {
-		if !bytes.Contains(data, []byte("cs")) && !bytes.Contains(data, []byte("CS")) {
+		if !bytes.Contains(data, []byte("cs")) && !bytes.Contains(data, []byte("CS")) && !bytes.Contains(data, []byte("BI")) {
 			return
 		}
 		ops, err := parseContentStream(data)
@@ -94,8 +105,13 @@ func (d *Document) spotSpacesInUse() *spotSpaces {
 			return
 		}
 		for _, op := range ops {
-			if op.Operator == "cs" || op.Operator == "CS" {
+			switch op.Operator {
+			case "cs", "CS":
 				s.use(at(op, 0), res, 0)
+			case "BI":
+				if space, ok := inlineImageSpace(op); ok {
+					s.use(space, res, 0)
+				}
 			}
 		}
 	})

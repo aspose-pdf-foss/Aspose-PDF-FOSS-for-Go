@@ -11,31 +11,7 @@ package asposepdf
 //
 // Per ISO 32000-1 §7.9.6 (name trees) and §12.3.2.3 (named destinations).
 func buildNamedDestTree(d *Document) (pdfRef, pdfRef, []*pdfObject) {
-	nd := d.namedDests
-	if nd == nil || nd.Count() == 0 {
-		return pdfRef{}, pdfRef{}, nil
-	}
-
-	names := nd.Names() // sorted snapshot per Names() contract
-
-	var namesArr pdfArray
-	for _, name := range names {
-		dest := nd.entries[name]
-		// Defensive: if a NamedDestination snuck in past Add validation,
-		// try to resolve it; skip on failure.
-		if inner, ok := dest.(*NamedDestination); ok {
-			dest = inner.Resolve()
-			if dest == nil {
-				continue
-			}
-		}
-		destArr := encodeDestination(dest)
-		if destArr == nil {
-			continue
-		}
-		namesArr = append(namesArr, name)
-		namesArr = append(namesArr, destArr)
-	}
+	names, namesArr := namedDestEntries(d)
 	if len(namesArr) == 0 {
 		return pdfRef{}, pdfRef{}, nil
 	}
@@ -59,4 +35,44 @@ func buildNamedDestTree(d *Document) (pdfRef, pdfRef, []*pdfObject) {
 		{Num: treeRootID, Value: treeRootDict},
 		{Num: namesDictID, Value: namesDict},
 	}
+}
+
+// namedDestTreeWritten reports whether a save builds the named-destination
+// tree, two objects: the collection was loaded and has a destination that
+// can be written.
+func namedDestTreeWritten(d *Document) bool {
+	_, namesArr := namedDestEntries(d)
+	return len(namesArr) > 0
+}
+
+// namedDestEntries is the tree's /Names array, a name and its destination in
+// turn, with the collection's names in order; nil when the collection was not
+// loaded or has nothing to write.
+func namedDestEntries(d *Document) ([]string, pdfArray) {
+	nd := d.namedDests
+	if nd == nil || nd.Count() == 0 {
+		return nil, nil
+	}
+
+	names := nd.Names() // sorted snapshot per Names() contract
+
+	var namesArr pdfArray
+	for _, name := range names {
+		dest := nd.entries[name]
+		// Defensive: if a NamedDestination snuck in past Add validation,
+		// try to resolve it; skip on failure.
+		if inner, ok := dest.(*NamedDestination); ok {
+			dest = inner.Resolve()
+			if dest == nil {
+				continue
+			}
+		}
+		destArr := encodeDestination(dest)
+		if destArr == nil {
+			continue
+		}
+		namesArr = append(namesArr, name)
+		namesArr = append(namesArr, destArr)
+	}
+	return names, namesArr
 }

@@ -3,10 +3,15 @@
 package asposepdf
 
 // normalizeInlineDict expands abbreviated keys and values in an inline image dict.
+// A key written both ways has the value written in full, as MuPDF and Poppler
+// read it; it had whichever the map gave last, another on another run.
 func normalizeInlineDict(d pdfDict) pdfDict {
 	norm := make(pdfDict, len(d))
 	for k, v := range d {
 		fullKey := expandInlineKey(k)
+		if _, both := d[fullKey]; both && fullKey != k {
+			continue
+		}
 		norm[fullKey] = expandInlineValue(v)
 	}
 	return norm

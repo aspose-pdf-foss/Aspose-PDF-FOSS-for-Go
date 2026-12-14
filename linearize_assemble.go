@@ -16,6 +16,7 @@ type assembled struct {
 	pagesObjID   int
 	catalogObjID int
 	infoObjID    int // 0 if no /Info
+	refs         writerRefs
 	encryptObjID int // 0 if not encrypted
 	totalObjects int // exclusive upper bound (output IDs are 1..totalObjects-1)
 	catalog      pdfDict
@@ -115,6 +116,7 @@ func (d *Document) assemble() (*assembled, error) {
 		totalObjects: totalObjects,
 		catalog:      catOut,
 		header:       header,
+		refs:         refs,
 	}, nil
 }
 
@@ -122,11 +124,16 @@ func (d *Document) assemble() (*assembled, error) {
 // outline tree and the named-destination tree, when they were loaded.
 type writerRefs struct {
 	outlines, ndTree, ndNames pdfRef
+	added                     []*pdfObject // what the save put among the objects
+	nextBefore, nextAfter     int          // d.nextID before and after that
 }
 
 // injectWriterObjects builds the outline and named-destination objects into
 // d.objects, as every save does (full, linearized and incremental alike).
+// They are the save's, not the document's: releaseWriterObjects takes them
+// out again when it is done.
 func (d *Document) injectWriterObjects() writerRefs {
+	nextBefore := d.nextID
 	outlinesRef, outlineObjs := buildOutlineObjects(d)
 	for _, obj := range outlineObjs {
 		d.objects[obj.Num] = obj
@@ -167,7 +174,47 @@ func (d *Document) injectWriterObjects() writerRefs {
 	for _, obj := range ndObjs {
 		d.objects[obj.Num] = obj
 	}
-	return writerRefs{outlines: outlinesRef, ndTree: ndTreeRef, ndNames: ndNamesDictRef}
+	return writerRefs{
+		outlines: outlinesRef, ndTree: ndTreeRef, ndNames: ndNamesDictRef,
+		added: append(outlineObjs, ndObjs...), nextBefore: nextBefore, nextAfter: d.nextID,
+	}
+}
+
+// releaseWriterObjects takes out of d.objects what injectWriterObjects put
+// there, and gives their numbers back. Left in, a second save wrote the first
+// one's trees next to its own, with nothing naming them, and the count of the
+// objects a save writes missed them before the first save and had them twice
+// after it (GitHub issue #36). The numbers are given back only if no other
+// object was made since, so that none is used twice.
+func (d *Document) releaseWriterObjects(refs writerRefs) {
+	for _, obj := range refs.added {
+		if d.objects[obj.Num] == obj {
+			delete(d.objects, obj.Num)
+		}
+	}
+	if d.nextID == refs.nextAfter {
+		d.nextID = refs.nextBefore
+	}
+}
+
+// writerObjectCount is the number of objects injectWriterObjects makes.
+func (d *Document) writerObjectCount() int {
+	n := 0
+	if root := d.outlinesRoot; root != nil && root.Count() > 0 {
+		n = 1 // the root
+		var items func(node *OutlineItemCollection)
+		items = func(node *OutlineItemCollection) {
+			for _, ch := range node.children {
+				n++
+				items(ch)
+			}
+		}
+		items(root)
+	}
+	if namedDestTreeWritten(d) {
+		n += 2 // the tree's one node and the /Names dictionary
+	}
+	return n
 }
 
 // outputCatalog builds the catalog the writer saves: d.catalog with /Pages

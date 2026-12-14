@@ -235,6 +235,22 @@ func limitCases() []limitCase {
 			return append(pageWith("", "", "<< /XObject << /Im0 6 0 R >> >>", "q 10 0 0 10 0 0 cm /Im0 Do Q"), fn,
 				streamObject("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+space, make([]byte, n)))
 		}
+		// GitHub issue #36 point 1: an inline image names its space among the
+		// resources, and one of 33 colourants went uncounted.
+		inline := func(dict, data string) string {
+			return "q 10 0 0 10 0 0 cm\nBI " + dict + " ID\n" + data + ">\nEI\nQ"
+		}
+		switch used {
+		case "inline image":
+			return append(pageWith("", "", "<< /ColorSpace << /CS0 "+space+" >> >>", inline("/W 1 /H 1 /BPC 8 /CS /CS0 /F /AHx", rep("80", n))), fn)
+		case "inline image, its keys in full":
+			return append(pageWith("", "", "<< /ColorSpace << /CS0 "+space+" >> >>",
+				inline("/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /CS0 /Filter /ASCIIHexDecode", rep("80", n))), fn)
+		case "inline image, under an Indexed space":
+			return append(pageWith("", "", "<< /ColorSpace << /CS0 [/Indexed "+space+" 0 <"+rep("00", n)+">] >> >>", inline("/W 1 /H 1 /BPC 8 /CS /CS0 /F /AHx", "00")), fn)
+		case "inline image, named under an Indexed space written in it": // which is to rest on a device space; veraPDF does not look the name up
+			return append(pageWith("", "", "<< /ColorSpace << /CS0 "+space+" >> >>", inline("/W 1 /H 1 /BPC 8 /CS [/I /CS0 0 <"+rep("00", n)+">] /F /AHx", "00")), fn)
+		}
 		return append(pageWith("", "", "<< /ColorSpace << /CS0 "+space+" >> >>", "0 0 m"), fn) // named by nothing
 	}
 	for _, n := range []int{pdfaMaxDeviceN1, pdfaMaxDeviceN1 + 1, pdfaMaxDeviceN, pdfaMaxDeviceN + 1} {
@@ -245,9 +261,11 @@ func limitCases() []limitCase {
 		if n > pdfaMaxDeviceN {
 			parts = "123"
 		}
-		for _, used := range []string{"content", "stroke", "indexed", "image"} {
+		for _, used := range []string{"content", "stroke", "indexed", "image", "inline image", "inline image, its keys in full", "inline image, under an Indexed space"} {
 			add(fmt.Sprintf("DeviceN of %d colourants, %s", n, used), rule, parts, devn(n, used))
 		}
+		add(fmt.Sprintf("DeviceN of %d colourants, inline image, named under an Indexed space written in it", n), "", "",
+			devn(n, "inline image, named under an Indexed space written in it"))
 		add(fmt.Sprintf("DeviceN of %d colourants, not used", n), "", "", devn(n, ""))
 		add(fmt.Sprintf("DeviceN of %d colourants, under a Pattern space", n), "", "", devn(n, "pattern"))
 	}
