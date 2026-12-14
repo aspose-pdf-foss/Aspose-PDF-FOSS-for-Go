@@ -189,9 +189,11 @@ func (b *textLayerBuilder) silentType3(dict pdfDict) pdfValue {
 	procs, _ := resolveRefToDict(b.d.objects, dict["/CharProcs"])
 	silent := pdfDict{}
 	shared := map[string]int{}
-	for name, ref := range procs {
+	// In the order of the glyph names: each new stream takes the next object
+	// number, and in the order of the map the file differed from run to run.
+	for _, name := range sortedDictKeys(procs) {
 		metrics := "0 0 d0"
-		if st, ok := resolveRef(b.d.objects, ref).(*pdfStream); ok {
+		if st, ok := resolveRef(b.d.objects, procs[name]).(*pdfStream); ok {
 			if ops, err := parseContentStream(decodedStreamData(st)); err == nil && len(ops) > 0 {
 				if op := ops[0]; (op.Operator == "d0" && len(op.Operands) == 2) || (op.Operator == "d1" && len(op.Operands) == 6) {
 					metrics = string(serializeContentOps(ops[:1]))

@@ -1338,22 +1338,10 @@ func (p *Page) ensureStandardFontResource(pdfFontName string) (string, error) {
 	}
 
 	// Check if font with this BaseFont already registered.
-	for name, val := range fontDict {
-		ref, ok := val.(pdfRef)
-		if !ok {
-			continue
-		}
-		obj := p.doc.objects[ref.Num]
-		if obj == nil {
-			continue
-		}
-		dict, ok := obj.Value.(pdfDict)
-		if !ok {
-			continue
-		}
-		if bf, ok := dict["/BaseFont"].(pdfName); ok && string(bf) == pdfFontName && p.doc.standardFontEncodingMatches(dict, pdfFontName) {
-			return name, nil
-		}
+	if name, ok := leastName(fontDict, func(val pdfValue) bool {
+		return p.doc.isStandardFontResource(val, pdfFontName)
+	}); ok {
+		return name, nil
 	}
 
 	// Create new font object. /Encoding must match how AddText encodes strings
@@ -1424,14 +1412,49 @@ func (p *Page) ensureEmbeddedFontResource(ef *embeddedFont) (string, error) {
 	}
 
 	fontID := ef.objectID()
-	for name, val := range fontDict {
-		if ref, ok := val.(pdfRef); ok && ref.Num == fontID {
-			return name, nil
-		}
+	if name, ok := leastName(fontDict, func(val pdfValue) bool {
+		ref, ok := val.(pdfRef)
+		return ok && ref.Num == fontID
+	}); ok {
+		return name, nil
 	}
 	name := nextFontName(fontDict)
 	fontDict[name] = pdfRef{Num: fontID}
 	return name, nil
+}
+
+// leastName is the least of the names in dict whose value match accepts. A
+// resource looked up by what it is may be there under several names, and the
+// one a map gives first changed from run to run, and with it the bytes of
+// the content drawn.
+func leastName(dict pdfDict, match func(pdfValue) bool) (string, bool) {
+	least, found := "", false
+	for name, val := range dict {
+		if (!found || name < least) && match(val) {
+			least, found = name, true
+		}
+	}
+	return least, found
+}
+
+// isStandardFontResource reports whether val, an entry of a font resource
+// dictionary, is the standard font pdfFontName in the encoding text is
+// written in.
+func (d *Document) isStandardFontResource(val pdfValue, pdfFontName string) bool {
+	ref, ok := val.(pdfRef)
+	if !ok {
+		return false
+	}
+	obj := d.objects[ref.Num]
+	if obj == nil {
+		return false
+	}
+	dict, ok := obj.Value.(pdfDict)
+	if !ok {
+		return false
+	}
+	bf, ok := dict["/BaseFont"].(pdfName)
+	return ok && string(bf) == pdfFontName && d.standardFontEncodingMatches(dict, pdfFontName)
 }
 
 // nextFontName returns the next available font resource name.
@@ -1468,32 +1491,27 @@ func (p *Page) ensureExtGState(alpha float64) (string, error) {
 	}
 
 	// Check if an ExtGState with matching /ca AND /CA already exists.
-	for name, val := range gsDict {
+	if name, ok := leastName(gsDict, func(val pdfValue) bool {
 		ref, ok := val.(pdfRef)
 		if !ok {
-			continue
+			return false
 		}
 		obj := p.doc.objects[ref.Num]
 		if obj == nil {
-			continue
+			return false
 		}
 		dict, ok := obj.Value.(pdfDict)
 		if !ok {
-			continue
+			return false
 		}
-		caOK, ca := false, 0.0
-		if v, err := toFloat(dict["/ca"]); err == nil {
-			ca = v
-			caOK = true
+		ca, err := toFloat(dict["/ca"])
+		if err != nil {
+			return false
 		}
-		bigCAOK, bigCA := false, 0.0
-		if v, err := toFloat(dict["/CA"]); err == nil {
-			bigCA = v
-			bigCAOK = true
-		}
-		if caOK && bigCAOK && ca == alpha && bigCA == alpha {
-			return name, nil
-		}
+		bigCA, err := toFloat(dict["/CA"])
+		return err == nil && ca == alpha && bigCA == alpha
+	}); ok {
+		return name, nil
 	}
 
 	gsObjDict := pdfDict{
@@ -1666,22 +1684,10 @@ func resolveFontForXObject(font Font, size float64, doc *Document, resources pdf
 		}
 
 		// Check if this BaseFont is already registered in the XObject resources.
-		for name, val := range fontDict {
-			ref, ok := val.(pdfRef)
-			if !ok {
-				continue
-			}
-			obj := doc.objects[ref.Num]
-			if obj == nil {
-				continue
-			}
-			dict, ok := obj.Value.(pdfDict)
-			if !ok {
-				continue
-			}
-			if bf, ok := dict["/BaseFont"].(pdfName); ok && string(bf) == pdfFontName && doc.standardFontEncodingMatches(dict, pdfFontName) {
-				return name, width, encode, 0.8, 0, nil
-			}
+		if name, ok := leastName(fontDict, func(val pdfValue) bool {
+			return doc.isStandardFontResource(val, pdfFontName)
+		}); ok {
+			return name, width, encode, 0.8, 0, nil
 		}
 
 		// Create new font object in doc.objects.
@@ -1732,11 +1738,12 @@ func resolveFontForXObject(font Font, size float64, doc *Document, resources pdf
 
 		// Check if already registered in XObject resources.
 		fontID := f.objectID()
-		for name, val := range fontDict {
-			if ref, ok := val.(pdfRef); ok && ref.Num == fontID {
-				ascentVal := float64(f.ttf.ascent) / float64(f.ttf.unitsPerEm)
-				return name, width, encode, ascentVal, 0, nil
-			}
+		if name, ok := leastName(fontDict, func(val pdfValue) bool {
+			ref, ok := val.(pdfRef)
+			return ok && ref.Num == fontID
+		}); ok {
+			ascentVal := float64(f.ttf.ascent) / float64(f.ttf.unitsPerEm)
+			return name, width, encode, ascentVal, 0, nil
 		}
 		name := nextFontName(fontDict)
 		fontDict[name] = pdfRef{Num: fontID}
