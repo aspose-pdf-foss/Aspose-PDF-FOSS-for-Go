@@ -487,6 +487,7 @@ func (cv *cmykConverter) colorSpace(v pdfValue, depth int) (pdfValue, bool) {
 		out[3] = cv.indexedLookup(arr[3])
 		return out, true
 	case "/Separation", "/DeviceN":
+		cv.colorants(arr, depth)
 		if len(arr) < 4 || !isDeviceCMYK(objects, arr[2]) {
 			return v, false
 		}
@@ -503,6 +504,22 @@ func (cv *cmykConverter) colorSpace(v pdfValue, depth int) (pdfValue, bool) {
 		return out, true
 	}
 	return v, false
+}
+
+// colorants converts the Separation spaces in the /Colorants dictionary of a
+// DeviceN space, in the dictionary itself: each has an alternate space of its
+// own, and one left in DeviceCMYK fails a file whose DeviceN space was
+// converted (veraPDF 6.2.4.3-3).
+func (cv *cmykConverter) colorants(space pdfArray, depth int) {
+	if operandName(space[0]) != "/DeviceN" {
+		return
+	}
+	colorants, _ := cv.d.deviceNColorantDict(space)
+	for _, key := range slices.Sorted(maps.Keys(colorants)) {
+		if nv, changed := cv.colorSpace(colorants[key], depth+1); changed {
+			colorants[key] = nv
+		}
+	}
 }
 
 // indexedLookup converts an Indexed table of CMYK entries to RGB ones.

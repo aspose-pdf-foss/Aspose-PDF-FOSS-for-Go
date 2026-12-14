@@ -800,6 +800,7 @@ func (d *Document) pdfaCheckConformity(format PDFAFormat, r *PDFAValidationRepor
 	d.pdfaCheckCIDSets(format, r)
 	d.pdfaCheckFontConformance(format, r)
 	d.pdfaCheckLimits(format, r)
+	d.pdfaCheckColorants(format, r)
 	d.pdfaCheckAnnotationTypes(format, r)
 	if format.part() == 2 {
 		d.pdfaCheckAttachedPDFA(format, r)
@@ -1032,7 +1033,19 @@ func (s *deviceColorScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
 		case "/Indexed", "/I":
 			return s.colorSpace(t[1], res, depth+1)
 		case "/Separation", "/DeviceN":
-			return len(t) >= 3 && s.colorSpace(t[2], res, depth+1)
+			if len(t) >= 3 && s.colorSpace(t[2], res, depth+1) {
+				return true
+			}
+			// The Separation spaces of a DeviceN space's /Colorants have
+			// alternate spaces of their own (veraPDF 6.2.4.3-3).
+			if operandName(t[0]) == "/DeviceN" {
+				colorants, _ := s.d.deviceNColorantDict(t)
+				for _, key := range slices.Sorted(maps.Keys(colorants)) {
+					if s.colorSpace(colorants[key], res, depth+1) {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return false
