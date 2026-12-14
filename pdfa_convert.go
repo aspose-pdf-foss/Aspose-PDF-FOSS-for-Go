@@ -109,6 +109,9 @@ func (d *Document) ConvertToPDFA(format PDFAFormat) (*PDFAValidationReport, erro
 		d.decodeLZWStreams()
 	}
 	d.fixSharedConformance(format.part() == 4)
+	if format.part() > 1 {
+		d.fixDeviceNColorants() // PDF/A-1 asks for no /Colorants entries
+	}
 	d.signaturesRewritten = d.hasSignature()
 	d.fixFontDicts(format.part())
 	d.embedStandardFonts()

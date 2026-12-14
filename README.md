@@ -948,7 +948,10 @@ stays free of network code.
   dictionaries of more than 4,095 entries (`ARRAY_TOO_LONG`, `DICTIONARY_TOO_LARGE`; a PDF/A-1
   document of more than 8,191 pages is reported, as its page tree is written as one array), and
   for PDF/A-2 and PDF/A-3 page boundaries of 3 to 14,400 units in each direction
-  (`PAGE_SIZE_OUT_OF_RANGE`). PDF/A-4 sets none of these limits. A stream past the
+  (`PAGE_SIZE_OUT_OF_RANGE`). PDF/A-4 sets none of these limits. From PDF/A-2 on, a DeviceN
+  colour space in use needs a `/Colorants` entry for each of its spot colourants
+  (`DEVICEN_COLORANT_MISSING`), and Separation spaces of one name must share their alternate space
+  and tint transform (`SEPARATION_INCONSISTENT`). A stream past the
   decoding limits (1 GiB for a stream; for a call 1 GiB and 2,048 bytes for each byte of the file)
   is not read, and the report then carries `STREAM_NOT_DECODED` and is not conformant, as nothing
   in that stream was checked; `ValidatePDFUA` does the same with `UA_STREAM_NOT_DECODED`.
@@ -958,7 +961,8 @@ stays free of network code.
   document actually draws with — Standard-14 and other simple fonts through bundled
   metric-compatible clones, composite (CJK) fonts as a subset of the matching installed face, and
   Symbol or ZapfDingbats from a face registered through `AddFontFile`/`AddFontFolder` — adds a
-  pure-Go sRGB ICC OutputIntent, and writes a `pdfaid` XMP packet that agrees with `/Info`, then
+  pure-Go sRGB ICC OutputIntent, adds the `/Colorants` entries a DeviceN space is missing (PDF/A-2
+  and later), and writes a `pdfaid` XMP packet that agrees with `/Info`, then
   returns a report of whatever still fails. DeviceCMYK content is not converted and is reported;
   `ConvertDeviceCMYKToRGB`, called first, recolours it the way the renderer shows it, at the cost of
   the CMYK values, and leaves ICCBased CMYK alone.
