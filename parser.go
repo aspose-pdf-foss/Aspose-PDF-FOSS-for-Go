@@ -43,14 +43,14 @@ func parseValueFromToken(tok token, l *lexer) (pdfValue, error) {
 			}
 		}
 		if err != nil {
-			return nil, err
+			return misspeltNumber(tok.raw, l), nil
 		}
 		// Could be start of a reference "n g R" — peek ahead.
 		return tryParseRef(n, l)
 	case tokReal:
 		f, err := strconv.ParseFloat(string(tok.raw), 64)
 		if err != nil {
-			return nil, err
+			return misspeltNumber(tok.raw, l), nil
 		}
 		return f, nil
 	case tokName:
@@ -68,6 +68,46 @@ func parseValueFromToken(tok token, l *lexer) (pdfValue, error) {
 	default:
 		return nil, fmt.Errorf("unexpected token %q", tok.raw)
 	}
+}
+
+// misspeltNumber reads a token that begins as a number and is not one: the
+// number it misspells in the two ways below, null in any other. It used to
+// fail the value, and with the value the object it was in, which the document
+// was then read without: a page whose boxes were written "595,276" was not
+// among its pages, and a stream whose /Length could not be read was no stream.
+//
+// A minus sign after the first character is passed over, as Acrobat and
+// pdf.js do ("0.00-25614825", a small negative coordinate). A comma between
+// two digits of a number with no point is the point, written by a producer
+// that formats numbers by the system's locale ("[0 0 595,276 841,89]"); as a
+// thousands separator it would be a guess as good, and no file has been seen
+// to write one. What is then not a plain decimal number is null: the value
+// MuPDF gives such a token, and for a /Length the cue to look for endstream.
+func misspeltNumber(raw []byte, l *lexer) pdfValue {
+	digit := func(b byte) bool { return b >= '0' && b <= '9' }
+	s := make([]byte, 0, len(raw))
+	for i, b := range raw {
+		switch {
+		case digit(b), b == '.', i == 0 && (b == '-' || b == '+'):
+		case b == '-':
+			continue
+		case b == ',' && i > 0 && digit(raw[i-1]) && i+1 < len(raw) && digit(raw[i+1]):
+			b = '.'
+		default:
+			return pdfNull{}
+		}
+		s = append(s, b)
+	}
+	// Only a sign, digits and points are left, so what strconv takes is a
+	// plain decimal number.
+	if n, err := strconv.Atoi(string(s)); err == nil {
+		v, _ := tryParseRef(n, l)
+		return v
+	}
+	if f, err := strconv.ParseFloat(string(s), 64); err == nil {
+		return f
+	}
+	return pdfNull{}
 }
 
 // tryParseRef tries to parse "n g R"; if next two tokens don't fit, returns n as int.
@@ -207,6 +247,12 @@ func parseDictBody(l *lexer) (pdfDict, error) {
 		}
 		if endsObject(vtok) {
 			l.pos = at // the object ends where the value should be
+			break
+		}
+		if vtok.kind == tokDictClose {
+			// So does the dictionary: its last key has no value, and is left
+			// out. Read as the value, ">>" failed the object, and a document
+			// whose information dictionary ended "/Keywords >>" had none.
 			break
 		}
 		val, err := parseValueFromToken(vtok, l)
