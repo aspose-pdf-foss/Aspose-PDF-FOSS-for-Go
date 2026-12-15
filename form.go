@@ -41,6 +41,7 @@ func (d *Document) Form() *Form {
 	if d.catalog == nil {
 		return form
 	}
+	d.dropGoneFields() // the fields of deleted pages are not the form's
 	root, ok := resolveRefToDict(d.objects, d.catalog["/AcroForm"])
 	if !ok {
 		return form

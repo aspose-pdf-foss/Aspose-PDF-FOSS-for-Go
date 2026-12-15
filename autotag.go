@@ -185,12 +185,12 @@ func (d *Document) AutoTag(s AutoTaggingSettings) (*AutoTagResult, error) {
 		if len(w.mcid) == 0 {
 			continue
 		}
-		info := tc.pageInfo(w.page.index, pageDict)
+		info := tc.pageInfo(pageObj)
 		info.kids = make(pdfArray, len(w.mcid))
 		for i, e := range w.mcid {
 			info.kids[i] = pdfRef{Num: e.objID}
 		}
-		tc.nextMCID[w.page.index] = len(w.mcid)
+		tc.nextMCID[pageObj] = len(w.mcid)
 		res.Pages++
 	}
 	tc.rebuildParentTree()

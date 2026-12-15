@@ -67,6 +67,8 @@ func (d *Document) unlinkValue(v pdfValue, depth int) {
 // page's content stayed in use for good, RemoveUnusedObjects included. Such a
 // reference is written as one to no object, which is the null object.
 func (d *Document) unlinkPage(page *pdfObject) {
+	d.noteGonePage(page)
+	d.noteGoneWidgets(page)
 	if d.objects[page.Num] == page {
 		delete(d.objects, page.Num)
 	}
@@ -91,25 +93,35 @@ func (d *Document) unlinkPages(removed []*pdfObject) {
 	if len(removed) == 0 {
 		return
 	}
+	var out []*pdfObject
 	if len(removed) <= 4 {
 		// Pages deleted one at a time: no map for each call.
 		for i, p := range removed {
 			if !containsPage(d.pages, p) && !containsPage(removed[:i], p) {
-				d.unlinkPage(p)
+				out = append(out, p)
 			}
 		}
-		return
-	}
-	gone := make(map[*pdfObject]bool, len(removed))
-	for _, p := range removed {
-		gone[p] = true
-	}
-	for _, p := range d.pages {
-		if gone[p] {
-			delete(gone, p)
+	} else {
+		gone := make(map[*pdfObject]bool, len(removed))
+		for _, p := range removed {
+			gone[p] = true
+		}
+		for _, p := range d.pages {
+			if gone[p] {
+				delete(gone, p)
+			}
+		}
+		for _, p := range removed {
+			if gone[p] {
+				delete(gone, p)
+				out = append(out, p)
+			}
 		}
 	}
-	for p := range gone {
+	if len(out) == 0 {
+		return
+	}
+	for _, p := range out {
 		d.unlinkPage(p)
 	}
 }
@@ -168,6 +180,8 @@ func (d *Document) unlinkRebuilt() {
 // dropUnlinked deletes the objects that only what calls have taken out of
 // the document (unlink) still used. It returns how many.
 func (d *Document) dropUnlinked() int {
+	d.dropGoneFields()
+	d.pruneStructure()
 	d.unlinkRebuilt()
 	if len(d.unlinked) == 0 {
 		return 0

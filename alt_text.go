@@ -39,6 +39,7 @@ func (f *FigureAlt) SetAltText(alt string) {
 // in the ai subpackage (ImageDescriptionCopilot.FillAltTexts).
 func (d *Document) FiguresNeedingAltText() ([]*FigureAlt, error) {
 	defer d.holdDecoded().release()
+	d.pruneStructure() // the figures of deleted pages are not the document's
 	root, ok := resolveRefToDict(d.objects, d.catalog["/StructTreeRoot"])
 	if !ok {
 		return nil, nil

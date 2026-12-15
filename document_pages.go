@@ -106,8 +106,10 @@ func (d *Document) DeletePage(n int) error {
 // A removed page is not saved, and neither is what only it used: its
 // content, its annotations, the images and fonts of no other page. A
 // bookmark, a link or a named destination that pointed at it is left
-// pointing at nothing. A form field whose widget was on the page stays in
-// the form, with its value: remove it with Form.RemoveField.
+// pointing at nothing. A form field shown only on removed pages leaves the
+// form with them, value included; one with widgets on other pages keeps
+// those. In a tagged document the structure elements that stood for the
+// content of the page leave the tree when the document is saved.
 //
 // Example:
 //
