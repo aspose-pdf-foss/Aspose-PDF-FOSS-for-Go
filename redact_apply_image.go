@@ -82,6 +82,10 @@ type formRedactBudget struct {
 	// making total resource-naming cost quadratic in the number of
 	// clones created on one page.
 	fmCursor int
+
+	// marks records what is changed that the structure tree may stand for;
+	// nil outside ApplyRedactions and for a document that is not tagged.
+	marks *redactMarks
 }
 
 func (b *formRedactBudget) consume() error {
@@ -377,7 +381,17 @@ func rewriteXObjectDoOperatorsInStream(data []byte, regions []QuadPoint, doc *Do
 				out = append(out, op)
 				continue
 			}
+			was := len(out)
 			out = emitClassifiedImageOp(out, op, ctm, regions)
+			if m := budget.marksOf(); m != nil && len(out) > was+1 && st != nil {
+				// Cut: an element that refers to the image stands for
+				// it. One taken whole is told by the page no longer
+				// drawing it; drawn again elsewhere, it is still shown.
+				xobjDict, _ := resolveRefToDict(objects, resources["/XObject"])
+				if ref, ok := xobjDict[name].(pdfRef); ok {
+					m.object(objects, ref.Num, st.Dict, nil)
+				}
+			}
 		case "BI":
 			// An inline image (BI ... ID ... EI, ISO 32000-1 §8.9.7) paints
 			// into the unit square under the current CTM exactly like an
@@ -614,6 +628,17 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 	if !changed {
 		return original, nil
 	}
+	// What the redaction changed in the form, for the structure tree and
+	// for the text of the form's own marked content. Replacing text only
+	// leaves both as they are.
+	m := budget.marksOf()
+	var ch contentChange
+	if budget == nil || !budget.textOnly {
+		ch = m.formChanges(doc.objects, st, resources, newData, newResources)
+		if ch.data != nil {
+			newData = ch.data
+		}
+	}
 
 	newID := doc.nextID
 	doc.nextID++
@@ -648,6 +673,10 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 	xobjDict, ok := resolveRefToDict(doc.objects, resources["/XObject"])
 	if !ok {
 		return contentOp{}, fmt.Errorf("asposepdf: ApplyRedactions: internal error: Form XObject resolved but its /XObject resources dict did not")
+	}
+	if m != nil {
+		form, _ := xobjDict[doName(original)].(pdfRef)
+		m.clone(doc.objects, newID, form.Num, st, ch.ids, ch.touched)
 	}
 	newName := nextFormXObjectResourceName(xobjDict, budget)
 	xobjDict[newName] = pdfRef{Num: newID}

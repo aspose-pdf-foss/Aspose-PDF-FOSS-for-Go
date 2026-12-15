@@ -120,6 +120,11 @@ type Document struct {
 	goneWidgets map[int]bool
 	goneMu      sync.Mutex
 
+	// redacting is what the redactions being applied changed that the
+	// structure tree may stand for, while ApplyRedactions runs on a tagged
+	// document (redact_structure.go).
+	redacting *redactMarks
+
 	// signaturesRewritten marks a signed document a conversion has changed: the
 	// next save rewrites the file, which its signatures do not cover.
 	signaturesRewritten bool

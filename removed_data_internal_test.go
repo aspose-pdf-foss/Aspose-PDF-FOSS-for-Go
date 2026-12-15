@@ -27,7 +27,14 @@ const (
 // bytes, not the objects the library parses out of them: the file as it is,
 // and every stream inflated, each searched for the text as a literal, in
 // hexadecimal, and in UTF-16BE (a text string outside PDFDocEncoding).
-func fileHolds(file []byte, text string) bool {
+func fileHolds(file []byte, text string) bool { return fileHoldsText(file, text, false) }
+
+// fileHoldsWhole is fileHolds for a text another text may begin with: it
+// counts the text only where no letter, digit or hyphen follows it, so that
+// "-kept" is not found in "-kept-too".
+func fileHoldsWhole(file []byte, text string) bool { return fileHoldsText(file, text, true) }
+
+func fileHoldsText(file []byte, text string, whole bool) bool {
 	units := utf16.Encode([]rune(text))
 	wide := make([]byte, 0, 2*len(units))
 	for _, u := range units {
@@ -41,10 +48,37 @@ func fileHolds(file []byte, text string) bool {
 		[]byte(hex.EncodeToString(wide)),
 		[]byte(strings.ToUpper(hex.EncodeToString(wide))),
 	}
+	// next returns the character written after a form of the text, in the
+	// way that form is written; false when none is.
+	next := func(form int, rest []byte) (byte, bool) {
+		unhex := func(digits []byte) (byte, bool) {
+			out, err := hex.DecodeString(string(digits))
+			return append(out, 0)[0], err == nil && len(out) == 1
+		}
+		switch {
+		case form == 0 && len(rest) >= 1:
+			return rest[0], true
+		case (form == 1 || form == 2) && len(rest) >= 2:
+			return unhex(rest[:2])
+		case form == 3 && len(rest) >= 2 && rest[0] == 0:
+			return rest[1], true
+		case form >= 4 && len(rest) >= 4 && rest[0] == '0' && rest[1] == '0':
+			return unhex(rest[2:4])
+		}
+		return 0, false
+	}
 	in := func(b []byte) bool {
-		for _, f := range forms {
-			if bytes.Contains(b, f) {
-				return true
+		for i, f := range forms {
+			for rest := b; ; {
+				at := bytes.Index(rest, f)
+				if at < 0 {
+					break
+				}
+				rest = rest[at+len(f):]
+				c, more := next(i, rest)
+				if !whole || !more || !(c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+					return true
+				}
 			}
 		}
 		return false
@@ -67,6 +101,47 @@ func fileHolds(file []byte, text string) bool {
 			plain, _ := io.ReadAll(zr) // what inflates before an error counts too
 			if in(plain) {
 				return true
+			}
+		}
+	}
+}
+
+func TestFileHoldsWholeDoesNotFindTheStartOfAnotherText(t *testing.T) {
+	wide := func(s string) []byte {
+		var out []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			out = append(out, byte(u>>8), byte(u))
+		}
+		return out
+	}
+	written := map[string]func(s string) []byte{
+		"a literal":       func(s string) []byte { return []byte("(" + s + ")") },
+		"hexadecimal":     func(s string) []byte { return []byte("<" + hex.EncodeToString([]byte(s)) + ">") },
+		"capitals":        func(s string) []byte { return []byte("<" + strings.ToUpper(hex.EncodeToString([]byte(s))) + ">") },
+		"UTF-16":          func(s string) []byte { return append(append([]byte("(\xfe\xff"), wide(s)...), ')') },
+		"UTF-16 in hex":   func(s string) []byte { return []byte("<feff" + hex.EncodeToString(wide(s)) + ">") },
+		"UTF-16 capitals": func(s string) []byte { return []byte("<FEFF" + strings.ToUpper(hex.EncodeToString(wide(s))) + ">") },
+	}
+	for name, as := range written {
+		for _, longer := range []string{keptMark + "-other-kid", keptMark + "-otherkid", keptMark + "-other2", keptMark + "-otherKid"} {
+			file := as(longer)
+			if !fileHolds(file, keptMark+"-other") {
+				t.Errorf("%s: the start of %q is not found at all", name, longer)
+			}
+			if fileHoldsWhole(file, keptMark+"-other") {
+				t.Errorf("%s: the start of %q is taken for the whole text", name, longer)
+			}
+			if !fileHoldsWhole(file, longer) {
+				t.Errorf("%s: %q is not found whole", name, longer)
+			}
+			// After the longer text, the text itself.
+			if both := append(file, as(keptMark+"-other")...); !fileHoldsWhole(both, keptMark+"-other") {
+				t.Errorf("%s: the text is not found after %q", name, longer)
+			}
+		}
+		for _, after := range []string{" more", ".", ""} {
+			if !fileHoldsWhole(as(keptMark+"-other"+after), keptMark+"-other") {
+				t.Errorf("%s: the text is not found before %q", name, after)
 			}
 		}
 	}

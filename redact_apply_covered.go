@@ -31,8 +31,21 @@ func removeCoveredAnnotations(p *Page, regions []QuadPoint) {
 	items := coll.All()
 	going, widgets := coveredAnnotations(p.doc.objects, items, regions)
 	clearCoveredFields(p.doc, widgets)
+	// The element that stands for an annotation taken, or a field emptied,
+	// holds text for it.
+	m := p.doc.redacting
+	for _, w := range widgets {
+		if m != nil {
+			m.object(p.doc.objects, w.objID, w.dict, nil)
+			m.touch(p.pageObj().Num)
+		}
+	}
 	for _, a := range items {
 		if _, redact := a.(*RedactAnnotation); !redact && going[a.annotationBaseRef().objID] {
+			if base := a.annotationBaseRef(); m != nil {
+				m.object(p.doc.objects, base.objID, base.dict, nil)
+				m.touch(p.pageObj().Num)
+			}
 			coll.Delete(a)
 		}
 	}

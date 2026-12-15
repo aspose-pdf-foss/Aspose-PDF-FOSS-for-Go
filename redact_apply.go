@@ -304,6 +304,12 @@ func (d *Document) ApplyRedactions() error {
 	if err := d.ApplyTextChanges(); err != nil {
 		return err
 	}
+	// In a tagged document the structure tree holds text for the content;
+	// what the redactions change is recorded, and that text taken, before
+	// anything unused is swept: the sweep prunes the tree of the annotations
+	// deleted here, by which their elements are found.
+	d.redacting = d.newRedactMarks()
+	defer func() { d.redacting = nil }()
 	redacted := 0
 	for _, page := range d.Pages() {
 		promoteDirectAnnotations(page)
@@ -329,6 +335,7 @@ func (d *Document) ApplyRedactions() error {
 			// when every rewriter just silently passed through instead
 			// of erroring), a later page's failure is no longer a
 			// theoretical edge case.
+			d.scrubRedactedStructure(d.redacting)
 			if redacted > 0 {
 				d.sweepUnused()
 			}
@@ -336,6 +343,7 @@ func (d *Document) ApplyRedactions() error {
 		}
 		redacted++
 	}
+	d.scrubRedactedStructure(d.redacting)
 	if redacted > 0 {
 		d.sweepUnused()
 	}
@@ -412,7 +420,8 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// entirely) by an independent review of an earlier draft that used
 	// p.pageResources() directly here. Other pages keep pointing at the
 	// original, untouched dict; only this one page's view changes.
-	resources := privateXObjectResources(p.doc.objects, p.pageResources())
+	before, resBefore := data, p.pageResources()
+	resources := privateXObjectResources(p.doc.objects, resBefore)
 	p.pageDict()["/Resources"] = resources
 	fontMap := resolveFontResources(p.doc.objects, resources)
 
@@ -422,6 +431,12 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// own (bounded) scan of annotation appearance streams, rather than
 	// building a second, unbounded one.
 	budget := &formRedactBudget{}
+	if annotations {
+		budget.marks = p.doc.redacting // nil for a caller that is not ApplyRedactions
+	}
+	if budget.marks != nil {
+		budget.marks.cur = p.pageObj().Num
+	}
 
 	// Names an annotation appearance stream with no own /Resources on
 	// THIS page still resolves through resources — the page-level prune
@@ -444,6 +459,17 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	if err != nil {
 		return fmt.Errorf("path rewriter: %w", err)
 	}
+
+	ch := budget.marks.changes(p.doc.objects, before, data, resBefore, resources)
+	budget.marks.page(p.doc.objects, p.pageObj(), ch.ids, ch.paints)
+	if ch.touched {
+		budget.marks.touch(p.pageObj().Num)
+	}
+	budget.marks.noLongerDraws(ch.undrawn)
+	if ch.data != nil {
+		data = ch.data
+	}
+	dropUnnamedLists(p.doc.objects, resources, ch, false, !appearanceLists(p, resources, ch.listsNow))
 
 	// 5. Replace the page's /Contents with a single new stream.
 	if err := replacePageContents(p, data); err != nil {
@@ -497,6 +523,32 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	prunePagePatterns(p, data, resources, budget)
 
 	return nil
+}
+
+// appearanceLists adds to named the property lists of the page's resources
+// that its annotations name: an appearance stream with no /Resources names
+// things in the page's. False when that cannot be told.
+func appearanceLists(p *Page, resources pdfDict, named map[string]bool) bool {
+	if named == nil {
+		return false
+	}
+	objects := p.doc.objects
+	coll := p.Annotations()
+	for i := 0; i < coll.Count(); i++ {
+		ap, _ := resolveRefToDict(objects, coll.At(i).annotationBaseRef().dict["/AP"])
+		for _, key := range []string{"/N", "/D", "/R"} {
+			for _, st := range appearanceStreams(objects, ap[key]) {
+				if _, own := st.Dict["/Resources"]; own {
+					continue
+				}
+				ops, err := parseContentStream(decodedStreamData(st))
+				if err != nil || !listsNamed(objects, resources, ops, named, 1, map[*pdfStream]bool{st: true}) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // replacePageContents allocates a new stream object holding data and sets

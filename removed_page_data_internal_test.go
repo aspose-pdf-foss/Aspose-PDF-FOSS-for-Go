@@ -118,7 +118,7 @@ func checkMarks(t *testing.T, file []byte, removed, kept []string) {
 		}
 	}
 	for _, name := range kept {
-		if !fileHolds(file, keptMark+name) {
+		if !fileHoldsWhole(file, keptMark+name) {
 			t.Errorf("the saved file lost %q", keptMark+name)
 		}
 	}
