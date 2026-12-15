@@ -125,7 +125,8 @@ func (e *EmbeddedFiles) addBytesWith(name string, data []byte, mimeType, descrip
 }
 
 // Remove deletes the named attachment, returning whether it existed. The
-// orphaned objects are reclaimed by RemoveUnusedObjects.
+// file is not saved, unless something else in the document still names it (a
+// file-attachment annotation, say).
 func (e *EmbeddedFiles) Remove(name string) bool {
 	raw := e.raw()
 	v, ok := raw[name]
@@ -181,6 +182,9 @@ func (e *EmbeddedFiles) root() pdfValue {
 // (Dests, JavaScript) are preserved by the writer's name-tree handling.
 func (e *EmbeddedFiles) writeBack(raw map[string]pdfValue) {
 	nd := e.doc.namesDict()
+	// The tree is written anew: the nodes of the old one, and the files no
+	// longer listed, are the document's no more.
+	e.doc.unlink(nd["/EmbeddedFiles"])
 	if len(raw) == 0 {
 		delete(nd, "/EmbeddedFiles")
 		return

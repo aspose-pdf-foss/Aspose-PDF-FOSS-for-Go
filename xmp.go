@@ -137,10 +137,11 @@ func (d *Document) SetXMPRaw(data []byte) error {
 	return nil
 }
 
-// ClearXMP removes the /Catalog/Metadata entry. The underlying stream
-// object becomes unreferenced; call RemoveUnusedObjects to reclaim it.
+// ClearXMP removes the document's XMP metadata: the /Catalog/Metadata entry
+// and the stream it named, which is not saved.
 func (d *Document) ClearXMP() {
 	if d.catalog != nil {
+		d.unlink(d.catalog["/Metadata"])
 		delete(d.catalog, "/Metadata")
 	}
 }

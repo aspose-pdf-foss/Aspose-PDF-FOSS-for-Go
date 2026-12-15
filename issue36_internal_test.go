@@ -252,6 +252,11 @@ func TestNoSaveLeavesItsTreesInTheDocument(t *testing.T) {
 	if err := d.NamedDestinations().Add("c", NewDestinationFit(d.Pages()[0])); err != nil {
 		t.Fatal(err)
 	}
+	// The trees read from the file are dropped before the first save, whichever
+	// it is: the writer builds them anew.
+	if n := d.dropUnlinked(); n == 0 {
+		t.Fatal("the trees read from the file were not dropped")
+	}
 	for name, write := range map[string]func(*bytes.Buffer) error{
 		"WriteTo":           func(b *bytes.Buffer) error { _, err := d.WriteTo(b); return err },
 		"WriteToLinearized": func(b *bytes.Buffer) error { _, err := d.WriteToLinearized(b); return err },

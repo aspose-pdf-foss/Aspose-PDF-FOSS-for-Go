@@ -129,6 +129,7 @@ func (d *Document) unembedFonts() int {
 			continue
 		}
 		for _, k := range []string{"/FontFile", "/FontFile2", "/FontFile3", "/Length1", "/Length2", "/Length3"} {
+			d.unlink(fd[k])
 			delete(fd, k)
 		}
 		n++

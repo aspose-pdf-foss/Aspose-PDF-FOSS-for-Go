@@ -173,7 +173,36 @@ func (o *OutlineItemCollection) detachFromDict() {
 	o.isExpanded = readDictIsExpanded(o.dict)
 	o.destination = parseDestination(o.doc, o.dict["/Dest"])
 	o.action = parseDictAction(o.doc, o.dict["/A"])
+	// The entry is written from these fields from now on: the action and the
+	// destination objects of the file are its no more.
+	o.doc.unlink(o.dict["/A"], o.dict["/Dest"])
 	o.dict = nil
+}
+
+// markFileValues marks what the entries below o still take from the file
+// they were read from: an entry not changed since is written back with the
+// action its dictionary names (encodeOutlineItem), and reads its destination
+// from there. The parsed tree itself is not in use (the writer builds a new
+// one), so nothing else keeps these objects.
+func (o *OutlineItemCollection) markFileValues(reachable map[int]bool) {
+	for _, ch := range o.children {
+		if ch.dict != nil {
+			markReachable(ch.doc.objects, ch.dict["/A"], reachable)
+			markReachable(ch.doc.objects, ch.dict["/Dest"], reachable)
+		}
+		ch.markFileValues(reachable)
+	}
+}
+
+// unlinkFileValues takes what o and the entries below it took from the file
+// out of the document: o has been removed from the tree.
+func (o *OutlineItemCollection) unlinkFileValues() {
+	if o.dict != nil && o.doc != nil {
+		o.doc.unlink(o.dict["/A"], o.dict["/Dest"])
+	}
+	for _, ch := range o.children {
+		ch.unlinkFileValues()
+	}
 }
 
 // Outlines returns the document's root outline collection. Always
@@ -218,6 +247,7 @@ func (o *OutlineItemCollection) Remove(child *OutlineItemCollection) bool {
 		if c == child {
 			o.children = append(o.children[:i], o.children[i+1:]...)
 			child.parent = nil
+			child.unlinkFileValues()
 			return true
 		}
 	}
@@ -232,6 +262,7 @@ func (o *OutlineItemCollection) RemoveAt(index int) error {
 	child := o.children[index]
 	o.children = append(o.children[:index], o.children[index+1:]...)
 	child.parent = nil
+	child.unlinkFileValues()
 	return nil
 }
 

@@ -104,6 +104,9 @@ func (g *type3Glyph) glyphName() string {
 // writes the font dict (+ /ToUnicode). Returns the font object number.
 func (t *Type3Font) ensureBuilt() (int, error) {
 	if t.fontID != 0 {
+		if _, ok := t.doc.objects[t.fontID]; !ok {
+			return 0, errHandleObjectGone("Type3 font")
+		}
 		return t.fontID, nil
 	}
 	if len(t.glyphs) == 0 {

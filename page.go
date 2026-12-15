@@ -71,6 +71,12 @@ func (p *Page) Number() int {
 	return p.index + 1
 }
 
+// inDocument reports whether the page is one the document has: a handle
+// names its page by position, and the document may have fewer pages since.
+func (p *Page) inDocument() bool {
+	return p.obj != nil || (p.index >= 0 && p.index < len(p.doc.pages))
+}
+
 // pageObj returns the underlying pdfObject for this page (the detached XForm
 // canvas when set, otherwise the page at this index in the document).
 func (p *Page) pageObj() *pdfObject {

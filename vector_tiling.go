@@ -56,6 +56,9 @@ func (t *TilingPattern) SetStep(xstep, ystep float64) {
 // ensureBuilt materialises the /Pattern object (once) from the cell content.
 func (t *TilingPattern) ensureBuilt() (int, error) {
 	if t.patternID != 0 {
+		if _, ok := t.doc.objects[t.patternID]; !ok {
+			return 0, errHandleObjectGone("tiling pattern")
+		}
 		return t.patternID, nil
 	}
 	content, err := t.canvas.canvasContent()

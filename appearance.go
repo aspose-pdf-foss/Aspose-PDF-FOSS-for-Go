@@ -632,10 +632,14 @@ func setAppearanceN(base *annotationBase, stream *pdfStream) {
 	apDict, _ := base.dict["/AP"].(pdfDict)
 	if ref, ok := apDict["/N"].(pdfRef); ok {
 		if obj, exists := base.doc.objects[ref.Num]; exists {
+			// What the old appearance drew with (an image, a font) and
+			// the new one does not is the document's no more.
+			base.doc.unlink(obj.Value)
 			obj.Value = stream
 			return
 		}
 	}
+	base.doc.unlink(apDict["/N"]) // appearance states, not one stream
 	objID := base.doc.nextID
 	base.doc.nextID++
 	base.doc.objects[objID] = &pdfObject{Num: objID, Value: stream}

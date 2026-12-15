@@ -90,6 +90,9 @@ func (x *XForm) Size() (width, height float64) {
 // already has its object, so it is returned unchanged.
 func (x *XForm) ensureBuilt() (int, error) {
 	if x.formID != 0 {
+		if _, ok := x.doc.objects[x.formID]; !ok {
+			return 0, errHandleObjectGone("form")
+		}
 		return x.formID, nil
 	}
 	stream, err := x.build()

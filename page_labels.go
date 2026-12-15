@@ -74,6 +74,7 @@ func (d *Document) SetPageLabels(ranges []PageLabelRange) error {
 	if d.catalog == nil {
 		d.catalog = pdfDict{}
 	}
+	d.unlink(d.catalog["/PageLabels"])
 	d.catalog["/PageLabels"] = pdfDict{"/Nums": nums}
 	return nil
 }
@@ -84,6 +85,7 @@ func (d *Document) ClearPageLabels() {
 	if d.catalog == nil {
 		return
 	}
+	d.unlink(d.catalog["/PageLabels"])
 	delete(d.catalog, "/PageLabels")
 }
 

@@ -164,6 +164,11 @@ func (c *AnnotationCollection) Delete(a Annotation) bool {
 	}
 	// Splice out of /Annots (preserves indirect-ref form if used).
 	removeAnnotFromPage(c.page.doc.objects, c.page.pageObj(), base.objID)
+	// What only the annotation used goes with it: its appearance streams,
+	// the file it attached, a stamp's image.
+	if obj, ok := c.page.doc.objects[base.objID]; ok {
+		c.page.doc.unlink(obj.Value)
+	}
 	delete(c.page.doc.objects, base.objID)
 	// No need to update c.items — the next public access calls rebuild().
 	base.objID = 0

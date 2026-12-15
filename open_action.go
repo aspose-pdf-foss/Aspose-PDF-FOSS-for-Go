@@ -41,6 +41,7 @@ func (d *Document) SetOpenAction(act Action) {
 	if d.catalog == nil {
 		d.catalog = pdfDict{}
 	}
+	d.unlink(d.catalog["/OpenAction"])
 	if act == nil {
 		delete(d.catalog, "/OpenAction")
 		return
@@ -55,6 +56,7 @@ func (d *Document) SetOpenAction(act Action) {
 // SetOpenAction(nil).
 func (d *Document) RemoveOpenAction() {
 	if d.catalog != nil {
+		d.unlink(d.catalog["/OpenAction"])
 		delete(d.catalog, "/OpenAction")
 	}
 }

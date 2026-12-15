@@ -118,6 +118,9 @@ func (r *PDFAValidationReport) add(rule, msg string) {
 func (d *Document) ValidatePDFA(format PDFAFormat) *PDFAValidationReport {
 	defer d.holdDecoded().release()
 	r := &PDFAValidationReport{Format: format, Conformant: true}
+	// The checks read every object, and the file will not have what calls
+	// have taken out of the document.
+	d.dropUnlinked()
 	d.pdfaCheckXMP(format, r)
 	d.pdfaCheckEncryption(r)
 	d.pdfaCheckFonts(r)

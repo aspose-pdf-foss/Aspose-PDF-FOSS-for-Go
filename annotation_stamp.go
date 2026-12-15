@@ -167,8 +167,7 @@ func (a *StampAnnotation) setCustomImageBytes(data []byte) error {
 }
 
 // ClearCustomImage reverts /AP/N to the predefined-name template visual.
-// The previously-attached image XObject becomes orphan and can be
-// reclaimed via doc.RemoveUnusedObjects().
+// The image is not saved, unless something else in the document uses it.
 func (a *StampAnnotation) ClearCustomImage() {
 	a.customImageObjID = 0
 	a.regenerateAP()

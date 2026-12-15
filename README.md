@@ -86,7 +86,7 @@ flowchart TD
   documents; `Extract` builds a new document from selected `PageRange`s without touching the
   source; `Append` combines multiple PDFs into one by merging another document's pages in place;
   `Rotate`/`SetRotation` turn pages, and `Reorder` rearranges them by an explicit 1-based index
-  slice (repeats and omissions both allowed); `Document.NUp`/`Document.Booklet` (`NUp`/`Booklet`)
+  slice (repeats and omissions both allowed; a page left out is deleted); `Document.NUp`/`Document.Booklet` (`NUp`/`Booklet`)
   impose pages onto larger sheets for N-up printing or saddle-stitch binding, each returning a new
   document built from Form XObjects and leaving the source untouched; and blank PDFs can be
   created from scratch with `NewDocument`/`NewDocumentFromFormat`. Each `*Page` exposes its own
@@ -854,7 +854,13 @@ stays free of network code.
 - `Document.DeletePages(pageNums ...int)` removes one or more 1-based pages in place — page
   numbers are de-duplicated and validated before anything is removed, so a call that would remove
   every page returns an error and leaves the document unchanged; `Document.DeletePage(n)` is the
-  single-page convenience form.
+  single-page convenience form. A deleted page is not saved, and neither is what only it used
+  (its content, its annotations, the images and fonts of no other page); a bookmark, link or named
+  destination that pointed at it is left pointing at nothing. The same holds for whatever else a
+  call removes (`ClearXMP`, `ImageInfo.Remove`, a deleted annotation, a removed attachment, form
+  field or bookmark): no `RemoveUnusedObjects` is needed for it to be gone from the saved file.
+  Form fields whose widgets were on a deleted page, and its structure elements in a tagged
+  document, stay; remove such a field with `Form.RemoveField`.
 - `Document.AddBlankPage(width, height)`/`Document.AddBlankPageFromFormat(format)` append a blank
   page to the end of an already-open document; `Document.InsertBlankPage(position, width,
   height)`/`Document.InsertBlankPageFromFormat(position, format)` insert one at a specific
@@ -1073,8 +1079,9 @@ stays free of network code.
   own DPI). An already-placed page image can be swapped in place with `ImageInfo.Replace(path)`/
   `.ReplaceFromStream(r)` (format auto-detected from magic bytes; position and size on the page
   stay unchanged even if the new image's own dimensions differ) or removed entirely with
-  `ImageInfo.Remove()` (deletes the XObject reference and its drawing operators from the page;
-  page-level images only, not ones nested inside a Form XObject).
+  `ImageInfo.Remove()` (deletes the XObject reference and its drawing operators from the page, and
+  the image is not saved unless something else in the document still uses it; page-level images
+  only, not ones nested inside a Form XObject).
 
 </details>
 

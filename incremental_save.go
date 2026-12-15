@@ -153,6 +153,10 @@ func buildIncrementalPDF(d *Document) ([]byte, error) {
 	if err := d.ApplyTextChanges(); err != nil {
 		return nil, err
 	}
+	// What was taken out of the document is not appended. An object the file
+	// already has stays in the bytes before the new revision, as everything
+	// an incremental save removes does.
+	d.dropUnlinked()
 	orig, err := d.reparseSource()
 	if err != nil {
 		return nil, fmt.Errorf("incremental save: read the file: %w", err)
