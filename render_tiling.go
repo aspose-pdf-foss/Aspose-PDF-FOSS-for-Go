@@ -14,7 +14,34 @@ type tilingPattern struct {
 	resources    pdfDict
 	matrix       [6]float64 // pattern space → page default (raw /Matrix)
 	xstep, ystep float64
-	uncoloured   bool // PaintType 2
+	uncoloured   bool      // PaintType 2
+	line         lineState // of the cell when it begins
+}
+
+// lineState is the part of the graphics state that says how a path is
+// stroked. The cell of a tiling pattern is painted with the graphics state in
+// effect at the beginning of the pattern's parent content stream (ISO 32000-1
+// §8.7.3.1): of that state the cell takes these, as MuPDF does, so a line
+// width or a dash set before a path is filled with the pattern is not the
+// cell's.
+type lineState struct {
+	width, miterLimit float64
+	cap               LineCap
+	join              LineJoin
+	dash              []float64
+	dashPhase         float64
+}
+
+func (g *gstate) line() lineState {
+	return lineState{
+		width: g.lineWidth, miterLimit: g.miterLimit, cap: g.lineCap, join: g.lineJoin,
+		dash: g.dash, dashPhase: g.dashPhase,
+	}
+}
+
+func (g *gstate) setLine(l lineState) {
+	g.lineWidth, g.miterLimit, g.lineCap, g.lineJoin = l.width, l.miterLimit, l.cap, l.join
+	g.dash, g.dashPhase = l.dash, l.dashPhase
 }
 
 // colourOperator reports whether a content operator sets a colour. The cell
@@ -94,6 +121,7 @@ func (rd *renderer) parseTilingPattern(stream *pdfStream, pd pdfDict) *tilingPat
 		xstep:      math.Abs(xs),
 		ystep:      math.Abs(ys),
 		uncoloured: int(operandFloat(resolveRef(objects, pd["/PaintType"]))) == 2,
+		line:       rd.streamLine, // of the stream it is selected in
 	}
 }
 
@@ -183,14 +211,23 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 		// of the tile: reuse them for the next (render_clip.go, clipMask).
 		live = live[:0]
 		rd.clipLive = &live
-		rd.gs = savedGS // each tile starts from the pattern-selection state
+		rd.gs = savedGS // each tile starts from the state of the fill, but for:
 		rd.gs.fillPattern, rd.gs.fillShading, rd.gs.fillTiling = false, nil, nil
+		rd.gs.setLine(tp.line)
+		// The pattern is the colour of a fill: what its cell strokes has the
+		// alpha of fills too.
+		rd.gs.strokeA = rd.gs.fillA
 		if tp.uncoloured {
 			// What the cell strokes is in the pattern's colour too.
 			rd.gs.strokeR, rd.gs.strokeG, rd.gs.strokeB = rd.gs.fillR, rd.gs.fillG, rd.gs.fillB
-			rd.gs.strokeA, rd.gs.strokePattern = rd.gs.fillA, false
+			rd.gs.strokePattern = false
+		} else {
+			// A cell that sets no colour fills in black, whatever the fill
+			// colour was before the pattern.
+			rd.gs.fillR, rd.gs.fillG, rd.gs.fillB = 0, 0, 0
 		}
-		rd.gs.clip = clip
+		// The soft mask of the fill is in clip already.
+		rd.gs.clip, rd.gs.softMask = clip, nil
 		rd.gs.ctm = matMul(translateMatrix(float64(t.i)*tp.xstep, float64(t.j)*tp.ystep), tp.matrix)
 		rd.patCTM = rd.gs.ctm // a pattern the cell selects is set in this tile
 		if tp.resources != nil {

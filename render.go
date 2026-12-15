@@ -77,6 +77,11 @@ type renderer struct {
 	// the space it was selected in (fillShadingM, tilingPattern.matrix).
 	patCTM [6]float64
 
+	// streamLine is how a path was stroked when the content stream being
+	// executed began: the cell of a tiling pattern selected in the stream
+	// starts from it (lineState).
+	streamLine lineState
+
 	// stencil counts the cells of uncoloured tiling patterns being painted.
 	// Inside one the colour is the pattern's, and the operators that set a
 	// colour do nothing (colourOperator).
@@ -154,7 +159,7 @@ type renderer struct {
 }
 
 func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer {
-	return &renderer{
+	rd := &renderer{
 		page:   p,
 		img:    img,
 		w:      w,
@@ -177,6 +182,8 @@ func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer 
 		formWork:  newFormWorkBudget(),
 		images:    newImageCache(),
 	}
+	rd.streamLine = rd.gs.line()
+	return rd
 }
 
 // run parses and executes the page content. Parse failures and unsupported
