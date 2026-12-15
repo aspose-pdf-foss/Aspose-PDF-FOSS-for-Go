@@ -264,6 +264,7 @@ func (c *Collection) Schema() *CollectionSchema { return &CollectionSchema{col: 
 // an ordinary attachment list again.
 func (c *Collection) Remove() {
 	if c.doc != nil && c.doc.catalog != nil {
+		c.doc.unlink(c.doc.catalog["/Collection"])
 		delete(c.doc.catalog, "/Collection")
 	}
 }
@@ -393,6 +394,7 @@ func (s *CollectionSchema) Remove(key string) bool {
 	if _, ok := sd[name]; !ok {
 		return false
 	}
+	s.col.doc.unlink(sd[name])
 	delete(sd, name)
 	return true
 }
@@ -563,6 +565,7 @@ func (i *CollectionItem) Remove(field string) bool {
 	if _, ok := d[name]; !ok {
 		return false
 	}
+	i.file.doc.unlink(d[name])
 	delete(d, name)
 	return true
 }

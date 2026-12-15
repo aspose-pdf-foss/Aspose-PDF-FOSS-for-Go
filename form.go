@@ -846,8 +846,12 @@ func (f *Form) RemoveField(name string) bool {
 		pageDict["/Annots"] = newAnnots
 	}
 
-	// Delete the objects from the document.
+	// Delete the objects from the document, with what only they used: the
+	// widgets' appearance streams, which draw the value.
 	for id := range idsToRemove {
+		if obj, ok := f.doc.objects[id]; ok {
+			f.doc.unlink(obj.Value)
+		}
 		delete(f.doc.objects, id)
 	}
 

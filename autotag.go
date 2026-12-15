@@ -759,12 +759,7 @@ func (d *Document) dropUnreachable(ids []int) {
 	if len(ids) == 0 {
 		return
 	}
-	reachable := collectReachableIDs(d.objects, d.pages)
-	for key, v := range d.catalog {
-		if !catalogKeyRebuiltByWriter(d, key) {
-			markReachable(d.objects, v, reachable)
-		}
-	}
+	reachable := d.reachableIDs(false)
 	for _, id := range ids {
 		if !reachable[id] {
 			delete(d.objects, id)

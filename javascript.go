@@ -151,6 +151,9 @@ func (c *JavaScriptCollection) Clear() {
 // name. When the collection is empty the /JavaScript subentry is removed.
 func (c *JavaScriptCollection) writeBack() {
 	nd := c.doc.namesDict()
+	// The tree is written anew from the scripts' text: the old one's nodes
+	// and actions are the document's no more.
+	c.doc.unlink(nd["/JavaScript"])
 	if len(c.order) == 0 {
 		delete(nd, "/JavaScript")
 		return

@@ -161,6 +161,7 @@ func (p *Page) SetTransition(t PageTransition) error {
 	if pd == nil {
 		return fmt.Errorf("SetTransition: page has no dictionary")
 	}
+	p.doc.unlink(pd["/Trans"])
 	pd["/Trans"] = t.encode()
 	return nil
 }
@@ -168,6 +169,7 @@ func (p *Page) SetTransition(t PageTransition) error {
 // RemoveTransition removes the page's transition.
 func (p *Page) RemoveTransition() {
 	if pd := p.pageDict(); pd != nil {
+		p.doc.unlink(pd["/Trans"])
 		delete(pd, "/Trans")
 	}
 }

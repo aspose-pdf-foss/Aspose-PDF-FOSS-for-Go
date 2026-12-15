@@ -46,6 +46,12 @@ func (info *ImageInfo) replaceFromBytes(data []byte) error {
 		return err
 	}
 
+	// What only the old image used goes with it: its soft mask, a colour
+	// space or decode parameters held as objects.
+	if info.page != nil {
+		info.page.doc.unlink(info.stream.Dict["/SMask"], info.stream.Dict["/ColorSpace"], info.stream.Dict["/DecodeParms"])
+	}
+
 	// Update existing stream in place.
 	info.stream.Data = newStream.Data
 	info.stream.Decoded = newStream.Decoded

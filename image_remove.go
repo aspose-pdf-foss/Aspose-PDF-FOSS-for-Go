@@ -110,8 +110,8 @@ func serializeOperand(buf *bytes.Buffer, v pdfValue) {
 
 // Remove removes the image from the page.
 // Deletes the XObject reference from page resources and the drawing
-// operators from the content stream. The underlying XObject remains
-// in the document's object store (safe for shared references).
+// operators from the content stream. The image itself is not saved either,
+// unless something else in the document still uses it.
 // Images inside Form XObjects are not supported; only page-level images
 // can be removed.
 func (info *ImageInfo) Remove() error {
@@ -131,6 +131,7 @@ func (info *ImageInfo) Remove() error {
 	if resources != nil {
 		xobjVal := resolveRef(info.page.doc.objects, resources["/XObject"])
 		if xobjDict, ok := xobjVal.(pdfDict); ok {
+			info.page.doc.unlink(xobjDict[info.Name])
 			delete(xobjDict, info.Name)
 		}
 	}
@@ -160,6 +161,7 @@ func (info *ImageInfo) Remove() error {
 	info.page.doc.objects[newID] = &pdfObject{Num: newID, Value: newStream}
 
 	pageDict := info.page.pageDict()
+	info.page.doc.unlink(pageDict["/Contents"]) // it still draws the image
 	pageDict["/Contents"] = pdfRef{Num: newID}
 	info.page.bumpContentGen()
 

@@ -37,8 +37,8 @@ func visibleDescendantCount(node *OutlineItemCollection) int {
 // in d.objects; the writer's remap (the same one used for /Pages/Kids) then
 // renumbers it to the emitted object number.
 func encodeDestination(d Destination) pdfArray {
-	if d == nil || d.Page() == nil {
-		return nil
+	if d == nil || d.Page() == nil || !d.Page().inDocument() {
+		return nil // no page, or one past the end since pages were deleted
 	}
 	pageRef := pdfRef{Num: d.Page().pageObj().Num}
 	switch v := d.(type) {
@@ -224,8 +224,10 @@ func encodeOutlineItem(e *outlineEntry, rootObjNum int) pdfDict {
 		// Read from a file: written back as it came. Action types carry less
 		// than the entry can (a GoToAction is /XYZ top only), and an action
 		// they do not model at all would be dropped.
-		if a, ok := resolveRefToDict(o.doc.objects, o.dict["/A"]); ok {
-			dict["/A"] = a
+		// An action held as an object stays that object: written in place
+		// here, the object was saved as well, with nothing naming it.
+		if _, ok := resolveRefToDict(o.doc.objects, o.dict["/A"]); ok {
+			dict["/A"] = o.dict["/A"]
 		}
 	} else if a := o.Action(); a != nil {
 		dict["/A"] = a.encode()

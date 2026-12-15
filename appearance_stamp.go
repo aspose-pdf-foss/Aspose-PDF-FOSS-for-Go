@@ -176,9 +176,15 @@ func generatePredefinedStamp(a *StampAnnotation) *pdfStream {
 	primary, fill, label := stampVisualParams(a.Name())
 
 	b := newAppearanceBuilder()
-	resources := existingAPNResources(&a.annotationBase)
-	if resources == nil {
-		resources = pdfDict{}
+	// The fonts of the appearance there is are used again. Nothing else of
+	// it is: after ClearCustomImage its resources still list the image, which
+	// then stayed in the saved file and made the stamp a custom one again
+	// when the file was opened.
+	resources := pdfDict{}
+	if old := existingAPNResources(&a.annotationBase); old != nil {
+		if fonts, ok := old["/Font"]; ok {
+			resources["/Font"] = fonts
+		}
 	}
 
 	// 1. Filled rounded rect (background + outer border).

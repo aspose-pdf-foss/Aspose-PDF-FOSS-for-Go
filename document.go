@@ -106,6 +106,12 @@ type Document struct {
 	liveForms map[*XForm]struct{}
 	formsMu   sync.Mutex // guards liveForms: Page.Forms is safe from several goroutines
 
+	// unlinked is what calls have taken out of the document since the
+	// objects only it used were last dropped (dropUnlinked): the number of
+	// each object named by a removed value, and the next object number at
+	// the time. See unlinked.go.
+	unlinked map[int]int
+
 	// signaturesRewritten marks a signed document a conversion has changed: the
 	// next save rewrites the file, which its signatures do not cover.
 	signaturesRewritten bool
@@ -616,6 +622,8 @@ func (d *Document) Append(others ...*Document) error {
 			if err := other.ApplyTextChanges(); err != nil {
 				return err
 			}
+			// Every object of a source is copied: not what it has removed.
+			other.dropUnlinked()
 		}
 	}
 	for _, other := range others {
@@ -670,20 +678,10 @@ func (d *Document) sweepUnused() int {
 }
 
 func (d *Document) removeUnused(keepSessionFonts bool) int {
-	reachable := collectReachableIDs(d.objects, d.pages)
-	if keepSessionFonts {
-		for _, ef := range d.embeddedFonts {
-			if ef != nil && ef.present() {
-				markReachable(d.objects, pdfRef{Num: ef.fontObjectID}, reachable)
-			}
-		}
-	}
-	for key, v := range d.catalog {
-		if catalogKeyRebuiltByWriter(d, key) {
-			continue
-		}
-		markReachable(d.objects, v, reachable)
-	}
+	d.unlinkRebuilt()
+	reachable := d.reachableIDs(keepSessionFonts)
+	// Everything not in use goes, what calls have taken out included.
+	d.unlinked = nil
 
 	removed := 0
 	for id := range d.objects {
@@ -692,14 +690,7 @@ func (d *Document) removeUnused(keepSessionFonts bool) int {
 			removed++
 		}
 	}
-	// A session font deleted here is embedded again by the next text drawn
-	// with it (embeddedFont.objectID); the glyphs recorded for it were drawn
-	// on pages that are gone.
-	for _, ef := range d.embeddedFonts {
-		if ef != nil && !ef.present() {
-			ef.forget()
-		}
-	}
+	d.forgetLostFonts()
 	return removed
 }
 

@@ -119,7 +119,8 @@ func (d *Document) moveInfoForPDF20() error {
 	return d.SetXMPRaw([]byte(insertXMPDescriptions(string(out), extensions)))
 }
 
-// removePDF20Deprecated drops the dictionary entries PDF 2.0 deprecates.
+// removePDF20Deprecated drops the dictionary entries PDF 2.0 deprecates, with
+// what only they used (unlink): a removed signature is not saved.
 func (d *Document) removePDF20Deprecated() {
 	if mark, ok := resolveRefToDict(d.objects, d.catalog["/MarkInfo"]); ok {
 		delete(mark, "/Suspects")
@@ -128,6 +129,7 @@ func (d *Document) removePDF20Deprecated() {
 	d.pdfaWalkDicts(func(dict pdfDict) {
 		delete(dict, "/ProcSet")
 		if dict["/Type"] == pdfName("/FontDescriptor") {
+			d.unlink(dict["/CharSet"], dict["/CIDSet"])
 			delete(dict, "/CharSet")
 			delete(dict, "/CIDSet")
 		}
@@ -136,17 +138,20 @@ func (d *Document) removePDF20Deprecated() {
 				if r, ok := dict["/V"].(pdfRef); ok {
 					removed[r.Num] = true
 				}
+				d.unlink(dict["/V"])
 				delete(dict, "/V")
 			}
 		}
 	})
 	if perms, ok := resolveRefToDict(d.objects, d.catalog["/Perms"]); ok {
+		d.unlink(perms["/UR"], perms["/UR3"])
 		delete(perms, "/UR")
 		delete(perms, "/UR3")
 		if r, ok := perms["/DocMDP"].(pdfRef); ok && removed[r.Num] {
 			delete(perms, "/DocMDP") // the certification it named is gone
 		}
 		if len(perms) == 0 {
+			d.unlink(d.catalog["/Perms"])
 			delete(d.catalog, "/Perms")
 		}
 	}

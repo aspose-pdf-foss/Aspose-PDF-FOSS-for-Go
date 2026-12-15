@@ -62,7 +62,8 @@ func (d *Document) SetRotation(angle RotationAngle, pageNums ...int) error {
 }
 
 // Reorder rearranges pages according to order, a slice of 1-based page numbers.
-// Pages may be repeated or omitted.
+// Pages may be repeated or omitted. An omitted page is deleted, as by
+// DeletePages.
 //
 // Example — reverse a 4-page document:
 //
@@ -75,7 +76,9 @@ func (d *Document) Reorder(order []int) error {
 		}
 		newPages[i] = d.pages[n-1]
 	}
+	before := d.pages
 	d.pages = newPages
+	d.unlinkPages(before) // the pages left out are deleted
 	return nil
 }
 
@@ -100,10 +103,11 @@ func (d *Document) DeletePage(n int) error {
 // (unlike .NET's parameterless Pages.Delete(), which clears all pages — that
 // would leave an unusable zero-page document).
 //
-// Removed pages no longer appear in the document or in saved output. The
-// underlying objects are not eagerly reclaimed (matching Reorder); they fall
-// out of the written page tree and can be garbage-collected by the writer's
-// reachability pass.
+// A removed page is not saved, and neither is what only it used: its
+// content, its annotations, the images and fonts of no other page. A
+// bookmark, a link or a named destination that pointed at it is left
+// pointing at nothing. A form field whose widget was on the page stays in
+// the form, with its value: remove it with Form.RemoveField.
 //
 // Example:
 //
@@ -123,13 +127,17 @@ func (d *Document) DeletePages(pageNums ...int) error {
 		return fmt.Errorf("cannot delete all %d page(s); a document must keep at least one page", len(d.pages))
 	}
 	kept := make([]*pdfObject, 0, len(d.pages)-len(remove))
+	removed := make([]*pdfObject, 0, len(remove))
 	for i, p := range d.pages {
 		if !remove[i+1] {
 			kept = append(kept, p)
+		} else {
+			removed = append(removed, p)
 		}
 	}
 	d.pages = kept
 	d.pageCache = nil // page positions shifted; drop stale cached views
+	d.unlinkPages(removed)
 	return nil
 }
 
