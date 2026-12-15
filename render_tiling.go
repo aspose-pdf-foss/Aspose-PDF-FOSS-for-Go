@@ -6,13 +6,27 @@ import "math"
 
 // tilingPattern is a parsed PatternType 1 pattern: a content stream (the cell)
 // tiled across an area by /XStep and /YStep, mapped through /Matrix. PaintType 1
-// patterns carry their own colour; PaintType 2 (uncolored) inherit the current
-// fill colour, captured in the graphics state when the pattern was selected.
+// patterns carry their own colour; PaintType 2 (uncolored) are stencils painted
+// in the colour given with the pattern, the fill colour of the graphics state
+// when the pattern was selected.
 type tilingPattern struct {
 	content      []byte
 	resources    pdfDict
 	matrix       [6]float64 // pattern space → page default (raw /Matrix)
 	xstep, ystep float64
+	uncoloured   bool // PaintType 2
+}
+
+// colourOperator reports whether a content operator sets a colour. The cell
+// of an uncoloured pattern is to have none (ISO 32000-1 §8.7.3.3); in one
+// that does they are passed over, as MuPDF passes over them, so the whole
+// cell is in the pattern's colour.
+func colourOperator(op string) bool {
+	switch op {
+	case "g", "G", "rg", "RG", "k", "K", "sc", "SC", "scn", "SCN":
+		return true
+	}
+	return false
 }
 
 // maxTiles bounds the tiling loop so a fine pattern over a large area cannot
@@ -74,11 +88,12 @@ func (rd *renderer) parseTilingPattern(stream *pdfStream, pd pdfDict) *tilingPat
 	}
 	res, _ := resolveRefToDict(objects, pd["/Resources"])
 	return &tilingPattern{
-		content:   decodedStreamData(stream),
-		resources: res,
-		matrix:    matMul(m, rd.patCTM), // to user space, from the space it is set in
-		xstep:     math.Abs(xs),
-		ystep:     math.Abs(ys),
+		content:    decodedStreamData(stream),
+		resources:  res,
+		matrix:     matMul(m, rd.patCTM), // to user space, from the space it is set in
+		xstep:      math.Abs(xs),
+		ystep:      math.Abs(ys),
+		uncoloured: int(operandFloat(resolveRef(objects, pd["/PaintType"]))) == 2,
 	}
 }
 
@@ -158,6 +173,9 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 	savedGS, savedRes, savedStack, savedFl := rd.gs, rd.res, len(rd.stack), rd.fl
 	savedPat := rd.patCTM
 	rd.depth++
+	if tp.uncoloured {
+		rd.stencil++
+	}
 	savedLive := rd.clipLive
 	var live [][]float32
 	for _, t := range tiles {
@@ -167,6 +185,11 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 		rd.clipLive = &live
 		rd.gs = savedGS // each tile starts from the pattern-selection state
 		rd.gs.fillPattern, rd.gs.fillShading, rd.gs.fillTiling = false, nil, nil
+		if tp.uncoloured {
+			// What the cell strokes is in the pattern's colour too.
+			rd.gs.strokeR, rd.gs.strokeG, rd.gs.strokeB = rd.gs.fillR, rd.gs.fillG, rd.gs.fillB
+			rd.gs.strokeA, rd.gs.strokePattern = rd.gs.fillA, false
+		}
 		rd.gs.clip = clip
 		rd.gs.ctm = matMul(translateMatrix(float64(t.i)*tp.xstep, float64(t.j)*tp.ystep), tp.matrix)
 		rd.patCTM = rd.gs.ctm // a pattern the cell selects is set in this tile
@@ -185,6 +208,9 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 	}
 	rd.clipLive = savedLive
 	rd.depth--
+	if tp.uncoloured {
+		rd.stencil--
+	}
 	rd.gs, rd.res, rd.fl = savedGS, savedRes, savedFl
 	rd.patCTM = savedPat
 	if len(rd.stack) > savedStack {

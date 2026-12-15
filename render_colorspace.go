@@ -25,6 +25,16 @@ func (rd *renderer) namedColorSpace(name string) pdfValue {
 	return nil
 }
 
+// spaceUnderPattern gives, for a Pattern space with a space under it
+// ([/Pattern base], the space of an uncoloured tiling pattern's colour), the
+// space under; any other space is returned as it is.
+func (rd *renderer) spaceUnderPattern(csVal pdfValue) pdfValue {
+	if arr, ok := resolveRefToArray(rd.page.doc.objects, csVal); ok && len(arr) >= 2 && operandName(arr[0]) == "/Pattern" {
+		return arr[1]
+	}
+	return csVal
+}
+
 // tintConverter builds a tintFunc for a /Separation or /DeviceN colour space, or
 // nil for any other space (the caller then uses device colour by operand count).
 func (rd *renderer) tintConverter(csVal pdfValue) tintFunc {
