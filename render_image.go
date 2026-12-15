@@ -133,7 +133,8 @@ func (rd *renderer) drawFormXObject(stream *pdfStream) {
 	savedStack := len(rd.stack)
 	savedTS, savedTSStack := rd.ts, len(rd.tsStack)
 	savedMC, savedHidden := len(rd.mcStack), rd.ocHidden
-	savedPat := rd.patCTM
+	savedPat, savedLine := rd.patCTM, rd.streamLine
+	rd.streamLine = rd.gs.line() // what the form begins with
 
 	if matVal, ok := stream.Dict["/Matrix"].(pdfArray); ok && len(matVal) == 6 {
 		var fm [6]float64
@@ -158,7 +159,7 @@ func (rd *renderer) drawFormXObject(stream *pdfStream) {
 	// Restore (and drop any q's / unbalanced marked content the form left).
 	rd.gs = savedGS
 	rd.res = savedRes
-	rd.patCTM = savedPat
+	rd.patCTM, rd.streamLine = savedPat, savedLine
 	rd.ts = savedTS
 	if len(rd.stack) > savedStack {
 		rd.stack = rd.stack[:savedStack]
