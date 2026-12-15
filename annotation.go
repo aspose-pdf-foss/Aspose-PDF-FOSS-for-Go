@@ -144,6 +144,10 @@ func (c *AnnotationCollection) At(index int) Annotation {
 // false otherwise. The annotation handle becomes dangling after Delete:
 // mutations through it write to an unlinked dict that is no longer
 // reachable from the document and are silently dropped on next Save.
+//
+// What only the annotation used is not saved. In a tagged document the
+// structure element that stood for it loses its reference to it when the
+// document is saved, and goes too when that leaves it with nothing.
 func (c *AnnotationCollection) Delete(a Annotation) bool {
 	if a == nil {
 		return false
@@ -166,10 +170,7 @@ func (c *AnnotationCollection) Delete(a Annotation) bool {
 	removeAnnotFromPage(c.page.doc.objects, c.page.pageObj(), base.objID)
 	// What only the annotation used goes with it: its appearance streams,
 	// the file it attached, a stamp's image.
-	if obj, ok := c.page.doc.objects[base.objID]; ok {
-		c.page.doc.unlink(obj.Value)
-	}
-	delete(c.page.doc.objects, base.objID)
+	c.page.doc.dropAnnotation(base.objID)
 	// No need to update c.items — the next public access calls rebuild().
 	base.objID = 0
 	base.attachedPage = nil

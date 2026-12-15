@@ -857,12 +857,14 @@ stays free of network code.
   single-page convenience form. A deleted page is not saved, and neither is what only it used
   (its content, its annotations, the images and fonts of no other page); a bookmark, link or named
   destination that pointed at it is left pointing at nothing. The same holds for whatever else a
-  call removes (`ClearXMP`, `ImageInfo.Remove`, a deleted annotation, a removed attachment, form
-  field or bookmark): no `RemoveUnusedObjects` is needed for it to be gone from the saved file.
+  call removes (`ClearXMP`, `ImageInfo.Remove`, a deleted or flattened annotation, a removed
+  attachment, form field or bookmark): no `RemoveUnusedObjects` is needed for it to be gone from
+  the saved file.
   A form field shown only on deleted pages goes with them, value included (`Form().Fields()` no
   longer lists it; a field with widgets on other pages keeps those), and in a tagged document so
   do the structure elements that stood for the page's content, with their alternate and
-  replacement text. An element with content on a page that stays is kept whole.
+  replacement text. An element with content on a page that stays is kept whole. The element
+  that stood for a deleted annotation or form field goes the same way.
 - `Document.AddBlankPage(width, height)`/`Document.AddBlankPageFromFormat(format)` append a blank
   page to the end of an already-open document; `Document.InsertBlankPage(position, width,
   height)`/`Document.InsertBlankPageFromFormat(position, format)` insert one at a specific
