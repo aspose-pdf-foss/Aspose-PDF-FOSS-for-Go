@@ -111,6 +111,14 @@ type Document struct {
 	// each object named by a removed value, and the next object number at
 	// the time. See unlinked.go.
 	unlinked map[int]int
+	// gone is what the pages deleted since the structure tree was last
+	// pruned had that the tree may name. See unlinked_pages.go.
+	gone *pagesGone
+	// goneWidgets has the form widgets of the pages deleted since the form
+	// was last read (dropGoneFields). goneMu guards taking either record up,
+	// which calls that only read a document do.
+	goneWidgets map[int]bool
+	goneMu      sync.Mutex
 
 	// signaturesRewritten marks a signed document a conversion has changed: the
 	// next save rewrites the file, which its signatures do not cover.
@@ -678,6 +686,8 @@ func (d *Document) sweepUnused() int {
 }
 
 func (d *Document) removeUnused(keepSessionFonts bool) int {
+	d.dropGoneFields()
+	d.pruneStructure()
 	d.unlinkRebuilt()
 	reachable := d.reachableIDs(keepSessionFonts)
 	// Everything not in use goes, what calls have taken out included.

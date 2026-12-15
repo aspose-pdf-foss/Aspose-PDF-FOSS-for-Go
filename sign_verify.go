@@ -122,6 +122,7 @@ type sigFieldRef struct {
 // pairing each field name with its /V signature dictionary.
 func (d *Document) collectSignatureFields() []sigFieldRef {
 	var res []sigFieldRef
+	d.dropGoneFields() // the fields of deleted pages are not the form's
 	acro, ok := resolveRefToDict(d.objects, d.catalog["/AcroForm"])
 	if !ok {
 		return res

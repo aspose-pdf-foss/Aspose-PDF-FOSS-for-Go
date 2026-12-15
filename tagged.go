@@ -90,10 +90,12 @@ type TaggedContent struct {
 	treeRoot  int // /StructTreeRoot object number
 	parentNum int // /ParentTree object number
 
-	// Per-page bookkeeping for the /ParentTree number tree.
-	pages    map[int]*pageStructInfo // page index → info
-	nextSP   int                     // next /StructParents / /StructParent index (shared key space)
-	nextMCID map[int]int             // page index → next MCID
+	// Per-page bookkeeping for the /ParentTree number tree, by page object:
+	// a page's number changes when pages before it are deleted, inserted or
+	// reordered, and its marked-content ids and /StructParents must not.
+	pages    map[*pdfObject]*pageStructInfo
+	nextSP   int                // next /StructParents / /StructParent index (shared key space)
+	nextMCID map[*pdfObject]int // page → next MCID
 	// objRefs holds one entry per annotation associated with the structure
 	// tree via AddObjectReference: the /StructParent index assigned to that
 	// annotation maps directly to a reference to the owning structure
@@ -125,10 +127,13 @@ func (d *Document) TaggedContent() *TaggedContent {
 	if d.catalog == nil {
 		d.catalog = pdfDict{}
 	}
+	// A structure tree the file had is replaced, and is not saved beside
+	// the new one.
+	d.unlink(d.catalog["/StructTreeRoot"], d.catalog["/MarkInfo"])
 	tc := &TaggedContent{
 		doc:      d,
-		pages:    map[int]*pageStructInfo{},
-		nextMCID: map[int]int{},
+		pages:    map[*pdfObject]*pageStructInfo{},
+		nextMCID: map[*pdfObject]int{},
 		objRefs:  map[int]pdfValue{},
 	}
 
@@ -181,7 +186,14 @@ func (tc *TaggedContent) SetLanguage(lang string) {
 // AddChild creates a grouping structure element of type t as a child of e and
 // returns it. Use it for containers (Sect, Table, TR, TD, L, LI, …) that hold
 // other elements rather than wrapping content directly.
+//
+// An element that went with the pages holding all its content (inDocument)
+// gets a child that is not in the document either: tagging content under it
+// is an error.
 func (e *StructElement) AddChild(t StructType) *StructElement {
+	if !e.inDocument() {
+		return &StructElement{tc: e.tc, dict: pdfDict{}}
+	}
 	child := e.newChild(t)
 	child.dict["/K"] = pdfArray{}
 	return child
@@ -203,6 +215,15 @@ func (e *StructElement) newChild(t StructType) *StructElement {
 	id := e.tc.doc.addObject(dict)
 	e.addKidRef(pdfRef{Num: id})
 	return &StructElement{tc: e.tc, objID: id, dict: dict}
+}
+
+// inDocument reports whether the element is still in the structure tree. It
+// is not once every page with its content was deleted and the document saved
+// or cleaned since: an element left with nothing is taken out then
+// (pruneStructure).
+func (e *StructElement) inDocument() bool {
+	_, ok := e.tc.doc.objects[e.objID]
+	return ok
 }
 
 // SetAlt sets alternate text (/Alt) — required on Figure/Formula for PDF/UA.
@@ -250,6 +271,9 @@ func (e *StructElement) AddObjectReference(annot Annotation) error {
 	if _, tagged := base.dict["/StructParent"]; tagged {
 		return fmt.Errorf("AddObjectReference: annotation is already referenced by a structure element")
 	}
+	if !e.inDocument() {
+		return fmt.Errorf("AddObjectReference: %w", errHandleObjectGone("structure element"))
+	}
 	e.addAnnotRef(base.attachedPage.Num, base.objID, base.dict)
 	e.tc.rebuildParentTree()
 	return nil
@@ -285,14 +309,17 @@ func (p *Page) TagContent(parent *StructElement, t StructType, draw func() error
 	if parent == nil {
 		parent = tc.root
 	}
-	pageDict, ok := p.pageObj().Value.(pdfDict)
-	if !ok {
+	if !parent.inDocument() {
+		return nil, fmt.Errorf("TagContent: %w", errHandleObjectGone("structure element"))
+	}
+	pageObj := p.pageObj()
+	if _, ok := pageObj.Value.(pdfDict); !ok {
 		return nil, fmt.Errorf("TagContent: page has no dictionary")
 	}
 
-	info := tc.pageInfo(p.index, pageDict)
-	mcid := tc.nextMCID[p.index]
-	tc.nextMCID[p.index] = mcid + 1
+	info := tc.pageInfo(pageObj)
+	mcid := tc.nextMCID[pageObj]
+	tc.nextMCID[pageObj] = mcid + 1
 
 	if err := p.appendToContentStream([]byte(fmt.Sprintf("%s <</MCID %d>> BDC\n", t, mcid))); err != nil {
 		return nil, err
@@ -308,7 +335,7 @@ func (p *Page) TagContent(parent *StructElement, t StructType, draw func() error
 		"/Type": pdfName("/StructElem"),
 		"/S":    pdfName(string(t)),
 		"/P":    pdfRef{Num: parent.objID},
-		"/Pg":   pdfRef{Num: p.pageObj().Num},
+		"/Pg":   pdfRef{Num: pageObj.Num},
 		"/K":    mcid,
 	}
 	id := doc.addObject(dict)
@@ -319,7 +346,6 @@ func (p *Page) TagContent(parent *StructElement, t StructType, draw func() error
 		info.kids = append(info.kids, pdfNull{})
 	}
 	info.kids[mcid] = pdfRef{Num: id}
-	tc.pages[p.index] = info
 	tc.rebuildParentTree()
 
 	return &StructElement{tc: tc, objID: id, dict: dict}, nil
@@ -327,15 +353,34 @@ func (p *Page) TagContent(parent *StructElement, t StructType, draw func() error
 
 // pageInfo returns the per-page structure bookkeeping, assigning a
 // /StructParents index on first use.
-func (tc *TaggedContent) pageInfo(pageIndex int, pageDict pdfDict) *pageStructInfo {
-	if info, ok := tc.pages[pageIndex]; ok {
+func (tc *TaggedContent) pageInfo(page *pdfObject) *pageStructInfo {
+	if info, ok := tc.pages[page]; ok {
 		return info
 	}
 	info := &pageStructInfo{structParent: tc.nextSP}
 	tc.nextSP++
-	pageDict["/StructParents"] = info.structParent
-	tc.pages[pageIndex] = info
+	if pageDict, ok := page.Value.(pdfDict); ok {
+		pageDict["/StructParents"] = info.structParent
+	}
+	tc.pages[page] = info
 	return info
+}
+
+// forget drops the bookkeeping of the deleted pages and of their
+// annotations, and writes the parent tree without them.
+func (tc *TaggedContent) forget(gone *pagesGone) {
+	for page := range tc.pages {
+		if gone.pages[page.Num] {
+			delete(tc.pages, page)
+			delete(tc.nextMCID, page)
+		}
+	}
+	for key := range tc.objRefs {
+		if gone.keys[key] {
+			delete(tc.objRefs, key)
+		}
+	}
+	tc.rebuildParentTree()
 }
 
 // rebuildParentTree writes the /ParentTree /Nums, keyed by /StructParents (a

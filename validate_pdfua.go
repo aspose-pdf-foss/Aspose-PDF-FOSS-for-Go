@@ -46,6 +46,7 @@ func (r *PDFUAValidationReport) add(rule, msg string) {
 // intent of Aspose.PDF for .NET's Document.Validate(PdfFormat.PDF_UA_1).
 func (d *Document) ValidatePDFUA() *PDFUAValidationReport {
 	defer d.holdDecoded().release()
+	d.pruneStructure() // the elements of deleted pages are not the document's
 	r := &PDFUAValidationReport{Conformant: true}
 	d.uaCheckTagged(r)
 	d.uaCheckLang(r)

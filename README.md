@@ -859,8 +859,10 @@ stays free of network code.
   destination that pointed at it is left pointing at nothing. The same holds for whatever else a
   call removes (`ClearXMP`, `ImageInfo.Remove`, a deleted annotation, a removed attachment, form
   field or bookmark): no `RemoveUnusedObjects` is needed for it to be gone from the saved file.
-  Form fields whose widgets were on a deleted page, and its structure elements in a tagged
-  document, stay; remove such a field with `Form.RemoveField`.
+  A form field shown only on deleted pages goes with them, value included (`Form().Fields()` no
+  longer lists it; a field with widgets on other pages keeps those), and in a tagged document so
+  do the structure elements that stood for the page's content, with their alternate and
+  replacement text. An element with content on a page that stays is kept whole.
 - `Document.AddBlankPage(width, height)`/`Document.AddBlankPageFromFormat(format)` append a blank
   page to the end of an already-open document; `Document.InsertBlankPage(position, width,
   height)`/`Document.InsertBlankPageFromFormat(position, format)` insert one at a specific
