@@ -77,6 +77,11 @@ type renderer struct {
 	// the space it was selected in (fillShadingM, tilingPattern.matrix).
 	patCTM [6]float64
 
+	// stencil counts the cells of uncoloured tiling patterns being painted.
+	// Inside one the colour is the pattern's, and the operators that set a
+	// colour do nothing (colourOperator).
+	stencil int
+
 	gs    gstate
 	stack []gstate
 	fl    *flattener // current path, accumulated in device space
@@ -198,6 +203,9 @@ func (rd *renderer) dmat() [6]float64 { return matMul(rd.gs.ctm, rd.base) }
 
 func (rd *renderer) exec(ops []contentOp) {
 	for _, op := range ops {
+		if rd.stencil > 0 && colourOperator(op.Operator) {
+			continue
+		}
 		o := op.Operands
 		switch op.Operator {
 		// --- graphics state ---
@@ -365,7 +373,7 @@ func (rd *renderer) exec(ops []contentOp) {
 			}
 		case "cs":
 			if len(o) >= 1 {
-				rd.gs.fillTint = rd.tintConverter(rd.namedColorSpace(operandName(o[0])))
+				rd.gs.fillTint = rd.tintConverter(rd.spaceUnderPattern(rd.namedColorSpace(operandName(o[0]))))
 			}
 		case "CS":
 			if len(o) >= 1 {
@@ -505,9 +513,13 @@ func (rd *renderer) setColor(o []pdfValue, stroke bool) {
 			} else {
 				rd.gs.fillPattern = true
 				// Leading numeric operands give an uncolored (PaintType 2)
-				// pattern its colour.
+				// pattern its colour, in the space under the Pattern space.
 				if lead := o[:len(o)-1]; len(lead) > 0 {
-					rd.setFillColor(lead)
+					if rd.gs.fillTint != nil {
+						rd.gs.fillR, rd.gs.fillG, rd.gs.fillB = rd.gs.fillTint(operandFloats(lead))
+					} else {
+						rd.setFillColor(lead)
+					}
 				}
 				rd.setFillPattern(string(name))
 			}
