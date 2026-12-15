@@ -16,33 +16,63 @@ package asposepdf
 // The structure is pruned when what was unlinked is dropped (pruneStructure,
 // before a save).
 
-// pagesGone is what the pages deleted since the structure tree was last
-// pruned had that the tree may name.
+// pagesGone is what the pages and annotations deleted since the structure
+// tree was last pruned had that the tree may name.
 type pagesGone struct {
 	pages  map[int]bool // the page objects
-	annots map[int]bool // their annotations
+	annots map[int]bool // the annotations: the pages' and those deleted by themselves
 	keys   map[int]bool // their /StructParents and /StructParent: keys of the parent tree
 }
 
-// noteGonePage records a deleted page for pruneStructure. A document with no
-// structure tree needs none of it.
-func (d *Document) noteGonePage(page *pdfObject) {
+// goneRecord returns the record pruneStructure works from, or nil for a
+// document with no structure tree, which needs none.
+func (d *Document) goneRecord() *pagesGone {
 	if _, tagged := d.catalog["/StructTreeRoot"]; !tagged {
-		return
+		return nil
 	}
 	if d.gone == nil {
 		d.gone = &pagesGone{pages: map[int]bool{}, annots: map[int]bool{}, keys: map[int]bool{}}
 	}
-	d.gone.pages[page.Num] = true
+	return d.gone
+}
+
+// noteGonePage records a deleted page for pruneStructure.
+func (d *Document) noteGonePage(page *pdfObject) {
+	gone := d.goneRecord()
+	if gone == nil {
+		return
+	}
+	gone.pages[page.Num] = true
 	dict, _ := page.Value.(pdfDict)
 	d.eachStructKey(dict, func(annot, key int, isKey bool) {
 		if annot != 0 {
-			d.gone.annots[annot] = true
+			gone.annots[annot] = true
 		}
 		if isKey {
-			d.gone.keys[key] = true
+			gone.keys[key] = true
 		}
 	})
+}
+
+// dropAnnotation deletes the object of an annotation or a form field that a
+// call took off its page, with what only it used: its appearance streams,
+// the file it attached. In a tagged document it is recorded for
+// pruneStructure: an element may refer to it, and the parent tree has an
+// entry under its key.
+func (d *Document) dropAnnotation(num int) {
+	obj, ok := d.objects[num]
+	if !ok {
+		return
+	}
+	if gone := d.goneRecord(); gone != nil {
+		gone.annots[num] = true
+		dict, _ := obj.Value.(pdfDict)
+		if key, ok := resolveRef(d.objects, dict["/StructParent"]).(int); ok {
+			gone.keys[key] = true
+		}
+	}
+	d.unlink(obj.Value)
+	delete(d.objects, num)
 }
 
 // eachStructKey calls fn for the page's key of the parent tree (annot 0) and

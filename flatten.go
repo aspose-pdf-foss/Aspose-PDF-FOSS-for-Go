@@ -77,12 +77,13 @@ func (f *Form) Flatten() error {
 			continue
 		}
 		if arr, ok := resolveRefToArray(f.doc.objects, pageDict["/Annots"]); ok {
-			pageDict["/Annots"] = spliceRefs(arr, targetIDs)
+			f.doc.setEntry(pageDict, "/Annots", spliceRefs(arr, targetIDs))
 		}
 	}
 	for id := range targetIDs {
-		delete(f.doc.objects, id)
+		f.doc.dropAnnotation(id)
 	}
+	f.doc.unlink(f.doc.catalog["/AcroForm"])
 	delete(f.doc.catalog, "/AcroForm")
 	f.root = nil
 	f.leaves = nil
@@ -142,7 +143,7 @@ func (b *fieldBase) Flatten() error {
 	// Remove just this field from /AcroForm/Fields and from page /Annots.
 	if root, ok := resolveRefToDict(d.objects, d.catalog["/AcroForm"]); ok {
 		if arr, ok := resolveRefToArray(d.objects, root["/Fields"]); ok {
-			root["/Fields"] = spliceRefs(arr, ids)
+			d.setEntry(root, "/Fields", spliceRefs(arr, ids))
 		}
 	}
 	for _, pageObj := range d.pages {
@@ -151,11 +152,11 @@ func (b *fieldBase) Flatten() error {
 			continue
 		}
 		if arr, ok := resolveRefToArray(d.objects, pageDict["/Annots"]); ok {
-			pageDict["/Annots"] = spliceRefs(arr, ids)
+			d.setEntry(pageDict, "/Annots", spliceRefs(arr, ids))
 		}
 	}
 	for id := range ids {
-		delete(d.objects, id)
+		d.dropAnnotation(id)
 	}
 	b.node = nil
 	return nil
@@ -193,7 +194,7 @@ func (b *annotationBase) Flatten() error {
 		return err
 	}
 	removeAnnotFromPage(b.doc.objects, b.attachedPage, b.objID)
-	delete(b.doc.objects, b.objID)
+	b.doc.dropAnnotation(b.objID)
 	b.objID = 0
 	b.attachedPage = nil
 	return nil
