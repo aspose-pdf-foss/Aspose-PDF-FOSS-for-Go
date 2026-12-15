@@ -110,6 +110,10 @@ func redactAnnotationAppearances(p *Page, regions []QuadPoint, pageResources pdf
 			// in an unusual file) /AP dict — written back onto only THIS
 			// annotation.
 			base.dict["/AP"] = freshAP
+			if m := budget.marksOf(); m != nil && m.appearanceChanged(objects, freshAP) {
+				m.object(objects, base.objID, base.dict, nil)
+				m.touch(m.cur)
+			}
 		}
 	}
 	return nil
@@ -267,6 +271,11 @@ func redactOneAnnotationAppearance(doc *Document, st *pdfStream, rect [4]float64
 	if !changed {
 		return nil, false, nil
 	}
+	marks := budget.marksOf()
+	ch := marks.formChanges(objects, st, pageResources, newData, newResources)
+	if ch.data != nil {
+		newData = ch.data
+	}
 
 	newID := doc.nextID
 	doc.nextID++
@@ -286,6 +295,10 @@ func redactOneAnnotationAppearance(doc *Document, st *pdfStream, rect [4]float64
 		Decoded: true,
 	}}
 	budget.storeClone(key, newID)
+	if marks != nil {
+		// An appearance stream is no object of the structure; the annotation is.
+		marks.clone(objects, newID, 0, st, ch.ids, ch.touched)
+	}
 
 	return pdfRef{Num: newID}, true, nil
 }

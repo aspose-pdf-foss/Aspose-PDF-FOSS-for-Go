@@ -928,7 +928,12 @@ stays free of network code.
   `Redact` annotation's `/QuadPoints`; `ValidateRedactions()` is a recommended pre-flight
   parseability check. An annotation lying wholly under the redaction is deleted with its pop-up
   and replies, and a form field all of whose widgets are under it loses its value; one covered
-  only in part keeps its data (what it draws under the redaction is removed). `NewJavaScriptAction` carries a documented security warning — embedded
+  only in part keeps its data (what it draws under the redaction is removed). The text a document
+  carries for redacted content goes with it: a structure element of a tagged document whose
+  content was redacted, and every element above it, loses `/ActualText`, `/Alt`, `/E` and `/T`,
+  and marked content loses the first three from its property list; an element that names a page
+  but no content on it, or content that draws nothing, loses them when its page lost anything.
+  `NewJavaScriptAction` carries a documented security warning — embedded
   JavaScript executes in the recipient's viewer.
 
 ### Stamps
