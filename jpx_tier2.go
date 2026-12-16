@@ -62,43 +62,20 @@ type jpxPacket struct {
 	codeblocks  []*jpxCodeblock
 }
 
-func jpxCalcTileGrids(ctx *jpxContext) {
-	siz := ctx.SIZ
-	numXtiles := int(math.Ceil(float64(siz.Xsiz-siz.XTOsiz) / float64(siz.XTsiz)))
-	numYtiles := int(math.Ceil(float64(siz.Ysiz-siz.YTOsiz) / float64(siz.YTsiz)))
-	for q := 0; q < numYtiles; q++ {
-		for p := 0; p < numXtiles; p++ {
-			ctx.tiles = append(ctx.tiles, &jpxTile{index: len(ctx.tiles)})
-		}
-	}
-	for i := 0; i < siz.Csiz; i++ {
-		comp := ctx.components[i]
-		for j := range ctx.tiles {
-			tile := ctx.tiles[j]
-			p := j % numXtiles
-			qy := j / numXtiles
-			tx0 := maxI(siz.XTOsiz+p*siz.XTsiz, siz.XOsiz)
-			ty0 := maxI(siz.YTOsiz+qy*siz.YTsiz, siz.YOsiz)
-			tx1 := minI(siz.XTOsiz+(p+1)*siz.XTsiz, siz.Xsiz)
-			ty1 := minI(siz.YTOsiz+(qy+1)*siz.YTsiz, siz.Ysiz)
-			tc := &jpxTileComp{
-				tcx0: ceilDivJ(tx0, comp.XRsiz), tcy0: ceilDivJ(ty0, comp.YRsiz),
-				tcx1: ceilDivJ(tx1, comp.XRsiz), tcy1: ceilDivJ(ty1, comp.YRsiz),
-			}
-			tc.width = tc.tcx1 - tc.tcx0
-			tc.height = tc.tcy1 - tc.tcy0
-			for len(tile.components) <= i {
-				tile.components = append(tile.components, nil)
-			}
-			tile.components[i] = tc
-		}
-	}
-}
-
+// jpxInitializeTile lays out the components of a tile and gives each its coding
+// style. Only a tile the codestream has data for is laid out.
 func jpxInitializeTile(ctx *jpxContext, tileIndex int) {
 	tile := ctx.tiles[tileIndex]
-	for c := 0; c < ctx.SIZ.Csiz; c++ {
-		comp := tile.components[c]
+	x0, y0, x1, y1 := ctx.SIZ.tileArea(tileIndex)
+	tile.components = make([]*jpxTileComp, ctx.SIZ.Csiz)
+	for c, of := range ctx.components {
+		comp := &jpxTileComp{
+			tcx0: ceilDivJ(x0, of.XRsiz), tcy0: ceilDivJ(y0, of.YRsiz),
+			tcx1: ceilDivJ(x1, of.XRsiz), tcy1: ceilDivJ(y1, of.YRsiz),
+		}
+		comp.width = comp.tcx1 - comp.tcx0
+		comp.height = comp.tcy1 - comp.tcy0
+		tile.components[c] = comp
 		if c < len(tile.QCC) && tile.QCC[c] != nil {
 			comp.quant = tile.QCC[c]
 		} else {
@@ -182,8 +159,10 @@ func jpxBuildCodeblocks(sb *jpxSubband, d jpxBlocksDim) {
 			cb.tby0_ = maxI(sb.tby0, cb.tby0)
 			cb.tbx1_ = minI(sb.tbx1, cb.tbx1)
 			cb.tby1_ = minI(sb.tby1, cb.tby1)
-			pi := floorDivI(cb.tbx0_-sb.tbx0, pp.precinctWidthInSubband)
-			pj := floorDivI(cb.tby0_-sb.tby0, pp.precinctHeightInSubband)
+			// Precincts are counted from the origin of the reference grid, not
+			// from the corner of the tile.
+			pi := floorDivI(cb.tbx0_, pp.precinctWidthInSubband) - floorDivI(sb.resolution.trx0, pp.precinctWidth)
+			pj := floorDivI(cb.tby0_, pp.precinctHeightInSubband) - floorDivI(sb.resolution.try0, pp.precinctHeight)
 			precinctNumber := pi + pj*pp.numprecinctswide
 			cb.precinctNumber = precinctNumber
 			if cb.tbx1_ <= cb.tbx0_ || cb.tby1_ <= cb.tby0_ {

@@ -12,9 +12,9 @@ import (
 // faithful pure-Go port of the pdf.js JpxImage decoder: codestream parsing,
 // tier-2 packet parsing with tag trees, tier-1 EBCOT (sharing the MQ arithmetic
 // decoder with JBIG2, jbig2_mq.go), inverse 5/3 / 9/7 wavelet transforms and the
-// RCT/ICT colour transform. Epic pdf-go-8ju. Supported subset: scalar
-// quantization, standard (non-bypass) code-blocks, all five progression orders;
-// not supported: arithmetic-coding bypass / per-pass termination / vertically
+// RCT/ICT colour transform. Epic pdf-go-8ju. Supported subset: any tile grid,
+// scalar quantization, standard (non-bypass) code-blocks, LRCP and RLCP
+// progressions (the other three are read as LRCP); not supported: arithmetic-coding bypass / per-pass termination / vertically
 // causal / predictable termination (these set jpxErr).
 
 // --- parsed codestream structures (mirroring pdf.js context) ---
@@ -73,6 +73,7 @@ type jpxContext struct {
 
 type jpxTile struct {
 	index      int
+	started    bool // its first tile-part was read
 	dataEnd    int
 	partIndex  int
 	partsCount int
@@ -94,7 +95,7 @@ type jpxTileComp struct {
 	quant                  *jpxQuant
 }
 
-// jpxImageOut is the final transformed tile (RGB-ish interleaved bytes).
+// jpxImageOut is the final image, all tiles in place (RGB-ish interleaved bytes).
 type jpxImageOut struct {
 	width, height, components int
 	items                     []byte
@@ -102,8 +103,8 @@ type jpxImageOut struct {
 
 var jpxErr = fmt.Errorf("jpx: unsupported codestream feature")
 
-// jpxDecode decodes a /JPXDecode stream into interleaved 8-bit samples and the
-// component count.
+// jpxDecode decodes a /JPXDecode stream into interleaved 8-bit samples, the
+// component count and the size of the image: always w*h*comps samples.
 func jpxDecode(data []byte) (pixels []byte, comps int, w int, h int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -114,13 +115,11 @@ func jpxDecode(data []byte) (pixels []byte, comps int, w int, h int, err error) 
 	if cs == nil {
 		return nil, 0, 0, 0, fmt.Errorf("jpx: no codestream")
 	}
-	ctx, out, e := jpxParseCodestream(cs)
+	out, e := jpxParseCodestream(cs)
 	if e != nil {
 		return nil, 0, 0, 0, e
 	}
-	width := ctx.SIZ.Xsiz - ctx.SIZ.XOsiz
-	height := ctx.SIZ.Ysiz - ctx.SIZ.YOsiz
-	return out.items, out.components, width, height, nil
+	return out.items, out.components, out.width, out.height, nil
 }
 
 // jpxParseBoxes extracts the contiguous codestream (jp2c) from a JP2-boxed file,
@@ -171,7 +170,7 @@ func ru32(b []byte, p int) int { return int(int32(binary.BigEndian.Uint32(b[p:])
 
 // jpxParseCodestream walks the codestream markers, builds the context, decodes
 // the tile packets and returns the colour-transformed result.
-func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
+func jpxParseCodestream(data []byte) (*jpxImageOut, error) {
 	ctx := &jpxContext{}
 	pos := 0
 	end := len(data)
@@ -182,8 +181,12 @@ func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
 		switch code {
 		case 0xff4f: // SOC
 			ctx.mainHeader = true
-		case 0xffd9: // EOC
+		case 0xffd9: // EOC: some files have more bytes after it
+			return jpxTransformComponents(ctx)
 		case 0xff51: // SIZ
+			if ctx.tiles != nil {
+				return nil, fmt.Errorf("jpx: second SIZ marker at %d", pos-2)
+			}
 			length = ru16(data, pos)
 			siz := jpxSIZ{
 				Xsiz: ru32(data, pos+4), Ysiz: ru32(data, pos+8),
@@ -191,6 +194,9 @@ func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
 				XTsiz: ru32(data, pos+20), YTsiz: ru32(data, pos+24),
 				XTOsiz: ru32(data, pos+28), YTOsiz: ru32(data, pos+32),
 				Csiz: ru16(data, pos+36),
+			}
+			if err := siz.check(); err != nil {
+				return nil, err
 			}
 			ctx.SIZ = siz
 			j := pos + 38
@@ -201,10 +207,16 @@ func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
 					XRsiz:     int(data[j+1]), YRsiz: int(data[j+2]),
 				}
 				j += 3
+				if c.XRsiz == 0 || c.YRsiz == 0 {
+					return nil, fmt.Errorf("jpx: component %d has no sampling step", i)
+				}
 				jpxCalcCompDims(c, &siz)
 				ctx.components = append(ctx.components, c)
 			}
-			jpxCalcTileGrids(ctx)
+			ctx.tiles = make([]*jpxTile, siz.tilesWide()*siz.tilesHigh())
+			for i := range ctx.tiles {
+				ctx.tiles[i] = &jpxTile{index: i}
+			}
 			ctx.QCC = nil
 			ctx.COC = nil
 		case 0xff5c: // QCD
@@ -236,7 +248,7 @@ func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
 			length = ru16(data, pos)
 			cod, e := jpxReadCOD(data, pos+2, pos+length)
 			if e != nil {
-				return nil, nil, e
+				return nil, e
 			}
 			if ctx.mainHeader {
 				ctx.COD = cod
@@ -247,9 +259,22 @@ func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
 			length = ru16(data, pos)
 			t := &jpxTile{
 				index:      ru16(data, pos+2),
-				dataEnd:    ru32(data, pos+4) + pos - 2,
 				partIndex:  int(data[pos+8]),
 				partsCount: int(data[pos+9]),
+			}
+			// The length counts from the SOT marker; 0 is the last tile-part,
+			// up to the end of the data. Taken as a length, 0 sent the parser
+			// back to this marker for ever.
+			switch psot := ru32(data, pos+4); {
+			case psot == 0:
+				t.dataEnd = end
+				if end-pos >= 2 && ru16(data, end-2) == 0xffd9 {
+					t.dataEnd = end - 2
+				}
+			case psot < 0 || psot > end-(pos-2):
+				t.dataEnd = end
+			default:
+				t.dataEnd = psot + pos - 2
 			}
 			ctx.mainHeader = false
 			if t.partIndex == 0 {
@@ -263,21 +288,66 @@ func jpxParseCodestream(data []byte) (*jpxContext, *jpxImageOut, error) {
 			ctx.currentTile.partIndex = t.partIndex
 		case 0xff93: // SOD
 			tile := ctx.currentTile
+			if tile.dataEnd < pos {
+				return nil, fmt.Errorf("jpx: tile-part ends before its data at %d", pos-2)
+			}
+			length = tile.dataEnd - pos
 			if tile.partIndex == 0 {
+				if tile.started {
+					break // a second beginning of the same tile
+				}
+				tile.started = true
 				jpxInitializeTile(ctx, tile.index)
 				jpxBuildPackets(ctx)
 			}
-			length = tile.dataEnd - pos
 			jpxParseTilePackets(ctx, data, pos, length)
 		case 0xff53, 0xff55, 0xff57, 0xff58, 0xff64, 0xff5e, 0xff5f, 0xff60, 0xff61, 0xff63: // COC/TLM/PLM/PPM/COM/RGN/POC/PPT/PLT/CRG: skip
 			length = ru16(data, pos)
 		default:
-			return nil, nil, fmt.Errorf("jpx: unknown marker %04x at %d", code, pos-2)
+			return nil, fmt.Errorf("jpx: unknown marker %04x at %d", code, pos-2)
 		}
 		pos += length
 	}
-	out := jpxTransformComponents(ctx)
-	return ctx, out, nil
+	return jpxTransformComponents(ctx)
+}
+
+// maxJPXTiles is the most tiles a codestream can have: a tile-part names its
+// tile in 16 bits.
+const maxJPXTiles = 65535
+
+// check refuses an image that has no area, is over the limit of decoded pixels
+// (four components at maxImagePixels), or whose tile grid does not cover it.
+func (siz *jpxSIZ) check() error {
+	w, h := siz.Xsiz-siz.XOsiz, siz.Ysiz-siz.YOsiz
+	if w <= 0 || h <= 0 || siz.Csiz == 0 {
+		return fmt.Errorf("jpx: image of %dx%d pixels, %d components", w, h, siz.Csiz)
+	}
+	if imageTooLarge(w, h) || int64(w)*int64(h)*int64(siz.Csiz) > 4*int64(maxImagePixels) {
+		return fmt.Errorf("jpx: image of %dx%d pixels, %d components is over the limit", w, h, siz.Csiz)
+	}
+	if siz.XTOsiz < 0 || siz.YTOsiz < 0 ||
+		siz.XTOsiz > siz.XOsiz || siz.YTOsiz > siz.YOsiz ||
+		siz.XOsiz-siz.XTOsiz >= siz.XTsiz || siz.YOsiz-siz.YTOsiz >= siz.YTsiz {
+		return fmt.Errorf("jpx: the tile grid does not cover the image")
+	}
+	if int64(siz.tilesWide())*int64(siz.tilesHigh()) > maxJPXTiles {
+		return fmt.Errorf("jpx: %dx%d tiles", siz.tilesWide(), siz.tilesHigh())
+	}
+	return nil
+}
+
+func (siz *jpxSIZ) tilesWide() int { return (siz.Xsiz-siz.XTOsiz-1)/siz.XTsiz + 1 }
+func (siz *jpxSIZ) tilesHigh() int { return (siz.Ysiz-siz.YTOsiz-1)/siz.YTsiz + 1 }
+
+// tileArea is the part of the image tile i covers, on the reference grid.
+func (siz *jpxSIZ) tileArea(i int) (x0, y0, x1, y1 int) {
+	side := func(n, origin, size, from, to int) (int, int) {
+		start := int64(origin) + int64(n)*int64(size)
+		return int(max(start, int64(from))), int(min(start+int64(size), int64(to)))
+	}
+	x0, x1 = side(i%siz.tilesWide(), siz.XTOsiz, siz.XTsiz, siz.XOsiz, siz.Xsiz)
+	y0, y1 = side(i/siz.tilesWide(), siz.YTOsiz, siz.YTsiz, siz.YOsiz, siz.Ysiz)
+	return x0, y0, x1, y1
 }
 
 func jpxSetAt[T any](s []T, i int, v T) []T {
