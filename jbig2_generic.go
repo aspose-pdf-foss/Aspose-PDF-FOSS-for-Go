@@ -7,8 +7,8 @@ import "sort"
 // jbig2Bitmap is a height×width bilevel image, one byte per pixel (0 or 1).
 type jbig2Bitmap [][]byte
 
-// newJBIG2Bitmap is a bitmap charged to no work (jbig2Work.bitmap).
-func newJBIG2Bitmap(w, h int) jbig2Bitmap { return (*jbig2Work)(nil).bitmap(w, h) }
+// newJBIG2Bitmap is a bitmap charged to no work (codecWork.bitmap).
+func newJBIG2Bitmap(w, h int) jbig2Bitmap { return (*codecWork)(nil).bitmap(w, h) }
 
 // jbig2Point is a template pixel offset relative to the pixel being decoded.
 type jbig2Point struct{ x, y int }
@@ -31,7 +31,7 @@ var reusedContexts = [4]int{0x9b25, 0x0795, 0x00e5, 0x0195}
 // §6.2) into a bilevel bitmap. at holds the adaptive template pixels; prediction
 // enables TPGDON typical-prediction; skip, when non-nil, marks pixels forced to
 // 0. cx is the shared GB context array (size 1<<16).
-func decodeGenericBitmap(wk *jbig2Work, width, height, templateIndex int, prediction bool, skip jbig2Bitmap, at []jbig2Point, dec *mqDecoder, cx []byte) jbig2Bitmap {
+func decodeGenericBitmap(wk *codecWork, width, height, templateIndex int, prediction bool, skip jbig2Bitmap, at []jbig2Point, dec *mqDecoder, cx []byte) jbig2Bitmap {
 	bitmap := wk.bitmap(width, height)
 	if len(bitmap) != height {
 		return bitmap // size rejected (degenerate or too large)

@@ -2,10 +2,7 @@
 
 package asposepdf
 
-import (
-	"bytes"
-	"image"
-)
+import ()
 
 // ConvertToGrayscale converts the document to grayscale in place: every
 // device colour set in a content stream (text, vector graphics), every raster
@@ -268,7 +265,7 @@ func (cv *grayConverter) convertImage(info *ImageInfo) {
 	if err != nil {
 		return
 	}
-	decoded, _, err := image.Decode(bytes.NewReader(img.Data))
+	decoded, err := decodeExtracted(img)
 	if err != nil {
 		return
 	}

@@ -31,7 +31,7 @@ type textRegionParams struct {
 // arithmetic, non-refinement path: it walks strips of symbol instances, reading
 // each instance's strip-T offset (IADT/IAIT), S position (IAFS/IADS) and symbol
 // id (IAID), and blits the referenced symbol bitmap onto the region.
-func (dec *mqDecoder) decodeTextRegion(wk *jbig2Work, ctx *jbig2Ctx, symbols []jbig2Bitmap, p textRegionParams) jbig2Bitmap {
+func (dec *mqDecoder) decodeTextRegion(wk *codecWork, ctx *jbig2Ctx, symbols []jbig2Bitmap, p textRegionParams) jbig2Bitmap {
 	bitmap := wk.bitmap(p.width, p.height)
 	if len(bitmap) != p.height || p.width <= 0 {
 		return bitmap // size rejected

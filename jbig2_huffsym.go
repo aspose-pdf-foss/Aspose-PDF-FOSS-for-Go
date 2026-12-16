@@ -37,7 +37,7 @@ func pickTable(sel int, stdByFlag map[int]int, custom *customTables) *huffTable 
 	return jbig2StdTables[1] // defensive fallback
 }
 
-func decodeHuffSymbolDict(wk *jbig2Work, r *jbig2Reader, dhTable, dwTable, bmTable, exTable *huffTable, input []jbig2Bitmap, numNew, numEx int) []jbig2Bitmap {
+func decodeHuffSymbolDict(wk *codecWork, r *jbig2Reader, dhTable, dwTable, bmTable, exTable *huffTable, input []jbig2Bitmap, numNew, numEx int) []jbig2Bitmap {
 	// As in decodeSymbolDict: the list of new symbols grows as they are read.
 	var newSyms []jbig2Bitmap
 	hcHeight := 0

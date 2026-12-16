@@ -44,7 +44,7 @@ type jbig2State struct {
 
 	// work is what decoding the stream may still take (jbig2_work.go), and
 	// over tells, of the state a globals stream left, that it took more.
-	work *jbig2Work
+	work *codecWork
 	over bool
 }
 
@@ -83,7 +83,7 @@ func (st *jbig2State) tableOf(seg uint32) (*huffTable, bool) {
 // returns the state they leave, nil when there are none or they cannot be
 // read. A state that took more than wk is marked over, and an image naming it
 // is not decoded.
-func jbig2GlobalsState(globals []byte, wk *jbig2Work) *jbig2State {
+func jbig2GlobalsState(globals []byte, wk *codecWork) *jbig2State {
 	if len(globals) == 0 {
 		return nil
 	}
@@ -135,12 +135,12 @@ func (b jbig2Bitmap) cost() int {
 // for none), which it does not change, within what an image of its size may
 // take.
 func jbig2Decode(stream []byte, globals *jbig2State, width, height int) ([]byte, error) {
-	return jbig2DecodeWithin(&jbig2Work{left: jbig2WorkLimit(width, height)}, stream, globals, width, height)
+	return jbig2DecodeWithin(&codecWork{left: jbig2WorkLimit(width, height)}, stream, globals, width, height)
 }
 
 // jbig2DecodeWithin is jbig2Decode within wk. A stream that takes more is not
 // decoded: the page as far as it got is not the image.
-func jbig2DecodeWithin(wk *jbig2Work, stream []byte, globals *jbig2State, width, height int) ([]byte, error) {
+func jbig2DecodeWithin(wk *codecWork, stream []byte, globals *jbig2State, width, height int) ([]byte, error) {
 	if globals != nil && globals.over {
 		return nil, errDecodedTooLarge
 	}
@@ -187,7 +187,7 @@ func jbig2DecodeImage(objects map[int]*pdfObject, stream *pdfStream, width, heig
 		var ok bool
 		globals, ok = madeOnce(g, "jbig2globals", func() (*jbig2State, int, int) {
 			data := decodedStreamData(g)
-			wk := jbig2WorkFor(g, jbig2GlobalsLimit(len(data)))
+			wk := codecWorkFor(g, jbig2GlobalsLimit(len(data)))
 			st := jbig2GlobalsState(data, wk)
 			wk.settle(g)
 			return st, st.cost(), st.cost() + len(data)
@@ -196,7 +196,7 @@ func jbig2DecodeImage(objects map[int]*pdfObject, stream *pdfStream, width, heig
 			return nil, errRepeatedWork
 		}
 	}
-	wk := jbig2WorkFor(stream, jbig2WorkLimit(width, height))
+	wk := codecWorkFor(stream, jbig2WorkLimit(width, height))
 	out, err := jbig2DecodeWithin(wk, stream.Data, globals, width, height)
 	wk.settle(stream)
 	if notDecodedForLimit(err) {

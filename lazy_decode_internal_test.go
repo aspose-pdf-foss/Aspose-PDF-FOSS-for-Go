@@ -83,7 +83,7 @@ func TestStreamLeftEncodedDecodedOncePerCall(t *testing.T) {
 	text := func(d *Document) { _, _ = d.ExtractText() }
 	// What a call takes of its allowance beside decoding the stream: the page
 	// of each JBIG2 image, 8 rows of 8 (jbig2_work.go).
-	more := map[string]int{"JBIG2 globals of several images": n * 8 * (jbig2RowCost + 8) / jbig2WorkShare}
+	more := map[string]int{"JBIG2 globals of several images": n * 8 * (jbig2RowCost + 8) / codecWorkShare}
 	for _, c := range []struct {
 		name string
 		objs []string

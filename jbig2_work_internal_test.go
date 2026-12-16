@@ -396,7 +396,7 @@ func TestJBIG2PatternsNeedTheirCollectiveBitmap(t *testing.T) {
 // from the dictionaries a segment names, once for each time it names one, and
 // a blit the pixels it draws.
 func TestJBIG2WorkCharges(t *testing.T) {
-	wk := &jbig2Work{left: 1000}
+	wk := &codecWork{left: 1000}
 	if b := wk.bitmap(10, 10); len(b) != 10 || len(b[0]) != 10 || wk.left != 1000-10*(jbig2RowCost+10) {
 		t.Errorf("bitmap of 10 by 10: %d rows, %d left", len(b), wk.left)
 	}
@@ -407,34 +407,34 @@ func TestJBIG2WorkCharges(t *testing.T) {
 		t.Error("work taken after it ran out")
 	}
 	for _, c := range []struct{ w, h int }{{0, 5}, {5, 0}, {-1, 5}, {1<<16 + 1, 1}, {1, 1<<16 + 1}, {1 << 16, 1 << 16}} {
-		wk := &jbig2Work{left: 1 << 30}
+		wk := &codecWork{left: 1 << 30}
 		if b := wk.bitmap(c.w, c.h); len(b) != 0 || wk.left != 1<<30 || wk.spent() {
 			t.Errorf("bitmap of %d by %d: %d rows, %d taken", c.w, c.h, len(b), 1<<30-wk.left)
 		}
 	}
-	if b := (*jbig2Work)(nil).bitmap(3, 2); len(b) != 2 || len(b[1]) != 3 {
+	if b := (*codecWork)(nil).bitmap(3, 2); len(b) != 2 || len(b[1]) != 3 {
 		t.Errorf("bitmap with no limit: %v", b)
 	}
 
 	st := newJBIG2State()
 	st.symbols[1] = make([]jbig2Bitmap, 10)
-	st.work = &jbig2Work{left: 25 * jbig2RowCost}
+	st.work = &codecWork{left: 25 * jbig2RowCost}
 	if got := st.gatherInputSymbols([]uint32{1, 1, 1}); len(got) != 20 || !st.work.spent() {
 		t.Errorf("%d symbols gathered with room for 25, spent %v", len(got), st.work.spent())
 	}
 
 	// The table of a text region's symbol IDs has a line a symbol.
-	wk = &jbig2Work{left: 1000*jbig2LineCost - 1}
+	wk = &codecWork{left: 1000*jbig2LineCost - 1}
 	if table := buildSymbolIDTable(wk, newJBIG2Reader(make([]byte, 64), 0), 1000); len(table.lines) != 0 || !wk.spent() {
 		t.Errorf("table of 1,000 symbol IDs with room for 999: %d lines, spent %v", len(table.lines), wk.spent())
 	}
-	wk = &jbig2Work{left: 1000 * jbig2LineCost}
+	wk = &codecWork{left: 1000 * jbig2LineCost}
 	if table := buildSymbolIDTable(wk, newJBIG2Reader(make([]byte, 64), 0), 1000); len(table.lines) != 1000 || wk.left != 0 {
 		t.Errorf("table of 1,000 symbol IDs with room for them: %d lines, %d left", len(table.lines), wk.left)
 	}
 
 	dst, src := newJBIG2Bitmap(8, 8), jbig2Picture("###", "###")
-	wk = &jbig2Work{left: 100}
+	wk = &codecWork{left: 100}
 	wk.blit(dst, src, 6, 7, 0) // one row of two pixels falls on dst
 	if wk.left != 100-1*(2+1) || dst[7][6] != 1 || dst[7][7] != 1 {
 		t.Errorf("blit at the corner: %d left, row %v", wk.left, dst[7])
@@ -539,7 +539,7 @@ func TestJBIG2BlitDrawsTheOverlap(t *testing.T) {
 		for r := range got {
 			copy(want[r], got[r])
 		}
-		wk := &jbig2Work{left: 1 << 30}
+		wk := &codecWork{left: 1 << 30}
 		wk.blit(got, src, x, y, op)
 		// What is charged: a step for each pixel of src that falls on dst
 		// and one for each of its rows that does. Placed that far off, none.
@@ -736,7 +736,7 @@ func TestJBIG2WorkIsChargedToTheCall(t *testing.T) {
 		t.Fatalf("image in a call: %x, %v; want %x", got, err, want)
 	}
 	// The page, the region and what is drawn of it: 8 rows of 8 each.
-	if took, most := start-l.left, 3*8*(jbig2RowCost+8)/jbig2WorkShare+1; took <= 0 || took > most {
+	if took, most := start-l.left, 3*8*(jbig2RowCost+8)/codecWorkShare+1; took <= 0 || took > most {
 		t.Errorf("a picture of 8 by 8 took %d of the allowance, want 1 to %d", took, most)
 	}
 
@@ -745,7 +745,7 @@ func TestJBIG2WorkIsChargedToTheCall(t *testing.T) {
 		t.Fatalf("two symbols of 1,000 by 1,000: %v", err)
 	}
 	heavyTook := start - l.left
-	if least := 2 * 1000 * 1000 / jbig2WorkShare; heavyTook < least {
+	if least := 2 * 1000 * 1000 / codecWorkShare; heavyTook < least {
 		t.Errorf("two symbols of 1,000 by 1,000 took %d of the allowance, want %d at least", heavyTook, least)
 	}
 
@@ -776,14 +776,14 @@ func TestJBIG2GlobalsPastTheLimit(t *testing.T) {
 	picture := jbig2Stream(jbig2Page8, jbig2SegmentOf(1, 38, nil, jbig2Generic(8, 8, 0, 0, jbig2Coded(jbig2Picture("#......."))))) // one row coded, the rest as it comes
 	globals := jbig2SegmentOf(9, 0, nil, jbig2WhiteSymbols(40, 4000))
 
-	st := jbig2GlobalsState(globals, &jbig2Work{left: jbig2GlobalsLimit(len(globals))})
+	st := jbig2GlobalsState(globals, &codecWork{left: jbig2GlobalsLimit(len(globals))})
 	if st == nil || !st.over {
 		t.Fatal("globals of forty symbols 4,000 by 4,000 are within the limit")
 	}
 	if _, err := jbig2Decode(picture, st, 8, 8); !errors.Is(err, errDecodedTooLarge) {
 		t.Errorf("image over globals past the limit: %v", err)
 	}
-	if ok := jbig2GlobalsState(jbig2Page8, &jbig2Work{left: jbig2GlobalsLimit(len(jbig2Page8))}); ok == nil || ok.over {
+	if ok := jbig2GlobalsState(jbig2Page8, &codecWork{left: jbig2GlobalsLimit(len(jbig2Page8))}); ok == nil || ok.over {
 		t.Error("globals of a page are past the limit")
 	}
 

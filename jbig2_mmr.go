@@ -6,7 +6,7 @@ package asposepdf
 // (ccitt.go). JBIG2 uses the convention that a 1 bit is foreground (black), which
 // is exactly CCITT's /BlackIs1 mode, so the decoded packed rows map straight onto
 // a jbig2Bitmap.
-func jbig2MMRDecode(wk *jbig2Work, data []byte, width, height int) jbig2Bitmap {
+func jbig2MMRDecode(wk *codecWork, data []byte, width, height int) jbig2Bitmap {
 	bm := wk.bitmap(width, height)
 	if len(bm) != height || width <= 0 {
 		return bm

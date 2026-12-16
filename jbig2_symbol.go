@@ -61,7 +61,7 @@ type symbolDictParams struct {
 // refining a previously-decoded symbol (REFAGGNINST==1) or by an aggregate text
 // region (REFAGGNINST>1). An export run-length list (IAEX) then selects which
 // input+new symbols this dictionary exports.
-func (dec *mqDecoder) decodeSymbolDict(wk *jbig2Work, ctx *jbig2Ctx, p symbolDictParams, inputSymbols []jbig2Bitmap) []jbig2Bitmap {
+func (dec *mqDecoder) decodeSymbolDict(wk *codecWork, ctx *jbig2Ctx, p symbolDictParams, inputSymbols []jbig2Bitmap) []jbig2Bitmap {
 	numNew, numEx := p.numNew, p.numEx
 	// The count of new symbols is the segment's: the list grows as they are
 	// decoded, each charged its place in it.
@@ -135,7 +135,7 @@ func jbig2Exported(all []jbig2Bitmap, flags []bool, numEx int) []jbig2Bitmap {
 // decodeRefAggSymbol decodes one symbol in a refinement/aggregate dictionary
 // (SDREFAGG): REFAGGNINST==1 refines a single referenced symbol; >1 aggregates
 // several via a refining text region (ITU-T T.88 §6.5.8.2).
-func (dec *mqDecoder) decodeRefAggSymbol(wk *jbig2Work, ctx *jbig2Ctx, p symbolDictParams, width, height int, input, newSyms []jbig2Bitmap) jbig2Bitmap {
+func (dec *mqDecoder) decodeRefAggSymbol(wk *codecWork, ctx *jbig2Ctx, p symbolDictParams, width, height int, input, newSyms []jbig2Bitmap) jbig2Bitmap {
 	nInst, _ := dec.decodeInt(ctx.iaai)
 	if nInst == 1 {
 		id := dec.decodeIAID(ctx.iaid, p.symCodeLen)

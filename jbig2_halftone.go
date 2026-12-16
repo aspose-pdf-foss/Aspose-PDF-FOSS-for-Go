@@ -199,7 +199,7 @@ func (st *jbig2State) decodeGrayscale(d []byte, off, hgw, hgh, bpp int, hmmr byt
 // jbig2MMRDecodeAdvance decodes one MMR (Group 4) bitplane starting at *pos and
 // advances *pos past the bytes consumed (byte-aligned, skipping a trailing EOFB),
 // so consecutive halftone bitplanes can be decoded from one buffer.
-func jbig2MMRDecodeAdvance(wk *jbig2Work, d []byte, pos *int, width, height int) jbig2Bitmap {
+func jbig2MMRDecodeAdvance(wk *codecWork, d []byte, pos *int, width, height int) jbig2Bitmap {
 	bm := wk.bitmap(width, height)
 	if len(bm) != height || width <= 0 {
 		return bm
