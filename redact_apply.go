@@ -446,14 +446,12 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// blanked the next time it renders. See pagePreservedXObjectNames.
 	preserve := pagePreservedXObjectNames(p, p.doc.objects, resources, budget)
 
-	// 4. Run rewriters sequentially: text → image → path.
+	// 4. Run rewriters sequentially: text → path → image. The paths come
+	// before the images: the clip that cuts a region out of an image is a path
+	// with a part inside the region, which the path rewriter would take out.
 	data, err = rewriteTextOperatorsInStream(data, regions, fontMap, p.doc.objects, resources, nil)
 	if err != nil {
 		return fmt.Errorf("text rewriter: %w", err)
-	}
-	data, err = rewriteXObjectDoOperatorsInStream(data, regions, p.doc, resources, 0, budget, preserve, nil)
-	if err != nil {
-		return fmt.Errorf("image rewriter: %w", err)
 	}
 	var bound *Rectangle
 	if box, err := p.MediaBox(); err == nil {
@@ -462,6 +460,10 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	data, err = rewritePathOperatorsInStream(data, regions, p.doc.objects, resources, bound)
 	if err != nil {
 		return fmt.Errorf("path rewriter: %w", err)
+	}
+	data, err = rewriteXObjectDoOperatorsInStream(data, regions, p.doc, resources, 0, budget, preserve, nil)
+	if err != nil {
+		return fmt.Errorf("image rewriter: %w", err)
 	}
 
 	data = budget.marks.pageChange(p, before, data, resBefore, resources)

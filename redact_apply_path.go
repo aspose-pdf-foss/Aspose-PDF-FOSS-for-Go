@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // rewritePathOperatorsInStream removes from a content stream what its path
 // painting operators and sh paint inside the redact regions. What lies
@@ -11,8 +14,11 @@ import "math"
 //
 // The path-construction operators (m, l, c, v, y, re, h) are held back until
 // the operator that paints the path, and judged by the bounding box of its
-// points. A path may be a clipping path as well (W, W*): that part of it stays
-// whatever happens to the paint, since what follows is drawn under it.
+// points. Of a path that crosses a region the subpaths inside it are left out:
+// in a line of text drawn as outlines those are letters. A path may clip as
+// well (W, W*), and the outline is there to be read then too, whatever is
+// painted through it: inside the regions it becomes a clip of no area, for
+// nothing drawn under it is left.
 //
 // sh has no path: it fills the clip in effect (ISO 32000-1 §8.7.4.2), which is
 // followed by bounding boxes from bound on, the box of the page or the form.
@@ -64,7 +70,7 @@ func rewritePathOperatorsInStream(data []byte, regions []QuadPoint, objects map[
 			path.add(op, now.ctm)
 
 		case "W", "W*":
-			if len(path.ops) == 0 {
+			if len(path.subpaths) == 0 {
 				out = append(out, op)
 				continue
 			}
@@ -110,21 +116,42 @@ func rewritePathOperatorsInStream(data []byte, regions []QuadPoint, objects map[
 
 // heldPath is a path under construction.
 type heldPath struct {
-	ops       []contentOp
-	clip      string // W or W* when the path clips too
+	subpaths []heldSubpath
+	clip     string // W or W* when the path clips too
+	pointBox        // of all the subpaths
+}
+
+// heldSubpath is an m or an re with what follows it up to the next one.
+type heldSubpath struct {
+	ops []contentOp
+	pointBox
+}
+
+// pointBox is the bounding box of points, control points included, in the
+// space of the regions.
+type pointBox struct {
 	hasPoints bool
-	box       Rectangle // of its points, control points included, in the space of the regions
+	box       Rectangle
+}
+
+func (b *pointBox) include(x, y float64) {
+	r := Rectangle{LLX: x, LLY: y, URX: x, URY: y}
+	if b.hasPoints {
+		r = unionRect(b.box, r)
+	}
+	b.box, b.hasPoints = r, true
 }
 
 func (p *heldPath) add(op contentOp, ctm [6]float64) {
-	p.ops = append(p.ops, op)
+	if len(p.subpaths) == 0 || op.Operator == "m" || op.Operator == "re" {
+		p.subpaths = append(p.subpaths, heldSubpath{})
+	}
+	sub := &p.subpaths[len(p.subpaths)-1]
+	sub.ops = append(sub.ops, op)
 	point := func(x, y float64) {
 		x, y = matApplyPoint(ctm, x, y)
-		r := Rectangle{LLX: x, LLY: y, URX: x, URY: y}
-		if p.hasPoints {
-			r = unionRect(p.box, r)
-		}
-		p.box, p.hasPoints = r, true
+		sub.include(x, y)
+		p.include(x, y)
 	}
 	v := make([]float64, len(op.Operands))
 	for i, operand := range op.Operands {
@@ -144,10 +171,22 @@ func (p *heldPath) add(op contentOp, ctm [6]float64) {
 	}
 }
 
+// leaveOut drops the subpaths that lie inside the regions.
+func (p *heldPath) leaveOut(regions []QuadPoint) {
+	p.subpaths = slices.DeleteFunc(p.subpaths, func(s heldSubpath) bool {
+		return classifyBbox(s.box.LLX, s.box.LLY, s.box.URX, s.box.URY, regions) == dropDo
+	})
+}
+
 // emit writes the path out, as a clipping path if it is one.
 func (p *heldPath) emit(out []contentOp) []contentOp {
-	out = append(out, p.ops...)
+	for _, s := range p.subpaths {
+		out = append(out, s.ops...)
+	}
 	if p.clip != "" {
+		if len(p.subpaths) == 0 {
+			out = append(out, reOp(0, 0, 0, 0)) // lets nothing through
+		}
 		out = append(out, contentOp{Operator: p.clip})
 	}
 	return out
@@ -199,8 +238,12 @@ func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions
 			kind = clipDo
 		}
 	}
-	if op.Operator == "n" && kind == clipDo {
-		kind = keepDo // paints nothing
+	if kind == clipDo {
+		if path.leaveOut(regions); len(path.subpaths) == 0 {
+			kind = dropDo
+		} else if op.Operator == "n" {
+			kind = keepDo // paints nothing
+		}
 	}
 	var clip []contentOp
 	if kind == clipDo {
@@ -215,8 +258,9 @@ func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions
 	case clipDo:
 		out = append(out, contentOp{Operator: "q"})
 		out = append(out, clip...)
-		out = append(out, path.ops...)
-		out = append(out, op, contentOp{Operator: "Q"})
+		out = append(path.emit(out), op, contentOp{Operator: "Q"})
+	case dropDo:
+		path.subpaths = nil
 	}
 	if path.clip != "" {
 		out = append(path.emit(out), contentOp{Operator: "n"})

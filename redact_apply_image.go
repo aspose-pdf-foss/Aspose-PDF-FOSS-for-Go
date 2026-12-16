@@ -830,19 +830,7 @@ func redactFormXObject(doc *Document, st *pdfStream, parentResources pdfDict, ct
 	if err != nil {
 		return nil, nil, false, err
 	}
-	// preserve=nil: nothing outside this freshly-cloned form's own
-	// content will ever look at formResources, so there is nothing else
-	// that needs its /XObject entries kept beyond what this form's own
-	// (rewritten) content actually calls — see neededXObjectNames.
-	// initial=inherited: a NESTED Form XObject placed somewhere in THIS
-	// form's own content inherits from where it's actually invoked
-	// below, but if this form's content itself draws no Tj of its own
-	// before reaching that nested Do, the chain traces back to the SAME
-	// inherited state this form itself started from.
-	data, err = rewriteXObjectDoOperatorsInStream(data, localRegions, doc, formResources, depth, budget, nil, inherited)
-	if err != nil {
-		return nil, nil, false, err
-	}
+	// The paths before the images, as in redactPageContent.
 	if budget == nil || !budget.textOnly {
 		var bound *Rectangle
 		if b := shFloats(objects, st.Dict["/BBox"]); len(b) >= 4 {
@@ -855,6 +843,19 @@ func redactFormXObject(doc *Document, st *pdfStream, parentResources pdfDict, ct
 		if err != nil {
 			return nil, nil, false, err
 		}
+	}
+	// preserve=nil: nothing outside this freshly-cloned form's own
+	// content will ever look at formResources, so there is nothing else
+	// that needs its /XObject entries kept beyond what this form's own
+	// (rewritten) content actually calls — see neededXObjectNames.
+	// initial=inherited: a NESTED Form XObject placed somewhere in THIS
+	// form's own content inherits from where it's actually invoked
+	// below, but if this form's content itself draws no Tj of its own
+	// before reaching that nested Do, the chain traces back to the SAME
+	// inherited state this form itself started from.
+	data, err = rewriteXObjectDoOperatorsInStream(data, localRegions, doc, formResources, depth, budget, nil, inherited)
+	if err != nil {
+		return nil, nil, false, err
 	}
 
 	if string(data) == string(original) {
