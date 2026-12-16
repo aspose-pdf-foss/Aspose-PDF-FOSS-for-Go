@@ -19,7 +19,8 @@ func (d *Document) Flatten() error {
 // Flatten bakes every form field's current appearance into its page's content
 // stream and then removes all fields, their widgets, and the /AcroForm dict,
 // producing a non-interactive document that renders the same. A field whose
-// widget has no normal appearance is removed without drawing.
+// widget has no normal appearance for the state it is in (an unticked checkbox
+// commonly has none), or is hidden, is removed without drawing.
 //
 // Mirrors Aspose.PDF for .NET's Form.Flatten. After Flatten the Form is empty;
 // previously returned Field handles are dangling and must not be used.
@@ -182,7 +183,8 @@ func (c *AnnotationCollection) Flatten() error {
 // removes the annotation. The annotation handle is dangling afterwards.
 //
 // An annotation with no normal appearance (e.g. a sticky-note Text annotation,
-// which viewers render as an icon) is simply removed — nothing is drawn.
+// which viewers render as an icon), or one that is hidden, is simply removed —
+// nothing is drawn.
 //
 // Mirrors Aspose.PDF for .NET's Annotation.Flatten. For form-field widgets
 // prefer (*Form).Flatten, which also clears the /AcroForm entry.
@@ -203,9 +205,13 @@ func (b *annotationBase) Flatten() error {
 // bakeAppearanceOntoPage draws annotDict's normal appearance into pageObj's
 // content stream at the annotation's /Rect, registering the appearance Form
 // XObject in the page resources. It returns (false, nil) when there is no
-// usable normal appearance or rectangle (nothing baked) and (true, nil) on a
-// successful draw. The annotation itself is not removed.
+// usable normal appearance or rectangle or the annotation is hidden (nothing
+// baked) and (true, nil) on a successful draw. The annotation itself is not
+// removed.
 func (d *Document) bakeAppearanceOntoPage(pageObj *pdfObject, annotDict pdfDict) (bool, error) {
+	if annotHidden(d.objects, annotDict) {
+		return false, nil
+	}
 	apRef, ok := normalAppearanceRef(d.objects, annotDict)
 	if !ok {
 		return false, nil
@@ -238,25 +244,26 @@ func (d *Document) bakeAppearanceOntoPage(pageObj *pdfObject, annotDict pdfDict)
 }
 
 // normalAppearanceRef resolves an annotation's normal appearance to the
-// indirect reference of a single Form XObject. /AP/N may be a direct stream
-// reference or, for button widgets, a subdictionary keyed by appearance state
-// — in which case the /AS entry selects the active state.
+// indirect reference of a single Form XObject. /AP/N may be a stream or, for
+// button widgets, a dictionary keyed by appearance state, in place or an
+// object — in which case the /AS entry selects the active state. A state with
+// no appearance shows nothing: an unticked checkbox commonly has only that of
+// its ticked state. As appearanceStream, which the renderer draws by.
 func normalAppearanceRef(objects map[int]*pdfObject, annotDict pdfDict) (pdfRef, bool) {
 	ap, ok := resolveRefToDict(objects, annotDict["/AP"])
 	if !ok {
 		return pdfRef{}, false
 	}
-	switch n := ap["/N"].(type) {
-	case pdfRef:
-		return n, true
+	switch n := resolveRef(objects, ap["/N"]).(type) {
+	case *pdfStream:
+		ref, ok := ap["/N"].(pdfRef)
+		return ref, ok
 	case pdfDict:
-		state := dictGetName(annotDict, "/AS")
-		if state != "" {
-			if ref, ok := n[state].(pdfRef); ok {
-				return ref, true
-			}
+		if state := dictGetName(annotDict, "/AS"); state != "" {
+			ref, ok := n[state].(pdfRef)
+			return ref, ok
 		}
-		// Fall back to any state, preferring a non-/Off appearance.
+		// No /AS: any state, preferring a non-/Off appearance.
 		var off pdfRef
 		var haveOff bool
 		for k, v := range n {

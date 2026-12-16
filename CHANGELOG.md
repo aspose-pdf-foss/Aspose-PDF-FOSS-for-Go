@@ -105,6 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Flattening a form no longer ticks its empty checkboxes.** A checkbox or a radio button that is off commonly has an appearance for its other state alone, as there is nothing to draw when it is off. `Flatten` (of a document, a form, a field or an annotation, and through it `Sanitize` with `FlattenForms`) then drew the one it found, so a box nobody had ticked was ticked in the page for good, where a viewer and `RenderImage` showed it empty. It now draws the state the widget is in, and nothing when that has no appearance. Two more differences from what a viewer shows are gone: a hidden field was drawn, and is now removed without drawing; and where the appearances by state are an object of their own, nothing was drawn, so a ticked box lost its tick. Of 1,206 corpus documents with form fields, 371 look closer to the original after flattening, and none less so. A document flattened by an earlier version should be flattened again from its original if it has checkboxes.
+
 Stamps, opacity and what PDF/A allows in content ([#37](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/issues/37), reported by shadowhunter1470-svg).
 
 - **A stamp with a NaN or infinite angle, opacity or rectangle is refused.** `PdfPageStamp` and `ImageStamp` wrote such a `RotateAngle` into the page as `NaN NaN NaN NaN NaN NaN cm`, which no reader can use and veraPDF fails, and an `Opacity` of NaN was taken for 1 without a word. `AddStamp` now returns an error naming the field, before anything is drawn. The comment on `RotateAngle` gave the lower-left corner of `Rect` as the pivot; it is the centre, as the README says.
