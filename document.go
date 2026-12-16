@@ -125,6 +125,10 @@ type Document struct {
 	// document (redact_structure.go).
 	redacting *redactMarks
 
+	// unlisted is what left the resources of the content a running call
+	// rewrites (unlist); nil while none runs. See removed_listed.go.
+	unlisted map[entryKey]pdfValue
+
 	// signaturesRewritten marks a signed document a conversion has changed: the
 	// next save rewrites the file, which its signatures do not cover.
 	signaturesRewritten bool

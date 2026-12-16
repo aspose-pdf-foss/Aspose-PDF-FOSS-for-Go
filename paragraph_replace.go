@@ -82,7 +82,7 @@ func (mp *MarkupParagraph) SetText(text string) error {
 	}
 
 	old := p.replacedRefs()
-	scrub := p.doc.recordRemovals()
+	done := p.doc.recordRemovals()
 	for i := range mp.Lines {
 		p.doc.redacting.replaces(p.pageObj().Num, mp.Lines[i].Text)
 	}
@@ -90,11 +90,14 @@ func (mp *MarkupParagraph) SetText(text string) error {
 	if err == nil {
 		err = replacePageContents(p, data)
 	}
-	scrub()
+	done(false, func() {
+		if err == nil {
+			p.doc.dropReplaced(old)
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("set paragraph text: %w", err)
 	}
-	p.doc.dropReplaced(old)
 	mp.Text = text
 	if text == "" {
 		return nil

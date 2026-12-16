@@ -55,7 +55,7 @@ func (d *Document) removeAllText(pages []*Page) error {
 	r := &textRemover{d: d, clones: map[formKey]formResult{}}
 	var dropped []int
 	var failed error
-	scrub := d.recordRemovals()
+	done := d.recordRemovals()
 	for _, p := range pages {
 		ids, err := r.page(p)
 		if err != nil {
@@ -65,11 +65,10 @@ func (d *Document) removeAllText(pages []*Page) error {
 		dropped = append(dropped, ids...)
 	}
 	d.redacting.shareMoved(pages) // a form is copied once for all of them
-	scrub()
 	// The streams the pages and clones replaced, and the property lists
 	// replaced by copies without /ActualText, where nothing else uses them,
 	// so the removed text does not stay in the saved file.
-	d.dropUnreachable(append(append(dropped, r.replaced...), r.scrubbed...))
+	done(false, func() { d.dropUnreachable(append(append(dropped, r.replaced...), r.scrubbed...)) })
 	return failed
 }
 
@@ -244,6 +243,7 @@ func (r *textRemover) listsReplaced(was, now pdfDict) bool {
 	for name, v := range old {
 		if _, has := lists[name]; !has {
 			r.replacedRef(v)
+			r.d.unlist(v)
 		}
 	}
 	r.replacedRef(was["/Properties"])
@@ -463,6 +463,7 @@ func (r *textRemover) form(res pdfDict, name string, depth int) (int, resEdits, 
 	}
 	r.clones[key] = formResult{num: num, bubbled: bubbled}
 	r.replaced = append(r.replaced, ref.Num)
+	r.d.unlist(ref)
 	return num, bubbled, nil
 }
 
@@ -507,6 +508,7 @@ func (r *textRemover) editResources(res pdfDict, edits resEdits) pdfDict {
 			}
 		}
 		props[name] = scrubbed
+		r.d.unlist(v)
 		if ref, ok := v.(pdfRef); ok {
 			r.scrubbed = append(r.scrubbed, ref.Num)
 		}
