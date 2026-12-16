@@ -307,8 +307,7 @@ func (f *Form) ensureFont(font Font) (string, error) {
 		if !ok {
 			dict, ok = v.(pdfDict)
 		}
-		bf, isName := dict["/BaseFont"].(pdfName)
-		return ok && isName && string(bf) == "/"+base
+		return ok && fontBaseName(f.doc.objects, dict) == "/"+base
 	}); ok {
 		resName := strings.TrimPrefix(name, "/")
 		f.rememberFormFont(resName, font)
@@ -387,10 +386,8 @@ func resolveWidgetFont(form *Form, resName string) Font {
 			if fonts, ok := dr["/Font"].(pdfDict); ok {
 				if v, ok := fonts["/"+resName]; ok {
 					if d, ok := resolveRefToDict(form.doc.objects, v); ok {
-						if bf, ok := d["/BaseFont"].(pdfName); ok {
-							if ft, err := FindFont(strings.TrimPrefix(string(bf), "/")); err == nil {
-								return ft
-							}
+						if ft, err := FindFont(strings.TrimPrefix(fontBaseName(form.doc.objects, d), "/")); err == nil {
+							return ft
 						}
 					}
 				}

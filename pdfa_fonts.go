@@ -372,7 +372,7 @@ func (d *Document) documentAdvances(orig pdfDict, fi fontInfo, f *ttfFont, usedC
 	if !ok {
 		return nil // the standard metrics, which the bundled clones share
 	}
-	first := dictGetInt(orig, "/FirstChar")
+	first := resolvedInt(d.objects, orig, "/FirstChar")
 	out := map[uint16]float64{}
 	for _, code := range slices.Sorted(maps.Keys(usedCodes)) {
 		i := int(code) - first

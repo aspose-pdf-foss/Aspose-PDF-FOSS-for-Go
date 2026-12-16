@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -69,6 +70,7 @@ func defaultFontInfo(objects map[int]*pdfObject) fontInfo {
 // resolveFont resolves a font dictionary to a fontInfo.
 // objects is needed to resolve indirect references in /Encoding.
 func resolveFont(objects map[int]*pdfObject, fontDict pdfDict) fontInfo {
+	fontDict = resolvedEntries(objects, fontDict)
 	name := dictGetName(fontDict, "/BaseFont")
 	fi := fontInfo{name: name, defaultW: 1000}
 
@@ -130,16 +132,15 @@ func resolveFont(objects map[int]*pdfObject, fontDict pdfDict) fontInfo {
 			fi.known = true
 		}
 	case pdfDict:
+		enc = resolvedEntries(objects, enc)
 		baseName := dictGetName(enc, "/BaseEncoding")
 		base, ok := lookupEncoding(baseName)
 		if !ok {
 			base = standardEncoding
 		}
-		if diffs, ok := enc["/Differences"]; ok {
-			if arr, ok := diffs.(pdfArray); ok {
-				base = applyDifferences(base, arr)
-				fi.glyphNames = differencesGlyphNames(arr)
-			}
+		if arr, ok := enc["/Differences"].(pdfArray); ok {
+			base = applyDifferences(base, arr)
+			fi.glyphNames = differencesGlyphNames(arr)
 		}
 		fi.encoding = base
 		fi.known = true
@@ -181,8 +182,8 @@ func resolveFont(objects map[int]*pdfObject, fontDict pdfDict) fontInfo {
 		}
 	}
 
-	fi.widths = resolveWidths(objects, fontDict, name)
-	fi.positioned = hasStatedWidths(objects, fontDict, name)
+	fi.widths = resolveWidths(objects, fontDict, &fi)
+	fi.positioned = hasStatedWidths(fontDict, name)
 
 	// Type3 widths are expressed in glyph space and must be mapped through
 	// /FontMatrix (ISO 32000-1 §9.6.5) — e.g. matrix .0133 with width 38 is
@@ -242,7 +243,7 @@ func resolveVertical(objects map[int]*pdfObject, type0Dict pdfDict, enc pdfValue
 	case pdfName:
 		fi.vertical = v == "/Identity-V"
 	case *pdfStream:
-		fi.vertical = dictGetInt(v.Dict, "/WMode") == 1
+		fi.vertical = resolvedInt(objects, v.Dict, "/WMode") == 1
 	}
 	if fi.cidCMap != nil && fi.cidCMap.wmode == 1 {
 		fi.vertical = true
@@ -285,30 +286,25 @@ func resolveVertical(objects map[int]*pdfObject, type0Dict pdfDict, enc pdfValue
 // parseCIDVerticalArray parses a /W2 array: "c [w1y vx vy ...]" or
 // "cfirst clast w1y vx vy" (ISO 32000-1 §9.7.4.3).
 func parseCIDVerticalArray(objects map[int]*pdfObject, arr pdfArray) map[uint16][3]float64 {
-	out := map[uint16][3]float64{}
 	num := func(v pdfValue) float64 { return operandFloat(resolveRef(objects, v)) }
+	var groups []cidGroup[[3]float64]
 	for i := 0; i+1 < len(arr); {
 		first := int(num(arr[i]))
 		if list, ok := resolveRef(objects, arr[i+1]).(pdfArray); ok {
-			for j := 0; j+2 < len(list); j += 3 {
-				out[uint16(first+j/3)] = [3]float64{num(list[j]), num(list[j+1]), num(list[j+2])}
-			}
+			groups = append(groups, cidGroup[[3]float64]{first, first + len(list)/3 - 1, func(i int) [3]float64 {
+				return [3]float64{num(list[3*i]), num(list[3*i+1]), num(list[3*i+2])}
+			}})
 			i += 2
 			continue
 		}
 		if i+4 >= len(arr) {
 			break
 		}
-		last := int(num(arr[i+1]))
 		m := [3]float64{num(arr[i+2]), num(arr[i+3]), num(arr[i+4])}
-		if lo, hi, ok := cidRange(first, last); ok {
-			for c := lo; c <= hi; c++ {
-				out[uint16(c)] = m
-			}
-		}
+		groups = append(groups, cidGroup[[3]float64]{first, int(num(arr[i+1])), func(int) [3]float64 { return m }})
 		i += 5
 	}
-	return out
+	return mergeCIDGroups(groups)
 }
 
 // verticalMetrics returns a CID's advance and position vector, in 1/1000 em. The
@@ -367,7 +363,7 @@ func cidSystemOrdering(objects map[int]*pdfObject, type0Dict pdfDict) string {
 	if !ok {
 		return ""
 	}
-	if s, ok := csiDict["/Ordering"].(string); ok {
+	if s, ok := resolveRef(objects, csiDict["/Ordering"]).(string); ok {
 		return s
 	}
 	return ""
@@ -375,35 +371,20 @@ func cidSystemOrdering(objects map[int]*pdfObject, type0Dict pdfDict) string {
 
 // resolveCIDWidths extracts /DW and /W from the CIDFont descendant.
 func resolveCIDWidths(objects map[int]*pdfObject, type0Dict pdfDict) (map[uint16]float64, float64) {
-	widths := make(map[uint16]float64)
 	defaultW := 1000.0
-
-	descVal, ok := type0Dict["/DescendantFonts"]
-	if !ok {
-		return widths, defaultW
-	}
-	descResolved := resolveRef(objects, descVal)
-	descArr, ok := descResolved.(pdfArray)
+	descArr, ok := resolveRefToArray(objects, type0Dict["/DescendantFonts"])
 	if !ok || len(descArr) == 0 {
-		return widths, defaultW
+		return map[uint16]float64{}, defaultW
 	}
 	cidDict, ok := resolveRefToDict(objects, descArr[0])
 	if !ok {
-		return widths, defaultW
+		return map[uint16]float64{}, defaultW
 	}
-
 	if dw, ok := cidDict["/DW"]; ok {
-		defaultW = operandFloat(dw)
+		defaultW = operandFloat(resolveRef(objects, dw))
 	}
-
-	if wVal, ok := cidDict["/W"]; ok {
-		wResolved := resolveRef(objects, wVal)
-		if wArr, ok := wResolved.(pdfArray); ok {
-			parseCIDWidthArray(objects, wArr, widths)
-		}
-	}
-
-	return widths, defaultW
+	wArr, _ := resolveRefToArray(objects, cidDict["/W"])
+	return parseCIDWidthArray(objects, wArr), defaultW
 }
 
 // parseCIDWidthArray parses a /W array into a map.
@@ -411,45 +392,82 @@ func resolveCIDWidths(objects map[int]*pdfObject, type0Dict pdfDict) (map[uint16
 //   - c [w1 w2 ...] — individual widths starting at CID c
 //   - c_first c_last w — all CIDs in [c_first, c_last] get width w
 //
-// Elements may be indirect references (notably the width sub-array,
-// e.g. /W [0 9 0 R]), so each is resolved before inspection.
-func parseCIDWidthArray(objects map[int]*pdfObject, arr pdfArray, widths map[uint16]float64) {
-	i := 0
-	for i < len(arr) {
-		cidStart, ok := pdfValueToInt(arr[i])
+// Any element may be an indirect reference (ISO 32000-1 §7.3.10), the numbers
+// as well as the width sub-array. One left unread puts the groups after it
+// out of step.
+func parseCIDWidthArray(objects map[int]*pdfObject, arr pdfArray) map[uint16]float64 {
+	var groups []cidGroup[float64]
+	for i := 0; i+1 < len(arr); {
+		first, ok := pdfValueToInt(resolveRef(objects, arr[i]))
 		if !ok {
 			i++
 			continue
 		}
-		i++
-		if i >= len(arr) {
+		next := resolveRef(objects, arr[i+1])
+		if list, ok := next.(pdfArray); ok {
+			groups = append(groups, cidGroup[float64]{first, first + len(list) - 1, func(i int) float64 {
+				return operandFloat(resolveRef(objects, list[i]))
+			}})
+			i += 2
+			continue
+		}
+		last, ok := pdfValueToInt(next)
+		if !ok {
+			i += 2
+			continue
+		}
+		if i+2 >= len(arr) {
 			break
 		}
-		switch v := resolveRef(objects, arr[i]).(type) {
-		case pdfArray:
-			for j, w := range v {
-				widths[uint16(cidStart+j)] = operandFloat(w)
-			}
-			i++
-		default:
-			cidEnd, ok := pdfValueToInt(arr[i])
-			if !ok {
-				i++
-				continue
-			}
-			i++
-			if i >= len(arr) {
-				break
-			}
-			w := operandFloat(arr[i])
-			i++
-			if lo, hi, ok := cidRange(cidStart, cidEnd); ok {
-				for c := lo; c <= hi; c++ {
-					widths[uint16(c)] = w
-				}
-			}
+		w := operandFloat(resolveRef(objects, arr[i+2]))
+		groups = append(groups, cidGroup[float64]{first, last, func(int) float64 { return w }})
+		i += 3
+	}
+	return mergeCIDGroups(groups)
+}
+
+// cidGroup is one group of a /W or /W2 array: the CIDs it covers and the
+// metrics of the i-th of them.
+type cidGroup[T any] struct {
+	first, last int
+	at          func(i int) T
+}
+
+// mergeCIDGroups gives each CID the metrics of the last group that covers it.
+// Groups are taken from the last one, and a CID already set is stepped over
+// (next), so that however many groups cover the same CIDs each is set once:
+// a group of a dozen bytes may cover all 65,536.
+func mergeCIDGroups[T any](groups []cidGroup[T]) map[uint16]T {
+	out := map[uint16]T{}
+	top := -1
+	for _, g := range groups {
+		if _, hi, ok := cidRange(g.first, g.last); ok {
+			top = max(top, hi)
 		}
 	}
+	// next leads from a CID to the nearest one from it on that is not set.
+	next := make([]int, top+2)
+	for c := range next {
+		next[c] = c
+	}
+	free := func(c int) int {
+		for next[c] != c {
+			next[c] = next[next[c]]
+			c = next[c]
+		}
+		return c
+	}
+	for _, g := range slices.Backward(groups) {
+		lo, hi, ok := cidRange(g.first, g.last)
+		if !ok {
+			continue
+		}
+		for c := free(lo); c <= hi; c = free(c) {
+			out[uint16(c)] = g.at(c - g.first)
+			next[c] = c + 1
+		}
+	}
+	return out
 }
 
 // cidRange clamps a CID range read from a /W or /W2 array to the 16-bit
@@ -459,6 +477,18 @@ func parseCIDWidthArray(objects map[int]*pdfObject, arr pdfArray, widths map[uin
 func cidRange(first, last int) (lo, hi int, ok bool) {
 	lo, hi = max(first, 0), min(last, 0xFFFF)
 	return lo, hi, lo <= hi
+}
+
+// resolvedInt returns the number an entry of d is or refers to, 0 for none.
+func resolvedInt(objects map[int]*pdfObject, d pdfDict, key string) int {
+	n, _ := pdfValueToInt(resolveRef(objects, d[key]))
+	return n
+}
+
+// fontBaseName returns a font dictionary's /BaseFont, "" for none.
+func fontBaseName(objects map[int]*pdfObject, font pdfDict) string {
+	n, _ := resolveRef(objects, font["/BaseFont"]).(pdfName)
+	return string(n)
 }
 
 // pdfValueToInt converts a pdfValue to int.
@@ -472,31 +502,55 @@ func pdfValueToInt(v pdfValue) (int, bool) {
 	return 0, false
 }
 
-// resolveWidths extracts glyph widths from a font dictionary.
-// It tries /Widths+/FirstChar+/LastChar first, then Standard 14 metrics,
-// then falls back to monospaced 600 units.
-func resolveWidths(objects map[int]*pdfObject, fontDict pdfDict, baseFontName string) [256]float64 {
+// resolvedEntries returns d with the entries that are references replaced by
+// what they refer to, for a dictionary whose numbers, names and strings are
+// read: each of them may be an indirect object (ISO 32000-1 §7.3.10). d itself
+// is not changed, and is returned when it has no reference.
+func resolvedEntries(objects map[int]*pdfObject, d pdfDict) pdfDict {
+	out, cloned := d, false
+	for k, v := range d {
+		if _, ok := v.(pdfRef); !ok {
+			continue
+		}
+		if !cloned {
+			out, cloned = maps.Clone(d), true
+		}
+		out[k] = resolveRef(objects, v)
+	}
+	return out
+}
+
+// resolveWidths extracts glyph widths from a font dictionary, whose entries
+// are resolved. It tries /Widths+/FirstChar+/LastChar first, then Standard 14
+// metrics, then falls back to monospaced 600 units.
+func resolveWidths(objects map[int]*pdfObject, fontDict pdfDict, fi *fontInfo) [256]float64 {
 	var widths [256]float64
 
 	// Try /Widths + /FirstChar + /LastChar from font dict.
-	if wVal, ok := fontDict["/Widths"]; ok {
-		firstChar := dictGetInt(fontDict, "/FirstChar")
-		lastChar := dictGetInt(fontDict, "/LastChar")
-		wResolved := resolveRef(objects, wVal)
-		if arr, ok := wResolved.(pdfArray); ok {
-			for i, v := range arr {
-				code := firstChar + i
-				if code >= 0 && code < 256 && i <= lastChar-firstChar {
-					widths[code] = operandFloat(v)
-				}
+	if arr, ok := fontDict["/Widths"].(pdfArray); ok {
+		if fd, ok := resolveRefToDict(objects, fontDict["/FontDescriptor"]); ok {
+			missing := operandFloat(resolveRef(objects, fd["/MissingWidth"]))
+			for c := range widths {
+				widths[c] = missing
 			}
-			return widths
 		}
+		firstChar := dictGetInt(fontDict, "/FirstChar")
+		lastChar, ok := pdfValueToInt(fontDict["/LastChar"])
+		if !ok {
+			lastChar = 255
+		}
+		for i, v := range arr {
+			code := firstChar + i
+			if code >= 0 && code < 256 && code <= lastChar {
+				widths[code] = operandFloat(resolveRef(objects, v))
+			}
+		}
+		return widths
 	}
 
 	// Fallback: Standard 14 built-in metrics.
-	if std, ok := standard14Widths(baseFontName); ok {
-		return std
+	if std, ok := standard14Widths(fi.name); ok {
+		return standardGlyphWidths(std, fi)
 	}
 
 	// Last resort: monospaced fallback.
@@ -508,8 +562,8 @@ func resolveWidths(objects map[int]*pdfObject, fontDict pdfDict, baseFontName st
 
 // hasStatedWidths reports whether resolveWidths finds real widths for the
 // font — a /Widths array or Standard-14 metrics — rather than its guess.
-func hasStatedWidths(objects map[int]*pdfObject, fontDict pdfDict, baseFontName string) bool {
-	if _, ok := resolveRef(objects, fontDict["/Widths"]).(pdfArray); ok {
+func hasStatedWidths(fontDict pdfDict, baseFontName string) bool {
+	if _, ok := fontDict["/Widths"].(pdfArray); ok {
 		return true
 	}
 	_, ok := standard14Widths(baseFontName)
@@ -601,6 +655,7 @@ func resolveFontDescriptor(objects map[int]*pdfObject, fontDict pdfDict, baseFon
 	if !ok {
 		return
 	}
+	fdDict = resolvedEntries(objects, fdDict)
 
 	// /Flags bits per ISO 32000-1 Table 121 (1-based bit numbers): bit 2 Serif,
 	// bit 7 Italic, bit 19 ForceBold.

@@ -588,7 +588,7 @@ func (d *Document) fixCIDSets(part int) {
 		if !ok {
 			continue
 		}
-		if part != 1 || !isSubsetFontName(dictGetName(font, "/BaseFont")) {
+		if part != 1 || !isSubsetFontName(fontBaseName(d.objects, font)) {
 			delete(desc, "/CIDSet")
 			continue
 		}
@@ -885,7 +885,7 @@ func (d *Document) pdfaCheckCIDSets(format PDFAFormat, r *PDFAValidationReport) 
 		if !ok {
 			continue
 		}
-		name := dictGetName(font, "/BaseFont")
+		name := fontBaseName(d.objects, font)
 		s, has := resolveRef(d.objects, desc["/CIDSet"]).(*pdfStream)
 		if !has {
 			if format.part() == 1 && isSubsetFontName(name) && d.cidSetFor(font, desc, used[id]) != nil {

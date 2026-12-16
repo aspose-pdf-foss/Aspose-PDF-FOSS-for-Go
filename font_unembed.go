@@ -55,13 +55,13 @@ func unembedWidthsMatch(objects map[int]*pdfObject, dict pdfDict, target string)
 	if !ok {
 		return false
 	}
-	firstChar := dictGetInt(dict, "/FirstChar")
+	firstChar := resolvedInt(objects, dict, "/FirstChar")
 	for i, v := range arr {
 		code := firstChar + i
 		if code < 0 || code > 255 {
 			continue
 		}
-		w := operandFloat(v)
+		w := operandFloat(resolveRef(objects, v))
 		if w == 0 {
 			continue
 		}
@@ -121,7 +121,7 @@ func (d *Document) unembedFonts() int {
 		if !hasFile {
 			continue
 		}
-		target := unembedTargetName(dictGetName(dict, "/BaseFont"))
+		target := unembedTargetName(fontBaseName(d.objects, dict))
 		if target == "" {
 			continue
 		}

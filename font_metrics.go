@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // Standard 14 font width tables.
 // Values are in 1/1000 em units, indexed by WinAnsiEncoding character code.
@@ -18,7 +21,7 @@ var helveticaWidths = [256]float64{
 	// 48-63: 0-9 : ; < = > ?
 	556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
 	// 64-79: @ A-O
-	1015, 667, 667, 722, 722, 611, 556, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+	1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
 	// 80-95: P-Z [ \ ] ^ _
 	667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
 	// 96-111: ` a-o
@@ -34,13 +37,13 @@ var helveticaWidths = [256]float64{
 	// 176-191: degree plusminus twosuperior threesuperior acute mu paragraph periodcentered cedilla onesuperior ordmasculine guillemotright onequarter onehalf threequarters questiondown
 	400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
 	// 192-207: Agrave Aacute Acircumflex Atilde Adieresis Aring AE Ccedilla Egrave Eacute Ecircumflex Edieresis Igrave Iacute Icircumflex Idieresis
-	667, 667, 667, 667, 667, 667, 1000, 722, 611, 611, 611, 611, 278, 278, 278, 278,
+	667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
 	// 208-223: Eth Ntilde Ograve Oacute Ocircumflex Otilde Odieresis multiply Oslash Ugrave Uacute Ucircumflex Udieresis Yacute Thorn germandbls
 	722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
 	// 224-239: agrave aacute acircumflex atilde adieresis aring ae ccedilla egrave eacute ecircumflex edieresis igrave iacute icircumflex idieresis
 	556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
 	// 240-255: eth ntilde ograve oacute ocircumflex otilde odieresis divide oslash ugrave uacute ucircumflex udieresis yacute thorn ydieresis
-	556, 556, 556, 556, 556, 556, 556, 549, 611, 556, 556, 556, 556, 500, 556, 500,
+	556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
 }
 
 // helveticaBoldWidths contains glyph widths for Helvetica-Bold indexed by WinAnsiEncoding.
@@ -62,7 +65,7 @@ var helveticaBoldWidths = [256]float64{
 	// 128-143: Euro . quotesinglbase florin quotedblbase ellipsis dagger daggerdbl circumflex perthousand Scaron guilsinglleft OE . Zcaron .
 	556, 0, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0,
 	// 144-159: . quoteleft quoteright quotedblleft quotedblright bullet endash emdash tilde trademark scaron guilsinglright oe . zcaron Ydieresis
-	0, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 0, 556, 722,
+	0, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 0, 500, 667,
 	// 160-175
 	278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333,
 	// 176-191
@@ -74,7 +77,7 @@ var helveticaBoldWidths = [256]float64{
 	// 224-239
 	556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
 	// 240-255
-	611, 611, 611, 611, 611, 611, 611, 549, 611, 611, 611, 611, 611, 556, 611, 556,
+	611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556,
 }
 
 // helveticaObliqueWidths has identical widths to Helvetica.
@@ -134,9 +137,9 @@ var timesBoldWidths = [256]float64{
 	// 112-127
 	556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520, 0,
 	// 128-143: Euro . quotesinglbase florin quotedblbase ellipsis dagger daggerdbl circumflex perthousand Scaron guilsinglleft OE . Zcaron .
-	500, 0, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 1000, 0, 722, 0,
+	500, 0, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 1000, 0, 667, 0,
 	// 144-159: . quoteleft quoteright quotedblleft quotedblright bullet endash emdash tilde trademark scaron guilsinglright oe . zcaron Ydieresis
-	0, 333, 333, 500, 500, 350, 500, 1000, 333, 1000, 444, 333, 722, 0, 500, 722,
+	0, 333, 333, 500, 500, 350, 500, 1000, 333, 1000, 389, 333, 722, 0, 444, 722,
 	// 160-175
 	250, 333, 500, 500, 500, 500, 220, 500, 333, 747, 300, 500, 570, 333, 747, 333,
 	// 176-191
@@ -202,7 +205,7 @@ var timesBoldItalicWidths = [256]float64{
 	// 112-127
 	500, 500, 389, 389, 278, 556, 444, 667, 500, 444, 389, 348, 220, 348, 570, 0,
 	// 128-143: Euro . quotesinglbase florin quotedblbase ellipsis dagger daggerdbl circumflex perthousand Scaron guilsinglleft OE . Zcaron .
-	500, 0, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 944, 0, 500, 0,
+	500, 0, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 944, 0, 611, 0,
 	// 144-159: . quoteleft quoteright quotedblleft quotedblright bullet endash emdash tilde trademark scaron guilsinglright oe . zcaron Ydieresis
 	0, 333, 333, 500, 500, 350, 500, 1000, 333, 999, 389, 333, 722, 0, 389, 611,
 	// 160-175
@@ -257,9 +260,9 @@ var symbolFontWidths = [256]float64{
 	// 208-223: angle gradient registerserif copyrightserif trademarkserif product radical dotmath logicalnot logicaland logicalor arrowdblboth arrowdblleft arrowdblup arrowdblright arrowdbldown
 	768, 713, 790, 790, 890, 823, 549, 250, 713, 603, 603, 1042, 987, 603, 987, 603,
 	// 224-239: lozenge angleleft registersans copyrightsans trademarksans summation parenlefttp parenleftex parenleftbt bracketlefttp bracketleftex bracketleftbt bracelefttp braceleftmid braceleftbt braceex
-	494, 329, 790, 790, 786, 713, 384, 384, 384, 384, 384, 384, 494, 494, 494, 0,
+	494, 329, 790, 790, 786, 713, 384, 384, 384, 384, 384, 384, 494, 494, 494, 494,
 	// 240-255
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 329, 274, 686, 686, 686, 384, 384, 384, 384, 384, 384, 494, 494, 494, 0,
 }
 
 // zapfDingbatsFontWidths contains glyph widths for ZapfDingbats.
@@ -280,20 +283,20 @@ var zapfDingbatsFontWidths = [256]float64{
 	// 112-127
 	762, 759, 759, 892, 892, 788, 784, 438, 138, 277, 415, 392, 392, 668, 668, 0,
 	// 128-159
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	390, 390, 317, 317, 276, 276, 509, 509, 410, 410, 234, 234, 334, 334, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 	// 160-175
-	390, 390, 317, 317, 276, 276, 509, 509, 410, 410, 234, 234, 334, 334, 0, 0,
+	0, 732, 544, 544, 910, 667, 760, 760, 776, 595, 694, 626, 788, 788, 788, 788,
 	// 176-191
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
 	// 192-207
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
 	// 208-223
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	788, 788, 788, 788, 894, 838, 1016, 458, 748, 924, 748, 918, 927, 928, 928, 834,
 	// 224-239
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	873, 828, 924, 924, 917, 930, 931, 463, 883, 836, 836, 867, 867, 696, 696, 874,
 	// 240-255
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 874, 760, 946, 771, 865, 771, 888, 967, 888, 831, 873, 927, 970, 918, 0,
 }
 
 // standard14Widths returns the glyph width table for a Standard 14 PDF font.
@@ -330,6 +333,68 @@ func standard14Widths(name string) ([256]float64, bool) {
 		}
 		return [256]float64{}, false
 	}
+}
+
+// standardGlyphWidths gives each code of a standard font with no /Widths the
+// width of the glyph its encoding selects. std is the font's table
+// (standard14Widths), which goes by WinAnsiEncoding or, for Symbol and
+// ZapfDingbats, the built-in encoding: in a font that uses another one, the
+// code's own entry is the width of some other character (0xAA is ordfeminine
+// there, 370, and quotedblleft in StandardEncoding, 333). A character the
+// table has no code for takes the width of the bundled face, which has the
+// same metrics, and a code that stands for nothing that of .notdef. A font
+// whose encoding is not known keeps the table as it is.
+func standardGlyphWidths(std [256]float64, fi *fontInfo) [256]float64 {
+	if !fi.known {
+		return std
+	}
+	name := fi.name
+	if canon, ok := standard14WidthAlias(name); ok {
+		name = canon
+	}
+	codeOf := winAnsiEncodeRune
+	switch name {
+	case "/Symbol":
+		codeOf = symbolEncodeRune
+	case "/ZapfDingbats":
+		codeOf = zapfDingbatsEncodeRune
+	}
+	out := std
+	for c, r := range fi.encoding {
+		if code, ok := codeOf(r); ok {
+			out[c] = std[code]
+			continue
+		}
+		if name == "/Symbol" || name == "/ZapfDingbats" {
+			// No code, or a Latin name in a font that has no such glyph: some
+			// glyphs ZapfDingbats has a code for stand for no character.
+			if std[c] == 0 {
+				out[c] = notdefWidth(name)
+			}
+			continue
+		}
+		out[c] = notdefWidth(name)
+		if r == '\uFFFD' {
+			continue
+		}
+		if f := fallbackFontFor(*fi); f != nil {
+			if gid := f.glyphID(r); gid != 0 && int(gid) < len(f.glyphWidths) {
+				out[c] = math.Round(float64(f.glyphWidths[gid]) * 1000 / float64(f.unitsPerEm))
+			}
+		}
+	}
+	return out
+}
+
+// notdefWidth is the width of .notdef in a standard font.
+func notdefWidth(name string) float64 {
+	switch {
+	case strings.HasPrefix(name, "/Courier"):
+		return 600
+	case strings.HasPrefix(name, "/Times") || name == "/Symbol":
+		return 250
+	}
+	return 278
 }
 
 // standard14WidthAlias maps a non-embedded font name to the metric-compatible

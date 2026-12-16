@@ -157,7 +157,7 @@ func (d *Document) uaCheckFonts(r *PDFUAValidationReport) {
 		if !ok || !used[id] || pdfaFontEmbedded(d.objects, font) {
 			continue
 		}
-		r.add("UA_FONT_NOT_EMBEDDED", fmt.Sprintf("font %s is not embedded; PDF/UA requires it", dictGetName(font, "/BaseFont")))
+		r.add("UA_FONT_NOT_EMBEDDED", fmt.Sprintf("font %s is not embedded; PDF/UA requires it", fontBaseName(d.objects, font)))
 		break
 	}
 	for _, is := range d.fontDictIssues(2) {
