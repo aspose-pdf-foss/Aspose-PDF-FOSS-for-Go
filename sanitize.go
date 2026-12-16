@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -14,10 +15,14 @@ import (
 // separate executor object, since every operation the .NET HiddenDataSanitizer
 // class performs already exists here as a primitive this type composes.
 type HiddenDataSanitizationOptions struct {
-	// RemoveMetadata clears the /Info dictionary and the XMP packet.
+	// RemoveMetadata clears the /Info dictionary and the XMP packet, the
+	// metadata streams of everything else that may have one (pages, images,
+	// forms, fonts), and the information of article threads (title, author).
 	RemoveMetadata bool
-	// RemoveAttachments drops every embedded file, document-level and
-	// page-pinned.
+	// RemoveAttachments drops every embedded file: document-level and
+	// page-pinned ones, those associated with a page or another object
+	// (/AF), and those a multimedia annotation plays, which plays nothing
+	// after. A portfolio becomes an ordinary document.
 	RemoveAttachments bool
 	// RemoveJavaScriptsAndActions strips document-level and per-annotation
 	// JavaScript and Launch actions.
@@ -31,14 +36,19 @@ type HiddenDataSanitizationOptions struct {
 	// RemoveSearchIndexAndPrivateInfo removes /PieceInfo private
 	// application data (a known privacy leak: Illustrator/InDesign's "PDF
 	// compatibility" mode keeps the original editable artwork here even
-	// in an otherwise-flattened PDF) from the catalog and every page, and
-	// drops any embedded file named like an Acrobat Catalog full-text
-	// search index (a *.pdx attachment). Best-effort: Aspose does not
-	// document this option's exact scope, so this is a defensible
-	// narrower reading, not a byte-for-byte mirror.
+	// in an otherwise-flattened PDF) wherever it is, and drops any embedded
+	// file named like an Acrobat Catalog full-text search index (a *.pdx
+	// attachment). What no viewer shows goes too: page thumbnails, which
+	// may show a page as it was; page templates, which are hidden pages,
+	// and pages taken out of the document and still in the file; named appearances and alternate presentations; and the record of a
+	// web capture. Best-effort: Aspose does not document this option's
+	// exact scope.
 	RemoveSearchIndexAndPrivateInfo bool
 	// FlattenForms bakes every form field's current appearance into page
-	// content and removes the AcroForm (Document.Flatten).
+	// content and removes the AcroForm (Document.Flatten). A widget on a
+	// page that no field of the form has is baked as well, or removed when
+	// it is hidden, and so is what the document says of its signatures
+	// (permissions, validation data), which are no longer there.
 	FlattenForms bool
 	// FlattenLayers removes the optional-content (layer) configuration
 	// and every layer-scoped resource reference, so content that used to
@@ -51,8 +61,10 @@ type HiddenDataSanitizationOptions struct {
 	// rasterized image at ImageDPI, discarding whatever vector/text
 	// content survived every option above as a last line of defense. The
 	// logical structure goes as a whole, since its elements carry text
-	// for the content that is gone (alternate and replacement text), and
-	// so do the page thumbnails: the document is not tagged any more. It
+	// for the content that is gone (alternate and replacement text): the
+	// document is not tagged any more. So do the page thumbnails, what
+	// else a page says of its content (metadata, private data, viewports),
+	// and page templates and named appearances, which are not pictures. It
 	// does not touch annotations (a sticky note's /Contents, an
 	// attachment's bytes, an annotation's own /AA JavaScript) — combine
 	// with RemoveAnnotations/RemoveAttachments/RemoveJavaScriptsAndActions
@@ -160,15 +172,17 @@ func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanit
 	if opts.RemoveMetadata {
 		d.ClearInfo()
 		d.ClearXMP()
+		d.removeObjectMetadata()
+		d.removeThreadInfo()
 		res.MetadataRemoved = true
 		didWork = true
 	}
 
 	if opts.RemoveAttachments {
-		before := len(d.EmbeddedFiles().Names()) + len(d.pdfaFileAttachmentAnnotations())
+		before := d.countEmbeddedFiles()
 		d.removePDFAEmbeddedFiles()
-		after := len(d.EmbeddedFiles().Names()) + len(d.pdfaFileAttachmentAnnotations())
-		res.AttachmentsRemoved = before - after
+		d.takeOut(d.catalog, "/Collection")
+		res.AttachmentsRemoved = before - d.countEmbeddedFiles()
 		didWork = true
 	}
 
@@ -187,6 +201,10 @@ func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanit
 		if err := d.Flatten(); err != nil {
 			return res, fmt.Errorf("asposepdf: Sanitize: FlattenForms: %w", err)
 		}
+		if err := d.flattenStrayWidgets(); err != nil {
+			return res, fmt.Errorf("asposepdf: Sanitize: FlattenForms: %w", err)
+		}
+		d.takeOut(d.catalog, "/Perms", "/DSS")
 		res.FormsFlattened = true
 		didWork = true
 	}
@@ -226,6 +244,8 @@ func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanit
 		}
 		res.PagesRasterized = len(pages)
 		d.dropStructure()
+		d.removeNames(hiddenContentNames...)
+		d.dropStrayPages()
 		didWork = true
 	} else if ico := opts.ImageCompressionOptions; ico != nil && (ico.ResizeImages || ico.CompressImages) {
 		maxDPI := 0.0
@@ -276,25 +296,129 @@ func (d *Document) removeNonWidgetAnnotations() int {
 	return removed
 }
 
-// removeSearchIndexAndPrivateInfo strips /PieceInfo (private,
-// producer-specific application data) from the catalog and every page,
-// plus any embedded file named like an Acrobat Catalog full-text search
-// index (*.pdx). Returns the number of items removed.
-func (d *Document) removeSearchIndexAndPrivateInfo() int {
-	n := 0
-	if _, ok := d.catalog["/PieceInfo"]; ok {
-		delete(d.catalog, "/PieceInfo")
-		n++
-	}
+// removeThreadInfo takes the information dictionary of every article thread,
+// which is what /Info is to the document. The thread itself is a way to read
+// the pages. Its beads name it too, listed in the catalog or not.
+func (d *Document) removeThreadInfo() {
+	threads := slices.Clone(d.resolveArray(d.catalog["/Threads"]))
 	for _, p := range d.Pages() {
-		pd := p.pageDict()
-		if pd == nil {
-			continue
+		for _, v := range d.resolveArray(p.pageDict()["/B"]) {
+			bead, _ := resolveRefToDict(d.objects, v)
+			threads = append(threads, bead["/T"])
 		}
-		if _, ok := pd["/PieceInfo"]; ok {
-			delete(pd, "/PieceInfo")
+	}
+	for _, v := range threads {
+		thread, _ := resolveRefToDict(d.objects, v)
+		d.takeOut(thread, "/I")
+	}
+}
+
+// countEmbeddedFiles counts the attachments, as EmbeddedFiles and the file
+// attachment annotations list them, and the other file specifications in use
+// that hold a file.
+func (d *Document) countEmbeddedFiles() int {
+	names, pinned := d.EmbeddedFiles().All(), d.pdfaFileAttachmentAnnotations()
+	seen := map[string]bool{}
+	for _, f := range names {
+		seen[dictIdentity(f.filespec)] = true
+	}
+	for _, a := range pinned {
+		fs, _ := resolveRefToDict(d.objects, a.annotationBaseRef().dict["/FS"])
+		seen[dictIdentity(fs)] = true
+	}
+	n := len(names) + len(pinned)
+	inUse := d.reachableIDs(false)
+	count := func(dict pdfDict) {
+		if _, ok := dict["/EF"]; ok && !seen[dictIdentity(dict)] {
+			seen[dictIdentity(dict)] = true
 			n++
 		}
+	}
+	walkDicts(d.catalog, count)
+	for num, obj := range d.objects {
+		if inUse[num] {
+			walkDicts(obj.Value, count)
+		}
+	}
+	return n
+}
+
+// flattenStrayWidgets does for the widgets still in the document after the
+// form was flattened, which no field of it has, what that did for the others.
+func (d *Document) flattenStrayWidgets() error {
+	for _, p := range d.Pages() {
+		promoteDirectAnnotations(p)
+		for _, a := range p.Annotations().All() {
+			if a.AnnotationType() != AnnotationTypeWidget {
+				continue
+			}
+			if err := a.Flatten(); err != nil {
+				return err
+			}
+		}
+	}
+	// The structure tree may name one that is on no page either.
+	for num, obj := range d.objects {
+		if dict, ok := obj.Value.(pdfDict); ok && isFieldWidget(dict) {
+			d.dropAnnotation(num)
+		}
+	}
+	return nil
+}
+
+// dropStrayPages deletes the pages that are not in the document and are kept
+// in the file all the same, because a bookmark, a link or the structure tree
+// names them: another program took them out of the page tree and no more. It
+// returns how many there were.
+func (d *Document) dropStrayPages() int {
+	listed := make(map[*pdfObject]bool, len(d.pages))
+	for _, p := range d.pages {
+		listed[p] = true
+	}
+	inUse := d.reachableIDs(false)
+	var stray []*pdfObject
+	for num, obj := range d.objects {
+		dict, _ := obj.Value.(pdfDict)
+		if inUse[num] && dictGetName(dict, "/Type") == "/Page" && !listed[obj] {
+			stray = append(stray, obj)
+		}
+	}
+	for _, page := range stray {
+		d.unlinkPage(page)
+	}
+	return len(stray)
+}
+
+// hiddenContentNames are the trees of the catalog's /Names that hold content
+// no viewer shows by itself: page templates, appearance streams and slide
+// shows.
+var hiddenContentNames = []string{"/Templates", "/AP", "/AlternatePresentations"}
+
+// removeNames takes trees out of the catalog's /Names, and returns how many
+// there were.
+func (d *Document) removeNames(keys ...string) int {
+	names, _ := resolveRefToDict(d.objects, d.catalog["/Names"])
+	return d.takeOut(names, keys...)
+}
+
+// removeSearchIndexAndPrivateInfo strips /PieceInfo (private,
+// producer-specific application data) from whatever has it (the catalog,
+// pages, Form XObjects), what no viewer shows (thumbnails, hidden content
+// among the names, pages that are not in the document, the record of a web
+// capture), and any embedded file named
+// like an Acrobat Catalog full-text search index (*.pdx). Returns the number
+// of items removed.
+func (d *Document) removeSearchIndexAndPrivateInfo() int {
+	n := 0
+	d.pdfaWalkDicts(func(dict pdfDict) {
+		if d.takeOut(dict, "/PieceInfo") > 0 {
+			d.takeOut(dict, "/LastModified") // there for /PieceInfo
+			n++
+		}
+	})
+	n += d.dropStrayPages() + d.takeOut(d.catalog, "/SpiderInfo") + d.removeNames(hiddenContentNames...) + d.removeNames("/IDS", "/URLS")
+	for _, p := range d.Pages() {
+		n += d.takeOut(p.pageDict(), "/Thumb")
 	}
 	for _, name := range d.EmbeddedFiles().Names() {
 		if strings.HasSuffix(strings.ToLower(name), ".pdx") && d.EmbeddedFiles().Remove(name) {

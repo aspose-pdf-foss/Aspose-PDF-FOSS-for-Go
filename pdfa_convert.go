@@ -319,7 +319,7 @@ func substituteGlyphFor(f *ttfFont, fi fontInfo, code int) uint16 {
 // stripPDFAActions removes every action PDF/A forbids, wherever it is attached.
 func (d *Document) stripPDFAActions(format PDFAFormat) {
 	if names, ok := resolveRefToDict(d.objects, d.catalog["/Names"]); ok && format.part() != 4 {
-		delete(names, "/JavaScript")
+		d.takeOut(names, "/JavaScript")
 	}
 	d.removeForbiddenActions(format)
 	// Drop now-orphaned action objects so a re-scan sees no forbidden actions.
@@ -330,10 +330,10 @@ func (d *Document) stripPDFAActions(format PDFAFormat) {
 		}
 		if dictGetName(dict, "/Type") == "/Page" {
 			// A page carrying an action's keys is still the page.
-			delete(dict, "/S")
-			delete(dict, "/JS")
+			d.takeOut(dict, "/S", "/JS")
 			continue
 		}
+		d.unlink(obj.Value)
 		delete(d.objects, num)
 	}
 }
@@ -346,27 +346,29 @@ func (d *Document) stripPDFAActions(format PDFAFormat) {
 // needed: /AF keeps its file specifications — and through them the embedded
 // file streams — reachable, so dropping only the name tree would leave the
 // attachment in the saved file, merely harder to find; same for a page
-// annotation's /FS.
+// annotation's /FS. Any other object may have an /AF of its own (a page, an
+// image, a structure element), and a multimedia annotation or an action may
+// name a file too: the first goes, and a file specification left anywhere
+// loses the files it holds (/EF, and /RF with files related to them), which
+// PDF/A-1 does not allow it to have.
 func (d *Document) removePDFAEmbeddedFiles() {
 	if names, ok := resolveRefToDict(d.objects, d.catalog["/Names"]); ok {
-		delete(names, "/EmbeddedFiles")
+		d.takeOut(names, "/EmbeddedFiles")
 	}
-	delete(d.catalog, "/AF")
 	for _, fa := range d.pdfaFileAttachmentAnnotations() {
-		delete(fa.dict, "/FS")
+		d.takeOut(fa.dict, "/FS")
 	}
-
-	// Detaching the entries leaves the file specifications and their embedded
-	// file streams in the object set, so the writer would still put the
-	// attachment's bytes in the saved file. Drop the ones nothing references
-	// any more.
-	reachable := collectReachableIDs(d.objects, d.pages)
-	for key, v := range d.catalog {
-		if catalogKeyRebuiltByWriter(d, key) {
-			continue
+	d.pdfaWalkDicts(func(dict pdfDict) {
+		d.takeOut(dict, "/AF")
+		if _, ok := dict["/EF"]; ok {
+			d.takeOut(dict, "/EF", "/RF")
 		}
-		markReachable(d.objects, v, reachable)
-	}
+	})
+
+	// A file may hold such objects with nothing referring to them, left by
+	// another program's edits: they are dropped too, which a save does only
+	// for what a call has taken out.
+	reachable := d.reachableIDs(false)
 	for num, obj := range d.objects {
 		if reachable[num] {
 			continue

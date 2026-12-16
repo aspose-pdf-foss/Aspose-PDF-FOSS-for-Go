@@ -36,6 +36,20 @@ func (d *Document) unlink(values ...pdfValue) {
 	}
 }
 
+// takeOut deletes entries of a dictionary that is in the document and unlinks
+// their values. It returns how many there were.
+func (d *Document) takeOut(dict pdfDict, keys ...string) int {
+	n := 0
+	for _, key := range keys {
+		if v, ok := dict[key]; ok {
+			d.unlink(v)
+			delete(dict, key)
+			n++
+		}
+	}
+	return n
+}
+
 // unlinkDepth bounds the nesting of a value written in place.
 const unlinkDepth = 64
 
@@ -93,8 +107,9 @@ func (d *Document) unlinkPage(page *pdfObject) {
 // unlinkPageContent takes what a page draws out of the document, for a call
 // that puts a picture of the page in its place. It is unlinkPage for a page
 // that stays, with its annotations: what other resources still list of what
-// it drew goes, and what the structure tree holds for it, and its thumbnail,
-// a picture of the page as it was.
+// it drew goes, and what the structure tree holds for it, and what the page
+// itself says of it: its thumbnail, a picture of the page as it was, its
+// metadata, the private data of the program that made it, its viewports.
 //
 // The caller gives the page its new /Resources and /Contents.
 func (d *Document) unlinkPageContent(page *pdfObject) {
@@ -111,10 +126,8 @@ func (d *Document) unlinkPageContent(page *pdfObject) {
 			gone.keys[key] = true
 		}
 	}
-	for _, key := range []string{"/Contents", "/Resources", "/Group", "/Thumb", "/StructParents"} {
-		d.unlink(dict[key])
-		delete(dict, key)
-	}
+	d.takeOut(dict, "/Contents", "/Resources", "/Group", "/Thumb", "/StructParents",
+		"/Metadata", "/PieceInfo", "/LastModified", "/SeparationInfo", "/VP", "/LGIDict")
 }
 
 // unlinkPages takes out the pages of removed that d.pages does not list any
