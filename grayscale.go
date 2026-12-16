@@ -2,8 +2,6 @@
 
 package asposepdf
 
-import ()
-
 // ConvertToGrayscale converts the document to grayscale in place: every
 // device colour set in a content stream (text, vector graphics), every raster
 // image, shading and annotation colour is mapped to its luminance grey. The
