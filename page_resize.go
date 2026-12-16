@@ -290,7 +290,7 @@ func (p *Page) applyResize(rp resizePlan) {
 	// The closing Q carries the append marker: the original content is now
 	// isolated in its own q…Q, so later drawing appends after it, in the
 	// new page's coordinates, without another wrap.
-	end := newContentStream(d, []byte("\nQ\n"), pdfDict{contentAppendMarkerKey: true})
+	end := p.closingStream()
 	wrapped := make(pdfArray, 0, len(entries)+2)
 	wrapped = append(wrapped, start)
 	wrapped = append(wrapped, entries...)

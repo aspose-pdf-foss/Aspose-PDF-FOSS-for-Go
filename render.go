@@ -208,7 +208,13 @@ func (rd *renderer) run() {
 // dmat returns the current user-space → device matrix.
 func (rd *renderer) dmat() [6]float64 { return matMul(rd.gs.ctm, rd.base) }
 
+// exec runs the content of a page, form, pattern cell or glyph. States are
+// saved and restored within it: a Q with no q of this content does nothing,
+// rather than take the state of the content that draws it, and a q left open
+// ends with it.
 func (rd *renderer) exec(ops []contentOp) {
+	base, tsBase := len(rd.stack), len(rd.tsStack)
+	defer func() { rd.stack, rd.tsStack = rd.stack[:base], rd.tsStack[:tsBase] }()
 	for _, op := range ops {
 		if rd.stencil > 0 && colourOperator(op.Operator) {
 			continue
@@ -220,11 +226,11 @@ func (rd *renderer) exec(ops []contentOp) {
 			rd.stack = append(rd.stack, rd.gs)
 			rd.tsStack = append(rd.tsStack, rd.ts)
 		case "Q":
-			if n := len(rd.stack); n > 0 {
+			if n := len(rd.stack); n > base {
 				rd.gs = rd.stack[n-1]
 				rd.stack = rd.stack[:n-1]
 			}
-			if n := len(rd.tsStack); n > 0 {
+			if n := len(rd.tsStack); n > tsBase {
 				// The text-state parameters (Tf, Tc, Tw, Th, Tl, Tmode, Ts) are
 				// part of the graphics state and revert on Q (ISO 32000-1 Table
 				// 52). The text matrices Tm/Tlm are text-object state, not

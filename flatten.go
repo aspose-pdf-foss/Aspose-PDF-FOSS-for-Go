@@ -224,7 +224,7 @@ func (d *Document) bakeAppearanceOntoPage(pageObj *pdfObject, annotDict pdfDict)
 	if !ok {
 		return false, nil
 	}
-	rect, ok := readRectArray(annotDict["/Rect"])
+	rect, ok := normRect(shFloats(d.objects, annotDict["/Rect"])) // not one of no size
 	if !ok {
 		return false, nil
 	}
@@ -233,8 +233,13 @@ func (d *Document) bakeAppearanceOntoPage(pageObj *pdfObject, annotDict pdfDict)
 	if page == nil {
 		return false, fmt.Errorf("flatten: annotation page not found")
 	}
+	// Viewers draw an appearance that does not say it is a form; Do does not
+	// draw an XObject without a /Subtype.
+	if dictGetName(apStream.Dict, "/Subtype") == "" {
+		apStream.Dict["/Subtype"] = pdfName("/Form")
+	}
 
-	matrix := appearanceMatrix(apStream.Dict, rect)
+	matrix := appearanceMatrix(d.objects, apStream, rect)
 	name := page.registerFormXObject(apRef)
 	ops := fmt.Sprintf("\nq\n%s cm\n%s Do\nQ\n", matrix, name)
 	if err := page.appendToContentStream([]byte(ops)); err != nil {
@@ -284,53 +289,16 @@ func normalAppearanceRef(objects map[int]*pdfObject, annotDict pdfDict) (pdfRef,
 	return pdfRef{}, false
 }
 
-// appearanceMatrix returns the "A B C D E F cm" placement matrix that maps a
-// Form XObject's transformed bounding box onto rect, per ISO 32000-1 §12.5.5
-// (Algorithm: Appearance streams). The form's own /Matrix is applied by the Do
-// operator, so this matrix maps the /Matrix-transformed /BBox to /Rect.
-func appearanceMatrix(apDict pdfDict, rect Rectangle) string {
-	bx0, by0, bx1, by1 := 0.0, 0.0, rect.URX-rect.LLX, rect.URY-rect.LLY
-	if bb, ok := apDict["/BBox"].(pdfArray); ok && len(bb) == 4 {
-		bx0, _ = toFloat(bb[0])
-		by0, _ = toFloat(bb[1])
-		bx1, _ = toFloat(bb[2])
-		by1, _ = toFloat(bb[3])
+// appearanceMatrix returns the "a b c d e f" of the cm that places an
+// appearance in rect, as the renderer places it. One with no usable /BBox is
+// put at the corner of rect in its own size.
+func appearanceMatrix(objects map[int]*pdfObject, ap *pdfStream, rect [4]float64) string {
+	m, ok := annotAppearanceMatrix(objects, ap, rect)
+	if !ok {
+		m = translateMatrix(rect[0], rect[1])
 	}
-	m := [6]float64{1, 0, 0, 1, 0, 0}
-	if mm, ok := apDict["/Matrix"].(pdfArray); ok && len(mm) == 6 {
-		for i := 0; i < 6; i++ {
-			m[i], _ = toFloat(mm[i])
-		}
-	}
-
-	// Transform the four BBox corners by the form matrix and take their
-	// axis-aligned bounding box.
-	xs := [4]float64{}
-	ys := [4]float64{}
-	corners := [4][2]float64{{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1}}
-	for i, c := range corners {
-		xs[i] = m[0]*c[0] + m[2]*c[1] + m[4]
-		ys[i] = m[1]*c[0] + m[3]*c[1] + m[5]
-	}
-	tx0, ty0, tx1, ty1 := xs[0], ys[0], xs[0], ys[0]
-	for i := 1; i < 4; i++ {
-		tx0 = minF(tx0, xs[i])
-		tx1 = maxF(tx1, xs[i])
-		ty0 = minF(ty0, ys[i])
-		ty1 = maxF(ty1, ys[i])
-	}
-
-	sx, sy := 1.0, 1.0
-	if tx1-tx0 != 0 {
-		sx = (rect.URX - rect.LLX) / (tx1 - tx0)
-	}
-	if ty1-ty0 != 0 {
-		sy = (rect.URY - rect.LLY) / (ty1 - ty0)
-	}
-	e := rect.LLX - sx*tx0
-	fv := rect.LLY - sy*ty0
 	return fmt.Sprintf("%s 0 0 %s %s %s",
-		formatFloat(sx), formatFloat(sy), formatFloat(e), formatFloat(fv))
+		formatFloat(m[0]), formatFloat(m[3]), formatFloat(m[4]), formatFloat(m[5]))
 }
 
 // registerFormXObject adds the appearance Form XObject to the page's
@@ -378,23 +346,6 @@ func (d *Document) pageForObject(obj *pdfObject) *Page {
 		}
 	}
 	return nil
-}
-
-// readRectArray reads a [llx lly urx ury] rectangle from a PDF array value.
-func readRectArray(v pdfValue) (Rectangle, bool) {
-	arr, ok := v.(pdfArray)
-	if !ok || len(arr) != 4 {
-		return Rectangle{}, false
-	}
-	llx, _ := toFloat(arr[0])
-	lly, _ := toFloat(arr[1])
-	urx, _ := toFloat(arr[2])
-	ury, _ := toFloat(arr[3])
-	// Normalize so LL is the lower-left corner.
-	return Rectangle{
-		LLX: minF(llx, urx), LLY: minF(lly, ury),
-		URX: maxF(llx, urx), URY: maxF(lly, ury),
-	}, true
 }
 
 // buildDictToID maps each dict's identity to its object ID. pdfDict is a map

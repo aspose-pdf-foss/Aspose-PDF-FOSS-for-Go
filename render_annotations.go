@@ -187,14 +187,14 @@ func (rd *renderer) fillUserRect(rect [4]float64, r, g, b uint8) {
 // drawAnnotationAppearance renders one appearance Form XObject with a fresh
 // graphics state whose CTM (m) maps the transformed appearance box onto the
 // annotation rect; drawFormXObject then concatenates the form's own /Matrix.
+// The text state is fresh too: the page's content may end with a character
+// spacing or an invisible rendering mode of its own in effect.
 func (rd *renderer) drawAnnotationAppearance(ap *pdfStream, m [6]float64) {
-	savedGS, savedRes, savedStack := rd.gs, rd.res, len(rd.stack)
+	savedGS, savedRes := rd.gs, rd.res
 	rd.gs = gstate{ctm: m, fillA: 1, strokeA: 1, lineWidth: 1}
+	rd.ts = textState{hScale: 1}
 	rd.drawFormXObject(ap)
 	rd.gs, rd.res = savedGS, savedRes
-	if len(rd.stack) > savedStack {
-		rd.stack = rd.stack[:savedStack]
-	}
 	rd.resetPath()
 }
 

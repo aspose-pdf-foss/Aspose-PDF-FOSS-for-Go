@@ -3,6 +3,7 @@
 package asposepdf
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 )
@@ -221,7 +222,9 @@ func newContentStream(doc *Document, data []byte, extraDict pdfDict) pdfRef {
 // the transition has already happened so it is never redone. If there
 // was no existing content at all, there is nothing to protect against
 // and nothing to wrap — the new stream simply becomes /Contents outright,
-// the same minimal single-stream shape a brand-new page always had.
+// the same minimal single-stream shape a brand-new page always had. Content
+// that leaves states of its own saved is closed with as many `Q` more
+// (closingStream).
 func (p *Page) appendToContentStream(data []byte) error {
 	if err := p.checkCanvasNotFrozen(); err != nil {
 		return err
@@ -283,7 +286,7 @@ func (p *Page) appendToContentStream(data []byte) error {
 		p.contentsBounded, p.contentsLen = true, len(grown)
 	default:
 		qRef := newContentStream(p.doc, []byte("q\n"), nil)
-		endRef := newContentStream(p.doc, []byte("Q\n"), pdfDict{contentAppendMarkerKey: true})
+		endRef := p.closingStream()
 		wrapped := make(pdfArray, 0, len(entries)+3)
 		wrapped = append(wrapped, qRef)
 		wrapped = append(wrapped, entries...)
@@ -293,6 +296,42 @@ func (p *Page) appendToContentStream(data []byte) error {
 		p.contentsBounded, p.contentsLen = true, len(wrapped)
 	}
 	return nil
+}
+
+// closingStream makes the stream that ends the page's present content, which a
+// `q` is to stand before: the `Q` of that one, and one for every `q` the
+// content leaves open. With a single `Q` the innermost of those was closed
+// instead, and what was drawn next had the matrix, clip and text state of the
+// content (pdf-go-b77z).
+func (p *Page) closingStream() pdfRef {
+	open := 1
+	if data, err := p.contentStreams(); err == nil {
+		open = statesLeftOpen(data, open)
+	}
+	return newContentStream(p.doc, bytes.Repeat([]byte("Q\n"), open), pdfDict{contentAppendMarkerKey: true})
+}
+
+// statesLeftOpen returns how many graphics states are saved after the content,
+// run with open of them saved before it. A `Q` with nothing to restore does
+// nothing. What cannot be read further ends the count.
+func statesLeftOpen(content []byte, open int) int {
+	for l := newLexer(content); ; {
+		tok, err := l.Next()
+		if err != nil || tok.kind == tokEOF {
+			return open
+		}
+		if tok.kind != tokKeyword {
+			continue
+		}
+		switch string(tok.raw) {
+		case "q":
+			open++
+		case "Q":
+			open = max(open-1, 0)
+		case "BI":
+			parseInlineImage(l)
+		}
+	}
 }
 
 // prependToContentStream inserts data BEFORE the page's existing
