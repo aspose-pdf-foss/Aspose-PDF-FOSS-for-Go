@@ -18,6 +18,9 @@ type HiddenDataSanitizationOptions struct {
 	// RemoveMetadata clears the /Info dictionary and the XMP packet, the
 	// metadata streams of everything else that may have one (pages, images,
 	// forms, fonts), and the information of article threads (title, author).
+	// A JPEG or JPEG 2000 image loses what its file says of it (Exif with the
+	// place it was taken, XMP, IPTC, comments, thumbnails), and no pixel of
+	// it changes.
 	RemoveMetadata bool
 	// RemoveAttachments drops every embedded file: document-level and
 	// page-pinned ones, those associated with a page or another object
@@ -173,6 +176,7 @@ func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanit
 		d.ClearInfo()
 		d.ClearXMP()
 		d.removeObjectMetadata()
+		d.removeImageFileMetadata()
 		d.removeThreadInfo()
 		res.MetadataRemoved = true
 		didWork = true

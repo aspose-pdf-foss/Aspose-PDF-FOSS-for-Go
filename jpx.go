@@ -157,9 +157,10 @@ func jpxParseBoxes(data []byte) []byte {
 			length = int(binary.BigEndian.Uint64(data[p+8:]))
 			hdr = 16
 		}
-		end := p + length
-		if length == 0 || end > len(data) || end <= p {
-			end = len(data)
+		// A length that cannot be one, 0 among them, is the rest of the file.
+		end := len(data)
+		if length >= hdr && length < len(data)-p {
+			end = p + length
 		}
 		if typ == "jp2c" {
 			return data[p+hdr : end]

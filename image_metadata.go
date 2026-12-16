@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: MIT
+
+package asposepdf
+
+import (
+	"bytes"
+	"encoding/binary"
+	"slices"
+)
+
+// A JPEG and a JPEG 2000 image are in a document as their files were: with
+// the place and the time a photograph was taken, the camera, the author, a
+// caption, and often a small picture of the image as it was before it was cut
+// or painted over. No viewer of the document reads any of it. What follows
+// takes it out without decoding the image, so that no pixel changes.
+
+// removeImageFileMetadata takes out of the data of every JPEG and JPEG 2000
+// image what is not needed to draw it.
+func (d *Document) removeImageFileMetadata() {
+	for _, obj := range d.objects {
+		if st, ok := obj.Value.(*pdfStream); ok && !st.Decoded {
+			stripImageFile(st)
+		}
+	}
+}
+
+// stripImageFile does that for one stream. An image file may be packed once
+// more, /Filter [/FlateDecode /DCTDecode]: it is left unpacked when something
+// is taken out of it, since the image file is compressed by itself.
+func stripImageFile(st *pdfStream) {
+	filters := filterChain(st.Dict)
+	if len(filters) == 0 {
+		return
+	}
+	last := len(filters) - 1
+	var strip func([]byte) []byte
+	switch filters[last] {
+	case "/DCTDecode", "/DCT":
+		strip = stripJPEG
+	case "/JPXDecode":
+		strip = stripJPX
+	default:
+		return
+	}
+	data := st.Data
+	var parms pdfDict
+	if last > 0 {
+		outer, inner := pdfArray{}, pdfArray{}
+		list := toParamsList(st.Dict["/DecodeParms"], len(filters))
+		for i, f := range filters[:last] {
+			outer = append(outer, pdfName(f))
+			inner = append(inner, list[i])
+		}
+		unpacked, err := decodeStream(pdfDict{"/Filter": outer, "/DecodeParms": inner}, data)
+		if err != nil {
+			return // no reader gets to the image either
+		}
+		data, parms = unpacked, list[last]
+	}
+	out := strip(data)
+	if bytes.Equal(out, data) {
+		return
+	}
+	st.Data = out
+	st.memo.Store(nil)
+	if last > 0 {
+		st.Dict["/Filter"] = pdfName(filters[last])
+		delete(st.Dict, "/DecodeParms")
+		if parms != nil {
+			st.Dict["/DecodeParms"] = parms
+		}
+	}
+}
+
+// stripJPEG returns a JPEG file without its comments, its application
+// segments but for the ones a decoder reads, and whatever follows its end.
+// Data that is no JPEG is returned as it is, and so is the rest of one from
+// where it cannot be followed.
+func stripJPEG(data []byte) []byte {
+	if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
+		return data
+	}
+	out := append(make([]byte, 0, len(data)), 0xff, 0xd8)
+	for p := 2; ; {
+		// The next marker, past what lies before it and fill bytes: a
+		// decoder skips both.
+		for p+1 < len(data) && (data[p] != 0xff || data[p+1] == 0xff || data[p+1] == 0) {
+			p++
+		}
+		if p+1 >= len(data) {
+			return out
+		}
+		marker := data[p+1]
+		switch {
+		case marker == 0xd9: // the end
+			return append(out, 0xff, marker)
+		case marker == 0x01 || marker >= 0xd0 && marker <= 0xd8: // has no length
+			p += 2
+			continue
+		}
+		end := len(data)
+		if p+4 <= end {
+			end = p + 2 + int(binary.BigEndian.Uint16(data[p+2:]))
+		}
+		if end < p+4 || end > len(data) {
+			if !isJPEGExtra(marker) {
+				out = append(out, data[p:]...)
+			}
+			return out
+		}
+		out = append(out, jpegSegment(marker, data[p:end])...)
+		p = end
+		if marker == 0xda {
+			p = codedEnd(data, p)
+			out = append(out, data[end:p]...)
+		}
+	}
+}
+
+// codedEnd returns where the coded data of a JPEG that starts at p ends: at
+// the marker of the end, or at a segment. Restart markers are part of it, with
+// fill bytes before them or not. So is what looks like a segment and has no
+// marker after it: in damaged data a decoder goes on at the next restart.
+func codedEnd(data []byte, p int) int {
+	for ; p < len(data); p++ {
+		if data[p] != 0xff {
+			continue
+		}
+		start := p
+		for p+1 < len(data) && data[p+1] == 0xff {
+			p++
+		}
+		if p+1 >= len(data) || data[p+1] == 0xd9 {
+			return start
+		}
+		if m := data[p+1]; m <= 0x01 || m >= 0xd0 && m <= 0xd8 || p+4 > len(data) {
+			continue
+		}
+		end := p + 2 + int(binary.BigEndian.Uint16(data[p+2:]))
+		if end == len(data) || end < len(data) && data[end] == 0xff {
+			return start
+		}
+	}
+	return len(data)
+}
+
+// isJPEGExtra reports whether a segment is an application's or a comment.
+func isJPEGExtra(marker byte) bool { return marker >= 0xe0 && marker <= 0xef || marker == 0xfe }
+
+// jpegSegment returns what stays of a segment, given with its marker and its
+// length. Of the application segments that is the JFIF header without its
+// thumbnail, the color profile, and Adobe's, which tells how the colors are
+// coded.
+func jpegSegment(marker byte, seg []byte) []byte {
+	if !isJPEGExtra(marker) {
+		return seg
+	}
+	body := seg[4:]
+	keep := 0
+	switch {
+	case marker == 0xe0 && len(body) >= 14 && bytes.HasPrefix(body, []byte("JFIF\x00")):
+		keep = 14
+	case marker == 0xe2 && bytes.HasPrefix(body, []byte("ICC_PROFILE\x00")):
+		keep = len(body)
+	case marker == 0xee && len(body) >= 12 && bytes.HasPrefix(body, []byte("Adobe")):
+		keep = 12
+	}
+	if keep == 0 {
+		return nil
+	}
+	out := append([]byte{0xff, marker, 0, 0}, body[:keep]...)
+	binary.BigEndian.PutUint16(out[2:], uint16(keep+2))
+	if marker == 0xe0 {
+		out[4+12], out[4+13] = 0, 0 // the size of the thumbnail
+	}
+	return out
+}
+
+// The boxes of a JPEG 2000 file that are needed to draw the image, and the
+// ones that have boxes inside.
+var (
+	jpxDrawnBoxes = []string{"jP  ", "ftyp", "rreq", "jp2h", "ihdr", "bpcc", "colr", "pclr", "cmap", "cdef", "res ", "jpch", "jplh", "cgrp",
+		"opct", "creg", "comp", "copt", "inst", "dtbl", "ftbl", "flst", "jp2c"}
+	jpxSuperBoxes = []string{"jp2h", "jpch", "jplh", "comp"}
+)
+
+// stripJPX returns a JPEG 2000 file, or a bare codestream, without its
+// metadata: the boxes no decoder needs and the comments of the codestream.
+// Data in which no image is found is returned as it is.
+func stripJPX(data []byte) []byte {
+	if bytes.HasPrefix(data, []byte{0xff, 0x4f}) {
+		return stripCodestream(data)
+	}
+	if jpxParseBoxes(data) == nil {
+		return data
+	}
+	return stripBoxes(data)
+}
+
+func stripBoxes(data []byte) []byte {
+	var out []byte
+	for p := 0; p+8 <= len(data); {
+		// As jpxParseBoxes reads them.
+		size, header := int64(binary.BigEndian.Uint32(data[p:])), 8
+		if size == 1 {
+			if p+16 > len(data) {
+				break
+			}
+			size, header = int64(binary.BigEndian.Uint64(data[p+8:])), 16
+		}
+		end := len(data)
+		if size >= int64(header) && size < int64(len(data)-p) {
+			end = p + int(size)
+		}
+		kind := string(data[p+4 : p+8])
+		body := data[p+header : end]
+		p = end
+		if !slices.Contains(jpxDrawnBoxes, kind) {
+			continue
+		}
+		if kind == "jp2c" {
+			body = stripCodestream(body)
+		} else if slices.Contains(jpxSuperBoxes, kind) {
+			body = stripBoxes(body)
+		}
+		if n := len(body) + 8; int64(n) <= 0xffffffff {
+			out = binary.BigEndian.AppendUint32(out, uint32(n))
+			out = append(out, kind...)
+		} else {
+			out = binary.BigEndian.AppendUint32(out, 1)
+			out = append(out, kind...)
+			out = binary.BigEndian.AppendUint64(out, uint64(n+8))
+		}
+		out = append(out, body...)
+	}
+	return out
+}
+
+// stripCodestream returns a JPEG 2000 codestream with its comments blanked,
+// since the parts of it say how long they are, and without what follows its
+// end.
+func stripCodestream(data []byte) []byte {
+	out := bytes.Clone(data)
+	tileEnd := 0 // where the tile part ends whose header is read, when known
+	for p := 2; p+2 <= len(out); {
+		marker := binary.BigEndian.Uint16(out[p:])
+		switch marker {
+		case 0xffd9: // the end
+			return out[:p+2]
+		case 0xff93: // the data of the part
+			if tileEnd <= p {
+				// Its length is not known. No marker but the end is above
+				// 0xff92 in coded data.
+				if at := bytes.Index(out[p:], []byte{0xff, 0xd9}); at >= 0 {
+					return out[:p+at+2]
+				}
+				return out
+			}
+			p = tileEnd
+			continue
+		}
+		if p+4 > len(out) || marker < 0xff00 {
+			return out
+		}
+		end := p + 2 + int(binary.BigEndian.Uint16(out[p+2:]))
+		if end < p+4 || end > len(out) {
+			return out
+		}
+		switch {
+		case marker == 0xff90 && end >= p+12: // a tile part
+			tileEnd = 0
+			if size := int64(binary.BigEndian.Uint32(out[p+6:])); size <= int64(len(out)-p) {
+				tileEnd = p + int(size) // 0 for the last part of some files: up to the end
+			}
+		case marker == 0xff64 && end > p+6:
+			clear(out[p+6 : end])
+		}
+		p = end
+	}
+	return out
+}
