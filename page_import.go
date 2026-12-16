@@ -24,8 +24,9 @@ type importedPage struct {
 
 // ImportPage imports page pageNum (1-based) of src as a Form XObject that
 // can be placed on any page of d with Page.AddForm: the page's content and
-// its whole resource graph are copied once, and every placement draws the
-// same object. The form's box is the page as a viewer shows it (its CropBox,
+// the resources it draws with are copied once, and every placement draws the
+// same object. What resources shared with other pages of src list for those
+// is not copied. The form's box is the page as a viewer shows it (its CropBox,
 // turned by its /Rotate), so Size reports the displayed dimensions. Importing
 // the same page again returns a form for the same object, and pages of one
 // source share the fonts and images they have in common. src may be d itself.
@@ -66,7 +67,9 @@ func (d *Document) importPageOnce(src *Document, pageNum int) (int, Rectangle, e
 			return ip.formID, ip.shown, nil
 		}
 	}
+	defer src.holdDecoded().release()
 	var idMap map[int]int
+	view := &importView{objects: src.objects}
 	if src == d {
 		// A page of this document already has its resources here: every
 		// object maps to itself, taken afresh, as objects added since an
@@ -84,8 +87,11 @@ func (d *Document) importPageOnce(src *Document, pageNum int) (int, Rectangle, e
 			idMap = map[int]int{}
 			d.importMaps[src] = idMap
 		}
+		view = src.importPagesView(srcPage)
 	}
-	id, shown, err := d.importPageAsXObject(src, srcPage, idMap)
+	var id int
+	var shown Rectangle
+	view.importOnce(d, idMap, func() { id, shown, err = d.importPageAsXObject(view, srcPage, idMap) })
 	if err != nil {
 		return 0, Rectangle{}, err
 	}
