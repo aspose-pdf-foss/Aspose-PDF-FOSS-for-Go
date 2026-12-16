@@ -13,7 +13,7 @@ import (
 // withHiddenData, by the option of Sanitize that clears them. Each holds a
 // marker with its name.
 var hiddenPlaces = map[string][]string{
-	"metadata":    {"info", "xmp", "pagemeta", "imagemeta", "annotmeta", "thread", "beadthread"},
+	"metadata":    {"info", "xmp", "pagemeta", "imagemeta", "imagefile", "annotmeta", "thread", "beadthread"},
 	"attachments": {"named", "pinned", "catalogaf", "pageaf", "imageaf", "elementaf", "media", "related", "portfolio"},
 	"private":     {"catalogpiece", "pagepiece", "pagemod", "formpiece", "formmod", "thumb", "straypage", "template", "namedlook", "slides", "spider", "ids", "urls"},
 	"forms":       {"fieldvalue", "strayvalue", "strayoff", "hiddenwidget", "unlisted", "perms", "dss"},
@@ -48,7 +48,7 @@ func withHiddenData(t *testing.T) *Document {
 	page := d.pages[0].Value.(pdfDict)
 	on := pdfRef{Num: d.pages[0].Num}
 
-	image := markedImage("plain")
+	image := markedImage(mark("imagefile"))
 	image.Dict["/Metadata"], image.Dict["/AF"] = meta("imagemeta"), pdfArray{file("imageaf")}
 	drawn := plainForm(pdfDict{}, "0 0 3 3 re f\n")
 	drawn.Dict["/PieceInfo"] = pdfDict{"/App": pdfDict{"/Private": stream(pdfDict{}, "formpiece")}}
@@ -61,7 +61,9 @@ func withHiddenData(t *testing.T) *Document {
 	page["/AF"] = asObject(d, pdfArray{file("pageaf")})
 	page["/PieceInfo"] = pdfDict{"/App": pdfDict{"/Private": mark("pagepiece")}}
 	page["/LastModified"] = mark("pagemod")
-	page["/Thumb"] = asObject(d, markedImage(mark("thumb")))
+	thumb := markedImage("plain")
+	thumb.Dict["/Name"] = mark("thumb")
+	page["/Thumb"] = asObject(d, thumb)
 	page["/SeparationInfo"] = pdfDict{"/DeviceColorant": mark("separation")}
 	page["/VP"] = pdfArray{pdfDict{"/Type": pdfName("/Viewport"), "/BBox": pdfArray{0, 0, 9, 9}, "/Name": mark("viewport")}}
 	page["/LGIDict"] = pdfDict{"/Description": mark("geo")}
@@ -170,7 +172,7 @@ func TestSanitizeOptionsClearWhatTheySay(t *testing.T) {
 		// The form and the image are drawn no more, with what they hold; the
 		// structure goes as a whole.
 		{"images", HiddenDataSanitizationOptions{ConvertPagesToImages: true, ImageDPI: 36},
-			[]string{"formpiece", "formmod", "imagemeta", "imageaf", "elementaf", "unlisted"}, nil},
+			[]string{"formpiece", "formmod", "imagemeta", "imagefile", "imageaf", "elementaf", "unlisted"}, nil},
 	} {
 		t.Run(tc.option, func(t *testing.T) {
 			builtAndOpened(t, withHiddenData, func(t *testing.T, d *Document) {
