@@ -152,6 +152,14 @@ func TestExtractOfEveryPageAfterDeletePage(t *testing.T) {
 	part, err = sharedByHand(t, false).Extract(PageRange{1, 1}, PageRange{2, 3})
 	mustT(t, err)
 	checkShared(t, saved(t, part), nil, []string{"-unused"})
+	one := twoSharing(t, pdfDict{"/XObject": pdfDict{"/Im1": markedImage(keptMark + "-unused")}}, "", "")
+	mustT(t, one.DeletePage(2))
+	res := one.pages[0].Value.(pdfDict)["/Resources"].(pdfRef)
+	saved(t, one)
+	one.objects[res.Num].Value.(pdfDict)["/XObject"] = pdfDict{"/Im1": asObject(one, markedImage(keptMark+"-unused"))}
+	parts, err := one.Split()
+	mustT(t, err)
+	checkShared(t, saved(t, parts[0]), nil, []string{"-unused"})
 	// A page taken twice is one page.
 	part, err = sharedByHand(t, false).Extract(PageRange{3, 3}, PageRange{3, 3}, PageRange{3, 3})
 	mustT(t, err)
@@ -239,19 +247,25 @@ func TestDeletedPageLeavesSharedShadingsWhole(t *testing.T) {
 	shading := func() pdfRef {
 		return asObject(d, pdfDict{"/ShadingType": 2, "/ColorSpace": pdfName("/DeviceRGB"), "/Coords": pdfArray{0, 0, 200, 0}, "/Function": function(1, 1)})
 	}
-	// The mask of the pattern draws an image of the shared resources.
-	group := asObject(d, &pdfStream{Dict: pdfDict{"/Type": pdfName("/XObject"), "/Subtype": pdfName("/Form"), "/BBox": pdfArray{0, 0, 200, 200},
-		"/Group": pdfDict{"/S": pdfName("/Transparency"), "/CS": pdfName("/DeviceGray")}}, Data: []byte("q 200 0 0 200 0 0 cm /Im1 Do Q"), Decoded: true})
-	mask := func() pdfRef {
+	// The masks of the pattern and of the graphics state each draw an image of
+	// the shared resources.
+	group := func(image string) pdfRef {
+		return asObject(d, &pdfStream{Dict: pdfDict{"/Type": pdfName("/XObject"), "/Subtype": pdfName("/Form"), "/BBox": pdfArray{0, 0, 200, 200},
+			"/Group": pdfDict{"/S": pdfName("/Transparency"), "/CS": pdfName("/DeviceGray")}}, Data: []byte("q 200 0 0 200 0 0 cm " + image + " Do Q"), Decoded: true})
+	}
+	ofPattern, ofState := group("/Im1"), group("/Im2")
+	mask := func(group pdfRef) pdfRef {
 		return asObject(d, pdfDict{"/SMask": asObject(d, pdfDict{"/S": pdfName("/Luminosity"), "/G": group})})
 	}
 	res := asObject(d, pdfDict{
-		"/XObject":   pdfDict{"/Im1": asObject(d, markedImage(keptMark+"-maskimage"))},
-		"/Pattern":   pdfDict{"/P1": asObject(d, pdfDict{"/PatternType": 2, "/Shading": shading(), "/ExtGState": mask()})},
+		"/XObject":   pdfDict{"/Im1": asObject(d, markedImage(keptMark+"-patternimage")), "/Im2": asObject(d, markedImage(keptMark+"-stateimage"))},
+		"/Pattern":   pdfDict{"/P1": asObject(d, pdfDict{"/PatternType": 2, "/Shading": shading(), "/ExtGState": mask(ofPattern)})},
 		"/Shading":   pdfDict{"/Shading": shading()},
-		"/ExtGState": pdfDict{"/ExtGState": mask()},
+		"/ExtGState": pdfDict{"/ExtGState": mask(ofState)},
 	})
-	d.objects[group.Num].Value.(*pdfStream).Dict["/Resources"] = res
+	for _, g := range []pdfRef{ofPattern, ofState} {
+		d.objects[g.Num].Value.(*pdfStream).Dict["/Resources"] = res
+	}
 	for i, content := range []string{"/P1 gs /Shading sh", "/Pattern cs /P1 scn 0 0 200 90 re f\nq 0 100 200 50 re W n /Shading sh Q\n/ExtGState gs 0 160 200 40 re f\n"} {
 		page := d.pages[i].Value.(pdfDict)
 		page["/Resources"] = res
@@ -261,7 +275,7 @@ func TestDeletedPageLeavesSharedShadingsWhole(t *testing.T) {
 	n := len(d.objects)
 	mustT(t, d.DeletePage(1))
 	file := saved(t, d)
-	checkShared(t, file, nil, []string{"-maskimage"})
+	checkShared(t, file, nil, []string{"-patternimage", "-stateimage"})
 	if !slices.Equal(want, pagePixels(t, reopened(t, file), 1)) {
 		t.Error("the page that stays is drawn otherwise than before")
 	}
