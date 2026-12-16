@@ -75,7 +75,7 @@ func TestStandardSecurityR2(t *testing.T) {
 	// The per-object key for a 5-byte document key must be 10 bytes
 	// (keyLen + 5), not the 16 used for 128-bit documents.
 	st := &encryptState{algorithm: EncryptionAlgRC4_128, key: key}
-	if got := len(st.objectKey(7)); got != keyLen+5 {
+	if got := len(st.objectKey(7, 0)); got != keyLen+5 {
 		t.Errorf("objectKey length = %d, want %d", got, keyLen+5)
 	}
 }

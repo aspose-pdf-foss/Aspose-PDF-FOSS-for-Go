@@ -41,6 +41,9 @@ type lexer struct {
 	// eager, when set, is the budget a stream is decoded within at parse
 	// time (eagerBudget); nil leaves the per-stream limit alone.
 	eager *eagerBudget
+	// lengthOf, when set, returns the number a stream's indirect /Length
+	// leads to, -1 for none (rawDocument.lengthOf).
+	lengthOf func(pdfRef) int
 	// noInlineEnd says that no EI past pos has content after it
 	// (parseInlineImage).
 	noInlineEnd bool

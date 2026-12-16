@@ -281,13 +281,12 @@ func endsObject(tok token) bool {
 	return tok.kind == tokKeyword && (string(tok.raw) == "endobj" || string(tok.raw) == "obj")
 }
 
-// readStreamData reads raw stream bytes for the current stream. It uses a
-// direct integer /Length when present and in range; otherwise — when
-// /Length is an indirect reference (valid per ISO 32000-1 §7.3.8.2),
-// missing, or out of range — it falls back to scanning for the
-// "endstream" keyword. The indirect-reference case cannot be resolved
-// here (the lexer has no object table), so the scan is the robust path
-// and also tolerates a wrong /Length.
+// readStreamData reads raw stream bytes for the current stream. It uses the
+// integer /Length, direct or where a reference leads (valid per ISO 32000-1
+// §7.3.8.2; l.lengthOf), when it is in range and the data end there;
+// otherwise it falls back to scanning for the "endstream" keyword. The scan
+// cannot tell an end of line before the keyword from data that end in one, so
+// it takes away the last bytes of one stream in a hundred or so.
 func readStreamData(l *lexer, d pdfDict) ([]byte, error) {
 	length := -1
 	switch v := d["/Length"].(type) {
@@ -295,11 +294,15 @@ func readStreamData(l *lexer, d pdfDict) ([]byte, error) {
 		length = v
 	case float64:
 		length = int(v)
+	case pdfRef:
+		if l.lengthOf != nil {
+			length = l.lengthOf(v)
+		}
 	}
 
-	// A usable direct /Length is taken verbatim — but only when "endstream"
+	// A usable /Length is taken verbatim — but only when "endstream"
 	// actually follows the claimed data (allowing the optional EOL before it,
-	// ISO 32000-1 §7.3.8.1). A wrong direct /Length that merely fits in the file
+	// ISO 32000-1 §7.3.8.1). A wrong /Length that merely fits in the file
 	// (e.g. a literal "/Length 1" in front of a 5 KB content stream) would
 	// otherwise truncate the stream; verifying the terminator catches that and
 	// falls through to the endstream scan, matching Acrobat/MuPDF/pdf.js.
@@ -311,7 +314,7 @@ func readStreamData(l *lexer, d pdfDict) ([]byte, error) {
 		return data, nil
 	}
 
-	// Otherwise /Length is an indirect reference, missing, wrong, or out of range:
+	// Otherwise /Length is missing, wrong, out of range or not to be had here:
 	// scan for the "endstream" keyword and take everything up to the single
 	// end-of-line that precedes it.
 	idx := streamEndIndex(l.data[l.pos:])
@@ -1194,8 +1197,14 @@ func parseIndirectObject(data []byte, offset int64) (*pdfObject, error) {
 // parseIndirectObjectBudget is parseIndirectObject decoding a stream
 // within budget (eagerBudget).
 func parseIndirectObjectBudget(data []byte, offset int64, budget *eagerBudget) (*pdfObject, error) {
+	return parseIndirectObjectIn(data, offset, budget, nil)
+}
+
+// parseIndirectObjectIn is parseIndirectObjectBudget for an object of a file
+// whose other objects can be read: lengthOf is for the lexer.
+func parseIndirectObjectIn(data []byte, offset int64, budget *eagerBudget, lengthOf func(pdfRef) int) (*pdfObject, error) {
 	l := newLexerAt(data, int(offset))
-	l.eager = budget
+	l.eager, l.lengthOf = budget, lengthOf
 
 	tok1, err := l.Next()
 	if err != nil || tok1.kind != tokInt {
