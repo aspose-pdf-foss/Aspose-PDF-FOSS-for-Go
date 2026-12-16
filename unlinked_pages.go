@@ -24,6 +24,9 @@ type pagesGone struct {
 	pages  map[int]bool // the page objects
 	annots map[int]bool // the annotations: the pages' and those deleted by themselves
 	keys   map[int]bool // their /StructParents and /StructParent: keys of the parent tree
+	// The object references to an image or a form its page no longer draws, by
+	// dictIdentity: another page may draw it still, with a reference of its own.
+	refs map[string]pdfDict
 }
 
 // goneRecord returns the record pruneStructure works from, or nil for a
@@ -33,7 +36,7 @@ func (d *Document) goneRecord() *pagesGone {
 		return nil
 	}
 	if d.gone == nil {
-		d.gone = &pagesGone{pages: map[int]bool{}, annots: map[int]bool{}, keys: map[int]bool{}}
+		d.gone = &pagesGone{pages: map[int]bool{}, annots: map[int]bool{}, keys: map[int]bool{}, refs: map[string]pdfDict{}}
 	}
 	return d.gone
 }
@@ -275,7 +278,7 @@ func (pr *structPruner) kidGone(kid pdfValue, onGone bool, depth int) bool {
 		return onGone
 	case "/OBJR":
 		obj, _ := dict["/Obj"].(pdfRef)
-		if pr.gone.annots[obj.Num] {
+		if pr.gone.annots[obj.Num] || pr.gone.refs[dictIdentity(dict)] != nil {
 			return true
 		}
 		// An XObject drawn on the page; an annotation is on the page that

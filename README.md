@@ -1100,7 +1100,8 @@ stays free of network code.
   `.ReplaceFromStream(r)` (format auto-detected from magic bytes; position and size on the page
   stay unchanged even if the new image's own dimensions differ) or removed entirely with
   `ImageInfo.Remove()` (deletes the XObject reference and its drawing operators from the page;
-  other pages that draw the image keep it, and it is not saved once nothing does. An inline image
+  other pages that draw the image keep it, and it is not saved once nothing does; in a tagged
+  document its description goes from the structure too. An inline image
   and one nested inside a Form XObject cannot be removed: that returns an error). `Replace` changes
   the image wherever the document draws it.
 

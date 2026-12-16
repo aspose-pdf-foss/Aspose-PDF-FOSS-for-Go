@@ -125,7 +125,7 @@ func TestRemoveImageOps(t *testing.T) {
 		{"no block", "2 0 0 2 0 0 cm /Im0 Do (a) Tj", "2 0 0 2 0 0 cm (a) Tj"},
 		{"a block nothing closes", "q 2 0 0 2 0 0 cm /Im0 Do (a) Tj", "q 2 0 0 2 0 0 cm (a) Tj"},
 		{"a Q nothing opens", "Q /Im0 Do Q (a) Tj", "Q Q (a) Tj"},
-		{"marked content in the block", "q /Figure BMC /Im0 Do EMC Q", ""},
+		{"marked content in the block", "q /Figure BMC /Im0 Do EMC Q", "/Figure BMC EMC"},
 		{"marked content around the block", "/Figure BMC q /Im0 Do Q EMC", "/Figure BMC EMC"},
 		{"marked content that opens in the block", "q /P <</MCID 1>> BDC /Im0 Do Q (a) Tj EMC", "q /P <</MCID 1>> BDC Q (a) Tj EMC"},
 		{"marked content that closes in the block", "/P BMC (a) Tj q /Im0 Do EMC Q", "/P BMC (a) Tj q EMC Q"},

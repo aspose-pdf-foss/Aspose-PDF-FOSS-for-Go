@@ -330,8 +330,14 @@ func collectPageDeps(objects map[int]*pdfObject, page *pdfObject) map[int]*pdfOb
 	// Add the page itself directly (skip the type guard in collectObjDeps).
 	deps[page.Num] = page
 	visited[page.Num] = true
+	// Its /Parent names the old page-tree node, whose number the next new
+	// object may have taken (see collectReachableIDs).
 	if d, ok := page.Value.(pdfDict); ok {
-		collectDictDeps(objects, d, deps, visited)
+		for k, v := range d {
+			if k != "/Parent" {
+				collectValueDepsDoc(objects, v, deps, visited)
+			}
+		}
 	}
 	return deps
 }
@@ -399,12 +405,6 @@ func collectValueDepsDepth(objects map[int]*pdfObject, v pdfValue, deps map[int]
 		for _, dv := range val.Dict {
 			collectValueDepsDepth(objects, dv, deps, visited, depth+1)
 		}
-	}
-}
-
-func collectDictDeps(objects map[int]*pdfObject, d pdfDict, deps map[int]*pdfObject, visited map[int]bool) {
-	for _, dv := range d {
-		collectValueDepsDoc(objects, dv, deps, visited)
 	}
 }
 
