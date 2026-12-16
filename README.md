@@ -1099,9 +1099,10 @@ stays free of network code.
   own DPI). An already-placed page image can be swapped in place with `ImageInfo.Replace(path)`/
   `.ReplaceFromStream(r)` (format auto-detected from magic bytes; position and size on the page
   stay unchanged even if the new image's own dimensions differ) or removed entirely with
-  `ImageInfo.Remove()` (deletes the XObject reference and its drawing operators from the page, and
-  the image is not saved unless something else in the document still uses it; page-level images
-  only, not ones nested inside a Form XObject).
+  `ImageInfo.Remove()` (deletes the XObject reference and its drawing operators from the page;
+  other pages that draw the image keep it, and it is not saved once nothing does. An inline image
+  and one nested inside a Form XObject cannot be removed: that returns an error). `Replace` changes
+  the image wherever the document draws it.
 
 </details>
 

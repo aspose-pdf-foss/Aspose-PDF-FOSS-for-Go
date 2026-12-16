@@ -11,6 +11,8 @@ import (
 // Replace replaces the image data with a new image from a file.
 // Format is detected by magic bytes (JPEG, PNG). Dimensions may change.
 // Position and size on the page remain unchanged.
+// The image is replaced wherever the document draws it: one that several pages
+// share, a logo for example, changes on all of them.
 func (info *ImageInfo) Replace(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {

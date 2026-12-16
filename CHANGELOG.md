@@ -126,6 +126,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Of the 1,206 corpus documents with form fields, 88 were drawn differently after flattening for one of the reasons above, or before it. 3 are left, in which a field lies over another annotation: flattened, it is part of the page, and annotations are drawn over the page.
 
+- **`ImageInfo.Remove` takes the image off its page and nothing else.** Four things went with it that were not the caller's to lose:
+  - the image on other pages. Pages often share one resources dictionary, and the name was deleted from that, so every page that draws the image lost it. The page now gets resources of its own. A form or an annotation of the page that has none, and names the image in the page's, keeps it too;
+  - what the page draws in the same `q … Q` as the image. The whole block was cut out: of a scan with its recognised text in one block, the text went with the scan, and on a page something had been added to, where the content that was there is put between `q` and `Q`, everything could go. The block now goes when it has nothing but the image, and otherwise only the operator that draws it;
+  - another image, when the one asked for is drawn by a Form XObject of the page. Such an image was documented as not supported, and yet the call returned no error: it looked for the name the form has for it among the page's, and removed what the page has under it. It returns an error now, and so does a call for a name that has come to stand for another image since `ImageInfos`. Nothing changes then;
+  - the name in the resources, when the content could not be read and the call returned an error.
+
+  And the image stays in the file only while something draws it: another page whose resources list it, without drawing it, kept it there.
+
+  On the 2,036 documents of the corpus under 3 MB with an image on one of their first eight pages, the first one was removed. Other pages were drawn differently after that in 11 documents, and are in none; 8 lost something else the page draws, and none does; in 272 the image is drawn by a form, of which 26 lost another part of the page, and all return the error.
+
 Stamps, opacity and what PDF/A allows in content ([#37](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/issues/37), reported by shadowhunter1470-svg).
 
 - **A stamp with a NaN or infinite angle, opacity or rectangle is refused.** `PdfPageStamp` and `ImageStamp` wrote such a `RotateAngle` into the page as `NaN NaN NaN NaN NaN NaN cm`, which no reader can use and veraPDF fails, and an `Opacity` of NaN was taken for 1 without a word. `AddStamp` now returns an error naming the field, before anything is drawn. The comment on `RotateAngle` gave the lower-left corner of `Rect` as the pivot; it is the centre, as the README says.
