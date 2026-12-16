@@ -378,6 +378,9 @@ type rawDocument struct {
 	// budget is everything opening the document may decode; object streams
 	// are decoded within budget.structure. Nil leaves the per-stream limit.
 	budget *openBudget
+	// nesting counts the object streams being read for an entry of another
+	// one's dictionary (resolveObjStmEntries).
+	nesting int
 	// misplaced holds the numbers whose entry does not lead to their object:
 	// at its offset is another object's header, or none. Nothing is read
 	// for them (see getObject).
@@ -597,7 +600,40 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 	return nil, fmt.Errorf("object %d not found in stream %d", targetNum, streamObjNum)
 }
 
-// objStmData returns an object stream's data, decoded if parsing left it as
+// maxObjStmNesting bounds how many object streams are read one for the
+// other: each may have its /First in the next.
+const maxObjStmNesting = 8
+
+// resolveObjStmEntries puts the values in place that reading an object stream
+// takes from its dictionary, where the file has references to them: one
+// producer writes /First so. Read as 0, it left the stream without objects,
+// and the document silently lost all of them. The value may lie in another
+// object stream. A filter array is taken up to the length of any real one,
+// since every object stream of a file may name it.
+func (d *rawDocument) resolveObjStmEntries(dict pdfDict) {
+	if d.nesting >= maxObjStmNesting {
+		return
+	}
+	d.nesting++
+	defer func() { d.nesting-- }()
+	for _, key := range []string{"/N", "/First", "/Filter", "/DecodeParms", "/DP"} {
+		ref, ok := dict[key].(pdfRef)
+		if !ok {
+			continue
+		}
+		obj, err := d.getObject(ref.Num)
+		if err != nil {
+			continue
+		}
+		if arr, ok := obj.Value.(pdfArray); ok && len(arr) > 8 {
+			continue
+		}
+		dict[key] = obj.Value
+	}
+}
+
+// objStmData returns an object stream's data, with the entries of its
+// dictionary resolved (resolveObjStmEntries), decoded if parsing left it as
 // stored: within maxEagerDecode, since an object stream holds small objects
 // and one decoding to a gigabyte was decoded on open (GHSA-rjcr-8c3j-4jpm
 // point 2), and within the open budget for structure, which this decoding
@@ -607,8 +643,14 @@ func (d *rawDocument) getFromObjStream(streamObjNum, targetNum int) (*pdfObject,
 // object stream read, one decoded as it was parsed included, is charged to
 // the budget's packed bytes, since what it holds is parsed whole.
 func (d *rawDocument) objStmData(s *pdfStream) ([]byte, error) {
+	d.resolveObjStmEntries(s.Dict)
 	_, filtered := s.Dict["/Filter"]
 	ready := s.Decoded || !filtered
+	if !ready && (hasIndirectFilter(s.Dict["/Filter"]) || hasIndirectParms(s.Dict["/DecodeParms"]) || hasIndirectParms(s.Dict["/DP"])) {
+		// Not remembered as one that does not decode: while a table is
+		// rebuilt, the object stream with the value may not be known yet.
+		return nil, fmt.Errorf("indirect /Filter or /DecodeParms")
+	}
 	if d.budget == nil {
 		if ready {
 			return s.Data, nil
