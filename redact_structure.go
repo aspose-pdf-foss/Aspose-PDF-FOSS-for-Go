@@ -30,8 +30,8 @@ import (
 //
 // Every call that takes content off a page goes through this: the ones that
 // remove or replace text (RemoveAllText, ReplaceText, ApplyTextChanges,
-// MarkupParagraph.SetText) and a table (TableAbsorber) as well as redaction,
-// each between recordRemovals and the function it returns. What is said of
+// MarkupParagraph.SetText), a table (TableAbsorber) or an image
+// (ImageInfo.Remove) as well as redaction, each between recordRemovals and the function it returns. What is said of
 // redaction below holds of them.
 
 // redactMarks is what applying a document's redactions changed that its
@@ -68,7 +68,20 @@ type redactMarks struct {
 	// only when its own text has some of it: a word replaced is no reason
 	// for the pictures of the page to lose their descriptions.
 	replaced map[int][]string
+	// Whether the call takes a picture off a page and nothing else. The same
+	// element is then taken to stand for it when it may be a picture's by its
+	// type, which roles, the tree's role map, may give: a paragraph with
+	// nothing in it is none.
+	picture bool
+	roles   pdfDict
 }
+
+// notPictures are the standard structure types (ISO 32000-1 §14.8.4) other
+// than the ones for illustrations: an element of one holds words or other
+// elements. A type that is in neither may be anything.
+var notPictures = strings.Fields(`/Document /Part /Art /Sect /Div /BlockQuote /Caption /TOC /TOCI /Index /NonStruct /Private
+	/P /H /H1 /H2 /H3 /H4 /H5 /H6 /L /LI /Lbl /LBody /Table /TR /TH /TD /THead /TBody /TFoot
+	/Span /Quote /Note /Reference /BibEntry /Code /Link /Annot /Ruby /RB /RT /RP /Warichu /WT /WP`)
 
 // newRedactMarks returns the record for one ApplyRedactions, or nil for a
 // document with no structure tree, which needs none.
@@ -136,6 +149,9 @@ func (m *redactMarks) mayStandFor(objects map[int]*pdfObject, page int, e pdfDic
 	if !m.touched[page] {
 		return false
 	}
+	if m.picture {
+		return !slices.Contains(notPictures, resolveStructType(m.roles, dictGetName(e, "/S")))
+	}
 	texts, replaced := m.replaced[page]
 	if !replaced {
 		return true
@@ -159,6 +175,9 @@ func (m *redactMarks) mayStandFor(objects map[int]*pdfObject, page int, e pdfDic
 // marked content has for what the call removed, and records what that was.
 // It returns the content to install.
 func (m *redactMarks) pageChange(p *Page, before, after []byte, resBefore, resources pdfDict) []byte {
+	if p.obj != nil {
+		m = nil // a canvas is no page: the structure has nothing of it
+	}
 	objects := p.doc.objects
 	ch := m.changes(objects, before, after, resBefore, resources)
 	m.page(objects, p.pageObj(), ch.ids, ch.paints)
@@ -738,6 +757,7 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 	if !ok {
 		return
 	}
+	m.roles, _ = resolveRefToDict(d.objects, root["/RoleMap"])
 	hit := map[string]pdfDict{}
 
 	// From the tree. path is the elements from the root down to the one
@@ -758,6 +778,8 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 	blank := func(page, id int, e pdfDict) bool {
 		return m.touched[page] && !m.paints[page][id] && m.mayStandFor(d.objects, page, e)
 	}
+	// The objects an element no longer refers to, and those one still does.
+	undrawn, referred := map[int]bool{}, map[int]bool{}
 	seen := map[string]bool{}
 	var walk func(e pdfDict, page, depth int)
 	walk = func(e pdfDict, page, depth int) {
@@ -820,15 +842,10 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 					// As for an annotation that was deleted: the reference
 					// goes when the tree is pruned, and the object with it.
 					mark()
-					if gone := d.goneRecord(); gone != nil {
-						gone.annots[obj.Num] = true
-						target, _ := resolveRef(d.objects, obj).(*pdfStream)
-						if target != nil {
-							if key, ok := resolveRef(d.objects, target.Dict["/StructParent"]).(int); ok {
-								gone.keys[key] = true
-							}
-						}
-					}
+					d.goneRecord().refs[dictIdentity(dict)] = dict
+					undrawn[obj.Num] = true
+				} else {
+					referred[obj.Num] = true
 				}
 				continue
 			}
@@ -917,6 +934,15 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 		walk(e, page, 0)
 		if _, found := hit[id]; found {
 			up(e["/P"])
+		}
+	}
+
+	// The entry of the parent tree goes with the last reference.
+	for num := range undrawn {
+		if st, ok := resolveRef(d.objects, pdfRef{Num: num}).(*pdfStream); ok && !referred[num] {
+			if key, ok := resolveRef(d.objects, st.Dict["/StructParent"]).(int); ok {
+				d.goneRecord().keys[key] = true
+			}
 		}
 	}
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 )
 
@@ -116,6 +117,11 @@ func serializeOperand(buf *bytes.Buffer, v pdfValue) {
 // An image the page draws in several places under one name goes from all of
 // them. An inline image, and one drawn by a Form XObject of the page, cannot
 // be removed: that is an error, and nothing changes.
+//
+// In a tagged document the structure elements that stood for the image, and
+// those above them, lose their alternate and replacement text, expansion and
+// title, as after ApplyRedactions; an element that had nothing but a reference
+// to the image goes.
 func (info *ImageInfo) Remove() error {
 	if info.page == nil || info.stream == nil {
 		return fmt.Errorf("image info: no image data")
@@ -145,15 +151,15 @@ func (info *ImageInfo) Remove() error {
 	}
 
 	// 1. The content without the operators that draw it.
-	data, err := p.contentStreams()
+	before, err := p.contentStreams()
 	if err != nil {
 		return fmt.Errorf("remove image: %w", err)
 	}
-	ops, err := parseContentStream(data)
+	ops, err := parseContentStream(before)
 	if err != nil {
 		return fmt.Errorf("remove image: %w", err)
 	}
-	data = serializeContentOps(removeImageOps(ops, info.Name))
+	data := serializeContentOps(removeImageOps(ops, info.Name))
 
 	// 2. Resources of the page's own without its name: other pages may have
 	// the dictionaries the page had. A form the page draws and an appearance
@@ -167,7 +173,16 @@ func (info *ImageInfo) Remove() error {
 		d.unlinkListed(image)
 	}
 
-	// 3. Install both. The content the page had still draws the image.
+	// 3. What the structure tree and the marked content have for the image: a
+	// reference to it, and its description.
+	done := d.recordRemovals()
+	if d.redacting != nil {
+		d.redacting.cur = p.pageObj().Num
+		d.redacting.picture = true
+	}
+	data = d.redacting.pageChange(p, before, data, resBefore, resources)
+
+	// 4. Install both. The content the page had still draws the image.
 	d.unlink(pageDict["/Contents"])
 	for _, v := range []pdfValue{pageDict["/Resources"], resBefore["/XObject"], resBefore["/Font"]} {
 		if ref, ok := v.(pdfRef); ok {
@@ -175,13 +190,20 @@ func (info *ImageInfo) Remove() error {
 		}
 	}
 	pageDict["/Resources"] = resources
-	return replacePageContents(p, data)
+	if err := replacePageContents(p, data); err != nil {
+		d.stopRecording()
+		return fmt.Errorf("remove image: %w", err)
+	}
+	done(false, func() {})
+	return nil
 }
 
 // removeImageOps removes the operators that draw the image of the given name:
 // each Do, with the q ... Q it is in when that has nothing but the image. The
 // rest of a block that draws something else too stays, the matrix set for the
-// image included, since what follows it was drawn with that matrix.
+// image included, since what follows it was drawn with that matrix. The
+// operators that open and close marked content stay in any case: the structure
+// tree may name the sequence.
 func removeImageOps(ops []contentOp, name string) []contentOp {
 	// block is a q whose Q has not come yet.
 	type block struct {
@@ -207,7 +229,7 @@ func removeImageOps(ops []contentOp, name string) []contentOp {
 			b.other = b.other || b.marked != 0
 			if b.image && !b.other {
 				for k := b.at; k <= i; k++ {
-					removed[k] = true
+					removed[k] = !slices.Contains([]string{"BMC", "BDC", "EMC"}, ops[k].Operator)
 				}
 			}
 			if n := len(open); n > 0 && b.other {
