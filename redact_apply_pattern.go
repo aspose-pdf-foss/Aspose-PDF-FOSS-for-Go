@@ -43,10 +43,10 @@ var patternPaintOps = map[string]bool{
 	"Do": true, "BI": true,
 }
 
-// prunePagePatterns is prunePatterns for a page: its annotations' appearance
-// streams that have no /Resources paint with its patterns too.
-func prunePagePatterns(p *Page, data []byte, resources pdfDict) {
-	if resources["/Pattern"] == nil {
+// prunePagePaints is prunePaints for a page: its annotations' appearance
+// streams that have no /Resources paint with its patterns and shadings too.
+func prunePagePaints(p *Page, data []byte, resources pdfDict) {
+	if resources["/Pattern"] == nil && resources["/Shading"] == nil {
 		return
 	}
 	var heirs []*pdfStream
@@ -57,20 +57,21 @@ func prunePagePatterns(p *Page, data []byte, resources pdfDict) {
 			heirs = append(heirs, appearanceStreams(p.doc.objects, state)...)
 		}
 	}
-	prunePatterns(p.doc, data, resources, heirs)
+	prunePaints(p.doc, data, resources, heirs)
 }
 
-// prunePatterns removes from the /Pattern of resources every entry that
-// nothing paints with any more: not the final content (data), not a Form
+// prunePaints removes from the /Pattern and the /Shading of resources every
+// entry that nothing paints with any more: not the final content (data), not a Form
 // XObject or a Type3 glyph that inherits these resources, not one of others,
 // streams that may inherit them too. It installs a fresh, pruned copy of the
-// /Pattern dict rather than editing the original in place — the original may
+// dict rather than editing the original in place — the original may
 // be shared with other pages, or with a Form XObject clone built earlier in
 // this pass, which must keep resolving it. What it removes is recorded
 // (unlist). Nothing goes when the content cannot be read (drawnWalk).
-func prunePatterns(d *Document, data []byte, resources pdfDict, others []*pdfStream) {
-	patterns, ok := resolveRefToDict(d.objects, resources["/Pattern"])
-	if !ok || len(patterns) == 0 {
+func prunePaints(d *Document, data []byte, resources pdfDict, others []*pdfStream) {
+	patterns, _ := resolveRefToDict(d.objects, resources["/Pattern"])
+	shadings, _ := resolveRefToDict(d.objects, resources["/Shading"])
+	if len(patterns) == 0 && len(shadings) == 0 {
 		return
 	}
 	w := newDrawnWalk(d.objects)
@@ -79,21 +80,24 @@ func prunePatterns(d *Document, data []byte, resources pdfDict, others []*pdfStr
 	for _, st := range others {
 		w.stream(st, resources, 0)
 	}
-	pruned := make(pdfDict, len(patterns))
-	for name, v := range patterns {
-		if key, ok := keyOfEntry(v); ok {
-			if _, drawn := w.drawn[key]; drawn {
-				pruned[name] = v
-				continue
+	prune := func(kind string, entries pdfDict) {
+		pruned := make(pdfDict, len(entries))
+		for name, v := range entries {
+			if key, ok := keyOfEntry(v); ok {
+				if _, drawn := w.drawn[key]; drawn {
+					pruned[name] = v
+					continue
+				}
+			}
+			d.unlist(v)
+			if cell, ok := resolveRef(d.objects, v).(*pdfStream); ok && kind == "/Pattern" {
+				d.unlistDrawn(cell, resources)
 			}
 		}
-		d.unlist(v)
-		if cell, ok := resolveRef(d.objects, v).(*pdfStream); ok {
-			d.unlistDrawn(cell, resources)
+		if len(pruned) < len(entries) {
+			resources[kind] = pruned
 		}
 	}
-	if len(pruned) == len(patterns) {
-		return
-	}
-	resources["/Pattern"] = pruned
+	prune("/Pattern", patterns)
+	prune("/Shading", shadings)
 }

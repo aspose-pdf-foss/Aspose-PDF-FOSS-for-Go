@@ -240,7 +240,7 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // appearance left the annotation's own /Contents, author and link target
 // in the file. One covered in part keeps its data.
 // A tiling pattern whose every fill was redacted away is now dropped from
-// the page's /Resources/Pattern (pdf-go-ifik, closed; prunePagePatterns,
+// the page's /Resources/Pattern (pdf-go-ifik, closed; prunePagePaints,
 // redact_apply_pattern.go), so its cell content — which can hold text —
 // no longer stays reachable in the saved file. A pattern still painted
 // somewhere on the page is kept: its cell repeats the same content
@@ -455,7 +455,11 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	if err != nil {
 		return fmt.Errorf("image rewriter: %w", err)
 	}
-	data, err = rewritePathOperatorsInStream(data, regions)
+	var bound *Rectangle
+	if box, err := p.MediaBox(); err == nil {
+		bound = &box
+	}
+	data, err = rewritePathOperatorsInStream(data, regions, p.doc.objects, resources, bound)
 	if err != nil {
 		return fmt.Errorf("path rewriter: %w", err)
 	}
@@ -511,7 +515,7 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// reachable through /Resources/Pattern after every shape filled with
 	// it was redacted away. Runs after 5b, so annotation appearances are
 	// in their final, redacted form.
-	prunePagePatterns(p, data, resources)
+	prunePagePaints(p, data, resources)
 
 	return nil
 }

@@ -927,7 +927,7 @@ stays free of network code.
 - Border styles (`Solid`/`Dashed`/`Beveled`/`Inset`/`Underline`) and 10 line-ending shapes are
   available on the drawing types; every property setter immediately regenerates the annotation's
   `/AP/N` appearance stream, so no `/NeedAppearances` flag is needed.
-- `Document.ApplyRedactions()` removes text glyphs, image XObjects, and paths inside a
+- `Document.ApplyRedactions()` removes text glyphs, image XObjects, paths, and shadings inside a
   `Redact` annotation's `/QuadPoints`; `ValidateRedactions()` is a recommended pre-flight
   parseability check. An annotation lying wholly under the redaction is deleted with its pop-up
   and replies, and a form field all of whose widgets are under it loses its value; one covered

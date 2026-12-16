@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // maxFormRedactDepth bounds Form-XObject recursion while redacting into
 // one, the same way maxFormDepth (text.go) bounds it during text
@@ -483,10 +486,14 @@ func emitClassifiedImageOp(out []contentOp, op contentOp, ctm [6]float64, region
 	case dropDo:
 		// skip emission — op and its visual contribution are suppressed
 	case clipDo:
-		// Wrap op in a local q...Q with an even-odd clip path that masks
-		// out the redacted region(s) while keeping the unredacted area.
+		// Wrap op in a local q...Q with a clip that leaves the redacted
+		// region(s) out while keeping the unredacted area.
+		clip, ok := clipOutside(action.bbox, 0, ctm, regions)
+		if !ok {
+			return out
+		}
 		out = append(out, contentOp{Operator: "q"})
-		out = append(out, buildImageClipPath(action.bbox, regions)...)
+		out = append(out, clip...)
 		out = append(out, op)
 		out = append(out, contentOp{Operator: "Q"})
 	}
@@ -650,7 +657,7 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 		}
 	}
 	if budget == nil || !budget.textOnly {
-		prunePatterns(doc, newData, newResources, nil)
+		prunePaints(doc, newData, newResources, nil)
 	}
 
 	newID := doc.nextID
@@ -837,7 +844,14 @@ func redactFormXObject(doc *Document, st *pdfStream, parentResources pdfDict, ct
 		return nil, nil, false, err
 	}
 	if budget == nil || !budget.textOnly {
-		data, err = rewritePathOperatorsInStream(data, localRegions)
+		var bound *Rectangle
+		if b := shFloats(objects, st.Dict["/BBox"]); len(b) >= 4 {
+			bound = &Rectangle{
+				LLX: math.Min(b[0], b[2]), LLY: math.Min(b[1], b[3]),
+				URX: math.Max(b[0], b[2]), URY: math.Max(b[1], b[3]),
+			}
+		}
+		data, err = rewritePathOperatorsInStream(data, localRegions, objects, formResources, bound)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -937,43 +951,6 @@ func formPlacementBbox(objects map[int]*pdfObject, st *pdfStream, ctm [6]float64
 	minY = minF(minF(y0, y1), minF(y2, y3))
 	maxY = maxF(maxF(y0, y1), maxF(y2, y3))
 	return minX, minY, maxX, maxY, true
-}
-
-// buildImageClipPath produces content ops for an even-odd clip path that
-// preserves the image area EXCEPT where it overlaps with a redact region.
-//
-// Algorithm (ISO 32000-1 §8.5.3.3.2 even-odd rule):
-//   - Outer rectangle = full image bbox
-//   - For each overlapping region: add a rectangle for the intersection
-//   - Under the even-odd rule, the inner rectangles are "holes" inside
-//     the outer bbox — paint occurs in bbox minus the holes.
-//
-// The clip is followed by "n" (no-op path paint) to apply it without marking.
-func buildImageClipPath(bbox Rectangle, regions []QuadPoint) []contentOp {
-	var ops []contentOp
-
-	// Outer rectangle: the full image bbox.
-	ops = append(ops, reOp(bbox.LLX, bbox.LLY, bbox.URX-bbox.LLX, bbox.URY-bbox.LLY))
-
-	// Inner rectangles: intersections of image bbox with each redact region.
-	for _, q := range regions {
-		rMinX, rMinY, rMaxX, rMaxY := boundsOfQuad(q)
-
-		// Compute intersection of image bbox and region aabb.
-		iMinX := maxF(bbox.LLX, rMinX)
-		iMinY := maxF(bbox.LLY, rMinY)
-		iMaxX := minF(bbox.URX, rMaxX)
-		iMaxY := minF(bbox.URY, rMaxY)
-
-		if iMaxX > iMinX && iMaxY > iMinY {
-			ops = append(ops, reOp(iMinX, iMinY, iMaxX-iMinX, iMaxY-iMinY))
-		}
-	}
-
-	// Even-odd clip + no-paint path operator.
-	ops = append(ops, contentOp{Operator: "W*"})
-	ops = append(ops, contentOp{Operator: "n"})
-	return ops
 }
 
 // reOp builds a rectangle path operator: x y w h re

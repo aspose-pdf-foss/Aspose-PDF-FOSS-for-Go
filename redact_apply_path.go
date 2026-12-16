@@ -2,16 +2,23 @@
 
 package asposepdf
 
-// rewritePathOperatorsInStream removes path-construction sequences whose
-// bbox falls entirely inside any redact region, and wraps partially-
-// overlapping paths in a q...Q clip ensuring they don't paint inside
-// redacted areas. Fully-outside paths pass through unchanged.
+import "math"
+
+// rewritePathOperatorsInStream removes from a content stream what its path
+// painting operators and sh paint inside the redact regions. What lies
+// entirely inside is dropped; what crosses a region is drawn under a clip that
+// leaves the region out; the rest passes through unchanged.
 //
-// Path-construction ops (m, l, c, v, y, re, h) are buffered until a
-// paint terminator (S, s, f, F, f*, B, B*, b, b*, n) is seen; the
-// bbox check then applies to the accumulated path. The CTM state is
-// tracked across q/Q/cm so bbox is computed in user-space.
-func rewritePathOperatorsInStream(data []byte, regions []QuadPoint) ([]byte, error) {
+// The path-construction operators (m, l, c, v, y, re, h) are held back until
+// the operator that paints the path, and judged by the bounding box of its
+// points. A path may be a clipping path as well (W, W*): that part of it stays
+// whatever happens to the paint, since what follows is drawn under it.
+//
+// sh has no path: it fills the clip in effect (ISO 32000-1 §8.7.4.2), which is
+// followed by bounding boxes from bound on, the box of the page or the form.
+// bound is nil when that is not known. objects and resources are for the
+// /BBox of a shading and the line width of a graphics state.
+func rewritePathOperatorsInStream(data []byte, regions []QuadPoint, objects map[int]*pdfObject, resources pdfDict, bound *Rectangle) ([]byte, error) {
 	if len(regions) == 0 {
 		return data, nil
 	}
@@ -20,203 +27,330 @@ func rewritePathOperatorsInStream(data []byte, regions []QuadPoint) ([]byte, err
 		return nil, err
 	}
 
-	ctm := identityMatrix()
-	var ctmStack [][6]float64
-
-	// pending holds buffered path-construction ops not yet emitted.
-	var pending []contentOp
-	// pathHasPoints is true once the first point has been added to the current path.
-	var pathHasPoints bool
-	// Accumulated user-space bounding box of the current path.
-	var pathMinX, pathMinY, pathMaxX, pathMaxY float64
-
+	now := paintState{ctm: identityMatrix(), clip: bound, lineWidth: 1, miterLimit: 10}
+	var saved []paintState
+	var path heldPath
 	out := make([]contentOp, 0, len(ops))
 
-	// flushPending emits all buffered path-construction ops unchanged
-	// (used when a non-path/non-paint op interrupts path construction,
-	// or at end-of-stream if no paint terminator was encountered).
-	flushPending := func() {
-		out = append(out, pending...)
-		pending = nil
-		pathHasPoints = false
-	}
-
-	// addPoint expands the current path bbox to include the user-space
-	// projection of the given path-construction-space point under the
-	// current CTM.
-	addPoint := func(x, y float64) {
-		ux, uy := matApplyPoint(ctm, x, y)
-		if !pathHasPoints {
-			pathMinX, pathMaxX = ux, ux
-			pathMinY, pathMaxY = uy, uy
-			pathHasPoints = true
-			return
-		}
-		pathMinX = minF(pathMinX, ux)
-		pathMaxX = maxF(pathMaxX, ux)
-		pathMinY = minF(pathMinY, uy)
-		pathMaxY = maxF(pathMaxY, uy)
-	}
-
-	// classifyPath returns the action to take for the accumulated path
-	// bbox versus the redact regions.
-	classifyPath := func() doActionKind {
-		if !pathHasPoints {
-			return keepDo
-		}
-		return classifyBbox(pathMinX, pathMinY, pathMaxX, pathMaxY, regions)
-	}
-
-	isPaintOp := func(op string) bool {
-		switch op {
-		case "S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n":
-			return true
-		}
-		return false
-	}
-
-	isPathConstructionOp := func(op string) bool {
-		switch op {
-		case "m", "l", "c", "v", "y", "re", "h":
-			return true
-		}
-		return false
+	// release emits a path nothing has painted: a q, Q or cm stands where none
+	// may, or the stream ends.
+	release := func() {
+		out = path.emit(out)
+		path = heldPath{}
 	}
 
 	for _, op := range ops {
 		switch op.Operator {
-
 		case "q":
-			// If there's a pending path being built, flush it unchanged
-			// (well-formed PDFs don't issue q inside a path; handle defensively).
-			if len(pending) > 0 {
-				flushPending()
-			}
-			ctmStack = append(ctmStack, ctm)
+			release()
+			saved = append(saved, now)
 			out = append(out, op)
 
 		case "Q":
-			if len(pending) > 0 {
-				flushPending()
-			}
-			if len(ctmStack) > 0 {
-				ctm = ctmStack[len(ctmStack)-1]
-				ctmStack = ctmStack[:len(ctmStack)-1]
+			release()
+			if n := len(saved); n > 0 {
+				now, saved = saved[n-1], saved[:n-1]
 			}
 			out = append(out, op)
 
 		case "cm":
-			if len(pending) > 0 {
-				flushPending()
-			}
+			release()
 			if m, ok := readCMMatrix(op.Operands); ok {
-				ctm = matMul(m, ctm)
+				now.ctm = matMul(m, now.ctm)
+			}
+			out = append(out, op)
+
+		case "m", "l", "c", "v", "y", "re", "h":
+			path.add(op, now.ctm)
+
+		case "W", "W*":
+			if len(path.ops) == 0 {
+				out = append(out, op)
+				continue
+			}
+			path.clip = op.Operator
+
+		case "S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n":
+			out = now.paint(out, op, path, regions)
+			if path.clip != "" && path.hasPoints {
+				now.narrow(path.box)
+			}
+			path = heldPath{}
+
+		case "sh":
+			out = now.shade(out, op, shadingBBox(objects, resources, op), regions)
+
+		case "w":
+			if len(op.Operands) > 0 {
+				now.lineWidth = operandFloat(op.Operands[0])
+			}
+			out = append(out, op)
+
+		case "M":
+			if len(op.Operands) > 0 {
+				now.miterLimit = operandFloat(op.Operands[0])
+			}
+			out = append(out, op)
+
+		case "gs":
+			if len(op.Operands) > 0 {
+				now.setState(objects, resources, operandName(op.Operands[0]))
 			}
 			out = append(out, op)
 
 		default:
-			if isPathConstructionOp(op.Operator) {
-				// Accumulate bbox and buffer the op.
-				switch op.Operator {
-				case "m":
-					// moveto: x y m — sets current point
-					if len(op.Operands) >= 2 {
-						addPoint(operandFloat(op.Operands[0]), operandFloat(op.Operands[1]))
-					}
-				case "l":
-					// lineto: x y l — line to point
-					if len(op.Operands) >= 2 {
-						addPoint(operandFloat(op.Operands[0]), operandFloat(op.Operands[1]))
-					}
-				case "c":
-					// curveto: x1 y1 x2 y2 x3 y3 c — cubic bezier
-					// Include all control points in bbox for safety.
-					if len(op.Operands) >= 6 {
-						addPoint(operandFloat(op.Operands[0]), operandFloat(op.Operands[1]))
-						addPoint(operandFloat(op.Operands[2]), operandFloat(op.Operands[3]))
-						addPoint(operandFloat(op.Operands[4]), operandFloat(op.Operands[5]))
-					}
-				case "v":
-					// curveto (current as cp1): x2 y2 x3 y3 v
-					if len(op.Operands) >= 4 {
-						addPoint(operandFloat(op.Operands[0]), operandFloat(op.Operands[1]))
-						addPoint(operandFloat(op.Operands[2]), operandFloat(op.Operands[3]))
-					}
-				case "y":
-					// curveto (endpoint as cp2): x1 y1 x3 y3 y
-					if len(op.Operands) >= 4 {
-						addPoint(operandFloat(op.Operands[0]), operandFloat(op.Operands[1]))
-						addPoint(operandFloat(op.Operands[2]), operandFloat(op.Operands[3]))
-					}
-				case "re":
-					// rectangle: x y w h re — adds 4 corners
-					if len(op.Operands) >= 4 {
-						x := operandFloat(op.Operands[0])
-						y := operandFloat(op.Operands[1])
-						w := operandFloat(op.Operands[2])
-						h := operandFloat(op.Operands[3])
-						addPoint(x, y)
-						addPoint(x+w, y)
-						addPoint(x+w, y+h)
-						addPoint(x, y+h)
-					}
-				case "h":
-					// closepath: no new points added to bbox
-				}
-				pending = append(pending, op)
-
-			} else if isPaintOp(op.Operator) {
-				// Paint terminator: classify and emit.
-				action := classifyPath()
-				switch action {
-				case keepDo:
-					// Fully outside or no path: pass through unchanged.
-					out = append(out, pending...)
-					out = append(out, op)
-				case dropDo:
-					// Fully inside: drop both path-construction and paint ops.
-					// (emit nothing)
-				case clipDo:
-					// Partial overlap: wrap in q...Q with even-odd clip.
-					bbox := Rectangle{
-						LLX: pathMinX, LLY: pathMinY,
-						URX: pathMaxX, URY: pathMaxY,
-					}
-					out = append(out, contentOp{Operator: "q"})
-					out = append(out, buildImageClipPath(bbox, regions)...)
-					out = append(out, pending...)
-					out = append(out, op)
-					out = append(out, contentOp{Operator: "Q"})
-				}
-				// Reset path state.
-				pending = nil
-				pathHasPoints = false
-
-			} else {
-				// Non-path, non-paint op (text, color, Do, etc.).
-				// Flush any pending path-construction ops unchanged (shouldn't
-				// happen in well-formed PDFs but handle defensively).
-				if len(pending) > 0 {
-					flushPending()
-				}
-				out = append(out, op)
-			}
+			// An operator that has no place between a path and its paint is
+			// emitted before the path, which does not depend on it.
+			out = append(out, op)
 		}
 	}
-
-	// At end-of-stream: any pending without a paint terminator → emit unchanged.
-	if len(pending) > 0 {
-		flushPending()
-	}
-
+	release()
 	return serializeContentOps(out), nil
+}
+
+// heldPath is a path under construction.
+type heldPath struct {
+	ops       []contentOp
+	clip      string // W or W* when the path clips too
+	hasPoints bool
+	box       Rectangle // of its points, control points included, in the space of the regions
+}
+
+func (p *heldPath) add(op contentOp, ctm [6]float64) {
+	p.ops = append(p.ops, op)
+	point := func(x, y float64) {
+		x, y = matApplyPoint(ctm, x, y)
+		r := Rectangle{LLX: x, LLY: y, URX: x, URY: y}
+		if p.hasPoints {
+			r = unionRect(p.box, r)
+		}
+		p.box, p.hasPoints = r, true
+	}
+	v := make([]float64, len(op.Operands))
+	for i, operand := range op.Operands {
+		v[i] = operandFloat(operand)
+	}
+	if op.Operator == "re" {
+		if len(v) >= 4 {
+			point(v[0], v[1])
+			point(v[0]+v[2], v[1])
+			point(v[0]+v[2], v[1]+v[3])
+			point(v[0], v[1]+v[3])
+		}
+		return
+	}
+	for i := 0; i+1 < len(v); i += 2 {
+		point(v[i], v[i+1])
+	}
+}
+
+// emit writes the path out, as a clipping path if it is one.
+func (p *heldPath) emit(out []contentOp) []contentOp {
+	out = append(out, p.ops...)
+	if p.clip != "" {
+		out = append(out, contentOp{Operator: p.clip})
+	}
+	return out
+}
+
+// paintState is the part of the graphics state that says where painting goes.
+type paintState struct {
+	ctm                   [6]float64
+	clip                  *Rectangle // a box around the clip, nil when none is known
+	lineWidth, miterLimit float64
+}
+
+// narrow intersects the clip with the box of a clipping path.
+func (s *paintState) narrow(r Rectangle) {
+	if s.clip != nil {
+		r = intersectRects(r, *s.clip)
+	}
+	s.clip = &r
+}
+
+// setState takes the line width and the miter limit of a named graphics state.
+func (s *paintState) setState(objects map[int]*pdfObject, resources pdfDict, name string) {
+	states, _ := resolveRefToDict(objects, resources["/ExtGState"])
+	state, _ := resolveRefToDict(objects, states[name])
+	if v := resolveRef(objects, state["/LW"]); v != nil {
+		s.lineWidth = operandFloat(v)
+	}
+	if v := resolveRef(objects, state["/ML"]); v != nil {
+		s.miterLimit = operandFloat(v)
+	}
+}
+
+// paint emits the held path with its painting operator, as far as the regions
+// leave it.
+func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions []QuadPoint) []contentOp {
+	kind := keepDo
+	// Half the width of the line, and how far its joins and caps may reach.
+	half, reach := 0.0, 0.0
+	if path.hasPoints {
+		kind = classifyBbox(path.box.LLX, path.box.LLY, path.box.URX, path.box.URY, regions)
+		if strokes(op.Operator) {
+			half = s.lineWidth / 2 * math.Max(math.Hypot(s.ctm[0], s.ctm[1]), math.Hypot(s.ctm[2], s.ctm[3]))
+			reach = half * math.Max(s.miterLimit, 2)
+		}
+		// A broad line beside a region covers part of it. A thin one that
+		// runs along the edge is left whole.
+		if b := path.box; kind == keepDo && half > 1 &&
+			classifyBbox(b.LLX-half, b.LLY-half, b.URX+half, b.URY+half, regions) != keepDo {
+			kind = clipDo
+		}
+	}
+	if op.Operator == "n" && kind == clipDo {
+		kind = keepDo // paints nothing
+	}
+	var clip []contentOp
+	if kind == clipDo {
+		var ok bool
+		if clip, ok = clipOutside(path.box, reach, s.ctm, regions); !ok {
+			kind = dropDo
+		}
+	}
+	switch kind {
+	case keepDo:
+		return append(path.emit(out), op)
+	case clipDo:
+		out = append(out, contentOp{Operator: "q"})
+		out = append(out, clip...)
+		out = append(out, path.ops...)
+		out = append(out, op, contentOp{Operator: "Q"})
+	}
+	if path.clip != "" {
+		out = append(path.emit(out), contentOp{Operator: "n"})
+	}
+	return out
+}
+
+// strokes reports whether a path-painting operator strokes the path.
+func strokes(operator string) bool {
+	switch operator {
+	case "S", "s", "B", "B*", "b", "b*":
+		return true
+	}
+	return false
+}
+
+// shade emits an sh as far as the regions leave it. bbox is the /BBox of the
+// shading, in the space sh is in, or nil.
+func (s *paintState) shade(out []contentOp, op contentOp, bbox *Rectangle, regions []QuadPoint) []contentOp {
+	area := *s
+	if bbox != nil {
+		var p heldPath
+		p.add(reOp(bbox.LLX, bbox.LLY, bbox.URX-bbox.LLX, bbox.URY-bbox.LLY), s.ctm)
+		area.narrow(p.box)
+	}
+	kind := clipDo
+	if c := area.clip; c != nil {
+		kind = classifyBbox(c.LLX, c.LLY, c.URX, c.URY, regions)
+	} else {
+		// Any page is smaller than this (ISO 32000-1 Annex C).
+		x0, y0, x1, y1 := boundsOfQuads(regions)
+		area.clip = &Rectangle{LLX: x0 - 14400, LLY: y0 - 14400, URX: x1 + 14400, URY: y1 + 14400}
+	}
+	switch kind {
+	case keepDo:
+		return append(out, op)
+	case clipDo:
+		if clip, ok := clipOutside(*area.clip, 0, s.ctm, regions); ok {
+			out = append(out, contentOp{Operator: "q"})
+			out = append(out, clip...)
+			out = append(out, op, contentOp{Operator: "Q"})
+		}
+	}
+	return out
+}
+
+// shadingBBox returns the /BBox of the shading an sh names, nil without one.
+func shadingBBox(objects map[int]*pdfObject, resources pdfDict, op contentOp) *Rectangle {
+	if len(op.Operands) == 0 {
+		return nil
+	}
+	shadings, _ := resolveRefToDict(objects, resources["/Shading"])
+	var dict pdfDict
+	switch v := resolveRef(objects, shadings[operandName(op.Operands[0])]).(type) {
+	case pdfDict:
+		dict = v
+	case *pdfStream:
+		dict = v.Dict
+	}
+	b := shFloats(objects, dict["/BBox"])
+	if len(b) != 4 {
+		return nil
+	}
+	return &Rectangle{LLX: b[0], LLY: b[1], URX: b[2], URY: b[3]}
+}
+
+// clipOutside returns the operators that clip to what is outside the regions,
+// for something painted under ctm within reach of box. The box and the regions
+// are in the space ctm leads to, and the operators are for where they stand,
+// with ctm in effect. Each region is a clip of its own, a rectangle around
+// everything with the region as a hole in it (even-odd, ISO 32000-1
+// §8.5.3.3.3): in one path, what two regions share would be open again.
+//
+// ok is false when ctm does not invert: what is painted has no area then.
+func clipOutside(box Rectangle, reach float64, ctm [6]float64, regions []QuadPoint) (ops []contentOp, ok bool) {
+	inv, ok := invertMatrix(ctm)
+	if !ok {
+		return nil, false
+	}
+	// Past the edges, for a renderer that smooths the clip's edge.
+	reach += 1 + (box.URX-box.LLX+box.URY-box.LLY)/100
+	outer := Rectangle{LLX: box.LLX - reach, LLY: box.LLY - reach, URX: box.URX + reach, URY: box.URY + reach}
+	for _, q := range regions {
+		x0, y0, x1, y1 := boundsOfQuad(q)
+		hole := intersectRects(outer, Rectangle{LLX: x0, LLY: y0, URX: x1, URY: y1})
+		if hole.LLX >= hole.URX || hole.LLY >= hole.URY {
+			continue
+		}
+		ops = append(ops, rectangleOps(outer, inv)...)
+		ops = append(ops, rectangleOps(hole, inv)...)
+		ops = append(ops, contentOp{Operator: "W*"}, contentOp{Operator: "n"})
+	}
+	return ops, true
+}
+
+// rectangleOps returns the path of r mapped through m: a rectangle, or four
+// lines where m turns it.
+func rectangleOps(r Rectangle, m [6]float64) []contentOp {
+	if m[1] == 0 && m[2] == 0 {
+		x0, y0 := matApplyPoint(m, r.LLX, r.LLY)
+		x1, y1 := matApplyPoint(m, r.URX, r.URY)
+		return []contentOp{reOp(math.Min(x0, x1), math.Min(y0, y1), math.Abs(x1-x0), math.Abs(y1-y0))}
+	}
+	var ops []contentOp
+	for i, c := range [4][2]float64{{r.LLX, r.LLY}, {r.URX, r.LLY}, {r.URX, r.URY}, {r.LLX, r.URY}} {
+		x, y := matApplyPoint(m, c[0], c[1])
+		operator := "l"
+		if i == 0 {
+			operator = "m"
+		}
+		ops = append(ops, contentOp{Operator: operator, Operands: []pdfValue{x, y}})
+	}
+	return append(ops, contentOp{Operator: "h"})
+}
+
+// boundsOfQuads returns the bounding box of all the quads.
+func boundsOfQuads(quads []QuadPoint) (minX, minY, maxX, maxY float64) {
+	for i, q := range quads {
+		x0, y0, x1, y1 := boundsOfQuad(q)
+		if i == 0 {
+			minX, minY, maxX, maxY = x0, y0, x1, y1
+			continue
+		}
+		minX, minY = math.Min(minX, x0), math.Min(minY, y0)
+		maxX, maxY = math.Max(maxX, x1), math.Max(maxY, y1)
+	}
+	return
 }
 
 // classifyBbox classifies an axis-aligned bounding box (minX, minY, maxX, maxY)
 // against the given redact regions and returns the appropriate doActionKind.
 //
 // Returns keepDo if the bbox doesn't intersect any region, dropDo if it's
-// fully contained within a single region, or clipDo for partial overlap.
+// covered by one of them or by several together, or clipDo for partial overlap.
 func classifyBbox(minX, minY, maxX, maxY float64, regions []QuadPoint) doActionKind {
 	anyIntersect := false
 	for _, q := range regions {
@@ -236,6 +370,20 @@ func classifyBbox(minX, minY, maxX, maxY float64, regions []QuadPoint) doActionK
 
 	if !anyIntersect {
 		return keepDo
+	}
+	if len(regions) > 1 {
+		// The box of a straight line has no height or no width, and cut into
+		// cells it would have none to look at.
+		const thin = 1e-6
+		if minX == maxX {
+			minX, maxX = minX-thin, maxX+thin
+		}
+		if minY == maxY {
+			minY, maxY = minY-thin, maxY+thin
+		}
+		if rectUnderRegions([4]float64{minX, minY, maxX, maxY}, regions) {
+			return dropDo
+		}
 	}
 	return clipDo
 }
