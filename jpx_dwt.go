@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // JPEG2000 tier-1 → coefficients (copyCoefficients), the inverse wavelet
 // transforms (5/3 reversible and 9/7 irreversible) and the inverse RCT/ICT
@@ -14,13 +17,16 @@ func jpxCopyCoefficients(coefficients []float32, levelWidth, levelHeight int, sb
 	x0 := sb.tbx0
 	y0 := sb.tby0
 	width := sb.tbx1 - sb.tbx0
-	right := 0
+	// Low-pass samples lie at even places of the reference grid and high-pass
+	// ones at odd places: a level that begins at an odd place begins with a
+	// high-pass sample.
+	right := sb.resolution.trx0 & 1
 	if sb.typ[0] == 'H' {
-		right = 1
+		right ^= 1
 	}
-	bottom := 0
+	bottom := (sb.resolution.try0 & 1) * levelWidth
 	if sb.typ[1] == 'H' {
-		bottom = levelWidth
+		bottom = levelWidth - bottom
 	}
 	interleave := sb.typ != "LL"
 	for _, cb := range sb.codeblocks {
@@ -103,6 +109,7 @@ func jpxCopyCoefficients(coefficients []float32, levelWidth, levelHeight int, sb
 }
 
 type jpxSubbandCoeffs struct {
+	x0, y0        int // where the level begins on its reference grid
 	width, height int
 	items         []float32
 }
@@ -147,25 +154,65 @@ func jpxTransformTile(ctx *jpxContext, tile *jpxTile, c int) *jpxSubbandCoeffs {
 			mb := q.guardBits + epsilon - 1
 			jpxCopyCoefficients(coeffs, width, height, sb, delta, mb, reversible, cod.segmentationSymbolUsed, cod.resetContextProbabilities)
 		}
-		subbandCoefficients = append(subbandCoefficients, &jpxSubbandCoeffs{width: width, height: height, items: coeffs})
+		subbandCoefficients = append(subbandCoefficients, &jpxSubbandCoeffs{x0: res.trx0, y0: res.try0, width: width, height: height, items: coeffs})
 	}
+	filter := jpxIrreversibleFilter
 	if reversible {
-		return jpxReversibleCalc(subbandCoefficients, comp.tcx0, comp.tcy0)
+		filter = jpxReversibleFilter
 	}
-	return jpxIrreversibleCalc(subbandCoefficients, comp.tcx0, comp.tcy0)
+	ll := subbandCoefficients[0]
+	for _, band := range subbandCoefficients[1:] {
+		ll = jpxIterate(ll, band, filter)
+	}
+	return ll
 }
 
-// jpxTransformComponents runs every tile/component and applies the colour
-// transform + level shift, returning interleaved 8-bit samples.
-func jpxTransformComponents(ctx *jpxContext) *jpxImageOut {
-	ncomp := ctx.SIZ.Csiz
-	tile := ctx.tiles[0]
-	transformed := make([]*jpxSubbandCoeffs, ncomp)
-	for c := 0; c < ncomp; c++ {
-		transformed[c] = jpxTransformTile(ctx, tile, c)
+// jpxTransformComponents decodes every tile and puts it in its place in the
+// image, as interleaved 8-bit samples. A tile without data stays 0.
+func jpxTransformComponents(ctx *jpxContext) (*jpxImageOut, error) {
+	siz := ctx.SIZ
+	width, height, ncomp := siz.Xsiz-siz.XOsiz, siz.Ysiz-siz.YOsiz, siz.Csiz
+	var out []byte
+	for _, tile := range ctx.tiles {
+		if !tile.started {
+			continue
+		}
+		if out == nil {
+			out = make([]byte, width*height*ncomp)
+		}
+		planes := jpxTileSamples(ctx, tile)
+		x0, y0, x1, y1 := siz.tileArea(tile.index)
+		for c, plane := range planes {
+			of, tc := ctx.components[c], tile.components[c]
+			if tc.width <= 0 || tc.height <= 0 {
+				continue
+			}
+			for y := y0; y < y1; y++ {
+				// A subsampled component is spread over the reference grid.
+				row := plane[(max(y/of.YRsiz, tc.tcy0)-tc.tcy0)*tc.width:][:tc.width]
+				pos := ((y-siz.YOsiz)*width+x0-siz.XOsiz)*ncomp + c
+				for x := x0; x < x1; x++ {
+					out[pos] = row[max(x/of.XRsiz, tc.tcx0)-tc.tcx0]
+					pos += ncomp
+				}
+			}
+		}
 	}
-	t0 := transformed[0]
-	out := make([]byte, len(t0.items)*ncomp)
+	if out == nil {
+		return nil, fmt.Errorf("jpx: no tile data")
+	}
+	return &jpxImageOut{width: width, height: height, components: ncomp, items: out}, nil
+}
+
+// jpxTileSamples decodes the components of one tile and applies the colour
+// transform and the level shift: one plane of 8-bit samples per component.
+func jpxTileSamples(ctx *jpxContext, tile *jpxTile) [][]byte {
+	transformed := make([][]float32, len(tile.components))
+	planes := make([][]byte, len(tile.components))
+	for c := range tile.components {
+		transformed[c] = jpxTransformTile(ctx, tile, c).items
+		planes[c] = make([]byte, len(transformed[c]))
+	}
 	clamp := func(v float64, shift int) byte {
 		iv := int32(v)
 		if shift >= 0 {
@@ -179,131 +226,103 @@ func jpxTransformComponents(ctx *jpxContext) *jpxImageOut {
 		}
 		return byte(iv)
 	}
-	if tile.codingStyleDefault.multipleComponentTransform != 0 {
-		y0i := transformed[0].items
-		y1i := transformed[1].items
-		y2i := transformed[2].items
+	plain := 0 // the first component the colour transform does not cover
+	if tile.codingStyleDefault.multipleComponentTransform != 0 && len(planes) >= 3 &&
+		len(planes[0]) == len(planes[1]) && len(planes[0]) == len(planes[2]) {
+		plain = 3
+		y0i, y1i, y2i := transformed[0], transformed[1], transformed[2]
 		shift := ctx.components[0].precision - 8
 		offset := float64(int(128)<<uint(maxI(shift, 0))) + 0.5
 		reversible := tile.components[0].coding.reversibleTransformation
-		pos := 0
-		for j := 0; j < len(y0i); j++ {
+		for j := range y0i {
 			y0 := float64(y0i[j]) + offset
 			y1 := float64(y1i[j])
 			y2 := float64(y2i[j])
 			if !reversible {
-				out[pos] = clamp(y0+1.402*y2, shift)
-				out[pos+1] = clamp(y0-0.34413*y1-0.71414*y2, shift)
-				out[pos+2] = clamp(y0+1.772*y1, shift)
+				planes[0][j] = clamp(y0+1.402*y2, shift)
+				planes[1][j] = clamp(y0-0.34413*y1-0.71414*y2, shift)
+				planes[2][j] = clamp(y0+1.772*y1, shift)
 			} else {
 				g := y0 - math.Floor((y2+y1)/4)
-				out[pos] = clamp(g+y2, shift)
-				out[pos+1] = clamp(g, shift)
-				out[pos+2] = clamp(g+y1, shift)
-			}
-			pos += ncomp
-		}
-	} else {
-		for c := 0; c < ncomp; c++ {
-			items := transformed[c].items
-			shift := ctx.components[c].precision - 8
-			offset := float64(int(128)<<uint(maxI(shift, 0))) + 0.5
-			pos := c
-			for j := 0; j < len(items); j++ {
-				out[pos] = clamp(float64(items[j])+offset, shift)
-				pos += ncomp
+				planes[0][j] = clamp(g+y2, shift)
+				planes[1][j] = clamp(g, shift)
+				planes[2][j] = clamp(g+y1, shift)
 			}
 		}
 	}
-	return &jpxImageOut{width: t0.width, height: t0.height, components: ncomp, items: out}
+	for c := plain; c < len(planes); c++ {
+		shift := ctx.components[c].precision - 8
+		offset := float64(int(128)<<uint(maxI(shift, 0))) + 0.5
+		for j, v := range transformed[c] {
+			planes[c][j] = clamp(float64(v)+offset, shift)
+		}
+	}
+	return planes
 }
 
 // --- inverse wavelet transform ---
 
-func jpxTransformExtend(buf []float32, offset, size int) {
-	i1 := offset - 1
-	j1 := offset + 1
-	i2 := offset + size - 2
-	j2 := offset + size
-	buf[i1] = buf[j1]
-	buf[j2] = buf[i2]
-	i1--
-	j1++
-	i2--
-	j2++
-	buf[i1] = buf[j1]
-	buf[j2] = buf[i2]
-	i1--
-	j1++
-	i2--
-	j2++
-	buf[i1] = buf[j1]
-	buf[j2] = buf[i2]
-	i1--
-	j1++
-	i2--
-	j2++
-	buf[i1] = buf[j1]
-	buf[j2] = buf[i2]
+// jpxBufferPadding is how far a line is mirrored past both ends for the filters.
+const jpxBufferPadding = 4
+
+func jpxTransformExtend(buf []float32, size int) {
+	first, last := jpxBufferPadding, jpxBufferPadding+size-1
+	for i := 1; i <= jpxBufferPadding; i++ {
+		buf[first-i] = buf[first+i]
+		buf[last+i] = buf[last-i]
+	}
+}
+
+// jpxFilterLine undoes the wavelet transform of one line, which lies in buf
+// after the padding and begins at place start of its reference grid. The
+// filters take a line that begins with a low-pass sample, at an even place; a
+// line from an odd place is given to them with the mirrored sample before it.
+func jpxFilterLine(buf []float32, start, size int, filter func(x []float32, offset, length int)) {
+	if size == 1 {
+		if start&1 != 0 {
+			buf[jpxBufferPadding] *= 0.5
+		}
+		return
+	}
+	jpxTransformExtend(buf, size)
+	odd := start & 1
+	filter(buf, jpxBufferPadding-odd, size+odd)
 }
 
 // jpxIterate performs one resolution-level inverse DWT combining ll with the
 // hl/lh/hh detail band, using the supplied 1-D filter.
-func jpxIterate(ll, band *jpxSubbandCoeffs, u0, v0 int, filter func(x []float32, offset, length int)) *jpxSubbandCoeffs {
-	llWidth, llHeight := ll.width, ll.height
-	llItems := ll.items
-	width := band.width
-	height := band.height
-	items := band.items
-
-	for i, k := 0, 0; i < llHeight; i++ {
-		l := i * 2 * width
-		for j := 0; j < llWidth; j++ {
-			items[l] = llItems[k]
+func jpxIterate(ll, band *jpxSubbandCoeffs, filter func(x []float32, offset, length int)) *jpxSubbandCoeffs {
+	width, height, items := band.width, band.height, band.items
+	if width == 0 || height == 0 {
+		return band
+	}
+	for i, k := 0, 0; i < ll.height; i++ {
+		l := (i*2+band.y0&1)*width + band.x0&1
+		for j := 0; j < ll.width; j++ {
+			items[l] = ll.items[k]
 			k++
 			l += 2
 		}
 	}
-	const bufferPadding = 4
-	if width == 1 {
-		if u0&1 != 0 {
-			for v, k := 0, 0; v < height; v++ {
-				items[k] *= 0.5
-				k += width
-			}
+	buf := make([]float32, width+2*jpxBufferPadding)
+	line := buf[jpxBufferPadding:][:width]
+	for k := 0; k < len(items); k += width {
+		copy(line, items[k:])
+		jpxFilterLine(buf, band.x0, width, filter)
+		copy(items[k:], line)
+	}
+	buf = make([]float32, height+2*jpxBufferPadding)
+	line = buf[jpxBufferPadding:][:height]
+	for u := 0; u < width; u++ {
+		for v := range line {
+			line[v] = items[u+v*width]
 		}
-	} else {
-		rowBuffer := make([]float32, width+2*bufferPadding)
-		for v, k := 0, 0; v < height; v++ {
-			copy(rowBuffer[bufferPadding:bufferPadding+width], items[k:k+width])
-			jpxTransformExtend(rowBuffer, bufferPadding, width)
-			filter(rowBuffer, bufferPadding, width)
-			copy(items[k:k+width], rowBuffer[bufferPadding:bufferPadding+width])
-			k += width
+		jpxFilterLine(buf, band.y0, height, filter)
+		for v := range line {
+			items[u+v*width] = line[v]
 		}
 	}
-	if height == 1 {
-		if v0&1 != 0 {
-			for u := 0; u < width; u++ {
-				items[u] *= 0.5
-			}
-		}
-	} else {
-		colBuffer := make([]float32, height+2*bufferPadding)
-		for u := 0; u < width; u++ {
-			for k, l := u, bufferPadding; l < bufferPadding+height; l++ {
-				colBuffer[l] = items[k]
-				k += width
-			}
-			jpxTransformExtend(colBuffer, bufferPadding, height)
-			filter(colBuffer, bufferPadding, height)
-			for k, l := u, bufferPadding; l < bufferPadding+height; l++ {
-				items[k] = colBuffer[l]
-				k += width
-			}
-		}
-	}
-	return &jpxSubbandCoeffs{width: width, height: height, items: items}
+	return band
 }
 
 func jpxIrreversibleFilter(x []float32, offset, length int) {
@@ -391,20 +410,4 @@ func jpxReversibleFilter(x []float32, offset, length int) {
 		x[j] += float32((int(x[j-1]) + int(x[j+1])) >> 1)
 		j += 2
 	}
-}
-
-func jpxIrreversibleCalc(subbands []*jpxSubbandCoeffs, u0, v0 int) *jpxSubbandCoeffs {
-	ll := subbands[0]
-	for i := 1; i < len(subbands); i++ {
-		ll = jpxIterate(ll, subbands[i], u0, v0, jpxIrreversibleFilter)
-	}
-	return ll
-}
-
-func jpxReversibleCalc(subbands []*jpxSubbandCoeffs, u0, v0 int) *jpxSubbandCoeffs {
-	ll := subbands[0]
-	for i := 1; i < len(subbands); i++ {
-		ll = jpxIterate(ll, subbands[i], u0, v0, jpxReversibleFilter)
-	}
-	return ll
 }

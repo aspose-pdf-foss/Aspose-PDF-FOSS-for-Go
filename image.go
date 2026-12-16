@@ -243,10 +243,11 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 			iccProf = iccImageProfile(objects, stream.Dict)
 		}
 		if img.ColorSpace == ColorSpaceDeviceCMYK || soft != nil || hasMask || iccProf != nil {
-			pixels, _, _, err := decodeJPEGToPixels(jpegData)
+			pixels, w, h, err := decodeJPEGToPixels(jpegData)
 			if err != nil {
 				return nil, err
 			}
+			img.Width, img.Height = w, h // the dictionary may state another size
 			if iccProf != nil && iccProf.nComp == 3 {
 				pixels = iccProf.convertPixels(pixels, img.Width*img.Height)
 			}
@@ -585,6 +586,8 @@ func decodeStencilMask(objects map[int]*pdfObject, maskVal pdfValue) (alpha []by
 // stencil alpha map (mw×mh) at the mask's resolution, nearest-neighbour sampling
 // the colour. MRC scans pair a low-res colour foreground with a high-res mask;
 // emitting at mask resolution keeps text edges sharp.
+//
+// Samples that fall short of iw x ih stay 0, as they do without a mask.
 func applyStencilMask(rgb []byte, comps, iw, ih int, alpha []byte, mw, mh int) (outRGB, outAlpha []byte, ow, oh int) {
 	if iw == mw && ih == mh {
 		return rgb, alpha, iw, ih
@@ -595,7 +598,9 @@ func applyStencilMask(rgb []byte, comps, iw, ih int, alpha []byte, mw, mh int) (
 		sy := y * ih / oh
 		for x := 0; x < ow; x++ {
 			sx := x * iw / ow
-			copy(outRGB[(y*ow+x)*comps:(y*ow+x)*comps+comps], rgb[(sy*iw+sx)*comps:(sy*iw+sx)*comps+comps])
+			if from := (sy*iw + sx) * comps; from+comps <= len(rgb) {
+				copy(outRGB[(y*ow+x)*comps:], rgb[from:from+comps])
+			}
 		}
 	}
 	return outRGB, alpha, ow, oh

@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: MIT
+
+package asposepdf
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"testing"
+	"time"
+)
+
+// Codestreams written by OpenJPEG 2.5.4 from the samples of jpxSample, with
+// the size, tiles, offsets and precincts the tests name.
+const (
+	jpxTiledRGB = "" +
+		"/0//UQAvAAAAAAAUAAAADgAAAAAAAAAAAAAACAAAAAgAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAAAAEBAgQEAAH/XAAKQEBISFBISFD/kAAKAA" +
+		"AAAACcAAH/k9+AKAeD9MWzx9QIDB4c48fUCgufbNDPw+oDh9QHAPhCD9MED3+3D9fB84OD5wcB8gMPrO8MMr8QhUfB84OH1AcA+EMNnGcQWkUQ" +
+		"eR/A+QNB84aD6gMgpS3gD5EZtEkA/38kuA/D6gWPtBY/ADAkv/6cbyTNbrKMJLgjwPkCQfOFgBEAIjwQox+affU/JH//kAAKAAEAAADyAAH/k8" +
+		"+0FAdrqf1/z7QUDI5X/r/PtBQNSiYBW8HzhI+0Gg+oEA2St0sQfmYf/38QSlskw+oFn4A0/MGABsULpt8L/CFbzX8MO+PveIfA+QHPwBp+YMAO" +
+		"rI8PzfQp238QgT+iIH/D6g2PtDofaFgY8J4TGyNy7aBqLV8/GkGaKSDbaWV9OwTQGt8ZlQL/BEMstth9D8faHX5hs/MJGRsegnd/F3yjSHci4X" +
+		"8Z0fKOrWJXkogk+fwPA7c+V0FwB/9nx9oZPwC5+YQAGdSoFbqeP4hjSHWZGfXABtP+N+h2DB8fdY2gmpfE7/+QAAoAAgAAALYAAf+Tw+cEBHPP" +
+		"tAwC5effgBgC47bD6gOPtA4faBgAy78Ej78KmNnH2gc/ADn5ggAKMm8LX2YL2wQ/x9oHH2gcfgBgBYtLCrIPCEbLx9oTH2g8PtBwFfCNhrrHkJ" +
+		"m/B14WGJXstxexNiIY/3/PwCZ+ATPzBhXZijmB/3povwo7KzW86IozPxnpBb0N78/AJn4BMfgCgBXzeTy4PJHW0Q41uyIBFT29XQ/UGdxJ/5AA" +
+		"CgADAAAA2QAB/5PH1AgKgkexz7QUCMc5NU3fgDAL+erqZW/H2gsHzgofaBgOaJZ3lgAIA4hzz8AePtA5+YGAC0jMy1P/fwnD1wcCBs/AFj7QOP" +
+		"wAwA02K4pGBaHfBlgnx9obD6gqH2hIHV+lCB4zDL8EztRHIxFuRKvT2aPFZYwSrZ3jyyGscCnfmGT8AufmEBXforp1xi2OE+435xxCZKDx8Vtf" +
+		"fwSfEYs8U/cmj+fPwC5+AVH4BAAcbXcJ+zafb+X8HxyX8QT5Oyyr2aMRgb9vu37Sf/+QAAoABAAAAOEAAf+Tz7QUC437mj/PtBQFBhpEXf8YMA" +
+		"UcU+s3T8PqBIPnBwfUBgUSUVUKyj8L69/PwBZ+AHPzAw7H2bYZASV/BE1i35g0/ADh9oGADE7l1+DgC8HnCjNHw+oMj7QuPwCgC368gcqe908I" +
+		"Fp2tH2dzjSZv5Au1bncU0VqX6CAQwDNmz8AyfgFz8wwcpy+zgR/9QNRke38ORVPbGGXUxrzl2A4e5DmZG7+KYPXOh8/ANn4Bs/MIC37+S2C53v" +
+		"0Jknl8Pw5Ik1t/nnBCpEDHc38TP70yppkiZ/+QAAoABQAAAJUAAf+Tw+cEBL/H1AYKkX/PtAwKXQvD6gOH1AUD5wIKdE8FywfPwA5+AFD7QEAE" +
+		"PNoBjwjPwA5+AEAEdqcEn8PqBo+0Hj8AcATGa7In1wPmYQEyxz8UtLdm1j/3z8AefgDT8wUSaO9lc3yvB648zTifEu2Pl2/H2gs/AFj8AMAGkZ" +
+		"nx1waeQN1WCA9b/9k="
+	jpxOddGray = "" +
+		"/0//UQApAAAAAAAUAAAADQAAAAMAAAACAAAABwAAAAUAAAABAAAAAQABBwEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/kAAKAAAAAAAyAA" +
+		"H/k8+0CAifwfOCg+cDAPhBAH8HB8D5AkD5AcAIgAjy/lsPgL8MHf+QAAoAAQAAAC0AAf+Tx9QGBqHfwfOCh9QHAPhCCy8L7L8MI6D5woAX/3Iw" +
+		"7P+QAAoAAgAAADIAAf+Tx9QCAcHzgofUBQD4QQB/Bb8HwPkCQfODgBEACPL+Wws/KQwd/5AACgADAAAALAAB/5PPtAQHw+oCgfICgHwhAALfCY" +
+		"gKP8HzhgAL6LoFSUn/kAAKAAQAAAAnAAH/k8+0DAt1L8PqAoPnCwD4Qgt/CaThi38N34D/kAAKAAUAAABBAAH/k8PnAgfH2gUfaBz8wQAILwLf" +
+		"ywrbLn/PwDIfUBz8wUAWmzpHwrWPrWAzD78ALOsLZw4mR/+QAAoABgAAACkAAf+Tx9QEBt/D6gIBv8HzhIHyAoARAAVyUD8L3wK//5AACgAHAA" +
+		"AAKgAB/5PH1AYKnkfPwAwMF7/AEMfaCz8wIAEO3aOtLw21/5AACgAIAAAAKQAB/5PH1AQIn8PqAgG/wfOEg+cHACIFclA/CVM/Ar//2Q=="
+	jpxOddGrayLossy = "" +
+		"/0//UQApAAAAAAAUAAAADQAAAAMAAAACAAAABwAAAAUAAAABAAAAAQABBwEB/1IADAAAAAEAAgQEAAD/XAARQl9SUAVQBVBHV9NX01di/5AACg" +
+		"AAAAAALwAB/5PH5gQIfMH1AUD5wUA+EEABXwg/B8B8gSAfCEAI81F/C0H/kAAKAAEAAAAzAAH/k8PwAwZBEMH1AcH1AcAdCAuQvwi8nww/wB0O" +
+		"A+QKAjrnC0Dxe7//kAAKAAIAAAAyAAH/k8PwAgHLwfUBQ+0DgHwggAFfBv9/B8B8gSB84QAI81F/D4A2P/+QAAoAAwAAADMAAf+Tx+YEBz/D7Q" +
+		"KB84OAfCGABD8JiL8J/3/A+cNAHQgORm4JgScMgf+QAAoABAAAADUAAf+Tw/ADCxAvwfUBwfUCwB0ICyU/CaThhx8N38A+EWAOhgrfbAp/AIAR" +
+		"/5AACgAFAAAARwAB/5PB9oEABz/H4AUfgBx+AGAGfwDmcwsG58fgGQfUCx+AQAzDwC5uYO+ejHF3fw4TCQ0HC2cZUpkXRVP/kAAKAAYAAAAkAA" +
+		"H/k8PwAgVjw+0CAy/A+cHAfICABXPzC+v/kAAKAAcAAAAwAAH/k8PwAwJIPs/MEAwK1N/A+cHD7QWPwBAMEbcO4ieX5w2rYJ//kAAKAAgAAAAl" +
+		"AAH/k8PwAgh4w+0CAy/A+cHA+cGABXPzCVM//9k="
+	jpxRGBA = "" +
+		"/0//UQAyAAAAAAAGAAAABQAAAAAAAAAAAAAABgAAAAUAAAAAAAAAAAAEBwEBBwEBBwEBBwEB/1IADAAAAAEAAQQEAAH/XAAHQEBISFD/kAAKAA" +
+		"AAAABkAAH/k9+AWAaV0Yvl46wT2xE/34BYBp8+SxKzcqhMAX/fgFgGlbmiXZ00En/If9+AWAaV7zLJunCLLiu/wPkBgBWMM8D5AYAaUJbB84QA" +
+		"GlCfWcPqBAAaVTff/9k="
+	jpxOneTile = "" +
+		"/0//UQApAAAAAAAGAAAABQAAAAAAAAAAAAAABgAAAAUAAAAAAAAAAAABBwEB/1IADAAAAAEAAQQEAAH/XAAHQEBISFD/kAAKAAAAAAAjAAH/k9" +
+		"+AWAaV0Yvl46wT2xE/wPkBgBWMM//Z"
+	jpxPrecincts = "" +
+		"/0//UQApAAAAAAA0AAAABgAAAAAAAAAAAAAAGAAAAAYAAAAAAAAAAAABBwEB/1IADgEAAAEAAQEBAAEzRP9cAAdAQEhIUP+QAAoAAAAAAIYAAf" +
+		"+T34DIBtEd/Sr0FuAC+NDMTMah6YsvxOzPdcw0f9+AgBXKeKfCSHL98XoYgoRV/3/D6gaH1Bc/MEA6ILl2O8E6z5LlYOl0156dfzsWbZXH2hk/" +
+		"AOj8AgASbYU3al9sVX3nsR8LfhT9YwVaudugwDlyPwtrX/jlPrN//5AACgABAAAAlgAB/5PPtDQHcuaRSaI13BYe2RUn34DQIqDBaSYWjowgU4" +
+		"yhS7c7Afua/GLa4G4lug/D6gSH1A0fgCAhivuBGa6Od4B/IY//f8/ATn4DMfgHgDbK/Q8t68IvggZj3kxccYC3OMsNzFAWNMOSzwZ/8h7izMi+" +
+		"2fVNt+BfEkG/DYP/PSyg0FwcK1L18ziH/5AACgACAAAANQAB/5PPtCAFZ2YagX/7A8faD35g8fgCgA0ORX4A108OXPdmhAp/Dn11HY//2Q=="
+
+	jpxExactTiles = "" +
+		"/0//UQApAAAAAAATAAAACgAAAAMAAAACAAAACAAAAAQAAAADAAAAAgABBwEB/1IADAAAAAEAAQQEAAH/XAAHQEBISFD/kAAKAAAAAAAsAAH/k8" +
+		"+0JAiH/Z0R7pZGH8D5AcD5AkAIgAlfPw+Czj8MP/+QAAoAAQAAAC0AAf+Tz7QoF+8kqTvR53Ryf8D5AcHzhIARAAlfPw+DGxgMP/+QAAoAAgAA" +
+		"ACwAAf+Tz7QkCRkEzx1WvJlvwfODgfIEgBEADDmFD4LOPww//5AACgADAAAAOQAB/5PfgEgYbRGRSSD5oBfH2g8/AKj8AUAV9tJZJ53qFNv3/E" +
+		"09WOf/fxMTx+VT/9k="
+
+	jpxAtOne = "" +
+		"/0//UQApAAAAAAAHAAAABgAAAAEAAAABAAAACAAAAAgAAAAAAAAAAAABBwEB/1IADAAAAAEAAQQEAAH/XAAHQEBISFD/kAAKAAAAAAAsAAH/k8" +
+		"+0IAiHTZP0xqJ/wPkBwPkCwAiACWV/EDJX4sACv//Z"
+
+	jpxOneWide = "" +
+		"/0//UQApAAAAAAAEAAAABgAAAAMAAAABAAAACAAAAAgAAAAAAAAAAAABBwEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/kAAKAAAAAAAaAA" +
+		"H/k8/ADgPkBghVSwVyU//Z"
+
+	jpxOneHigh = "" +
+		"/0//UQApAAAAAAAGAAAABAAAAAEAAAADAAAACAAAAAQAAAAAAAAAAAABBwEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/kAAKAAAAAAAbAA" +
+		"H/k8/AEgfODAgXwn8Fcpv/2Q=="
+
+	jpxPrecinctsDown = "" +
+		"/0//UQApAAAAAAAGAAAANAAAAAAAAAAAAAAABgAAABgAAAAAAAAAAAABBwEB/1IADgEAAAEAAQEBAAEzRP9cAAdAQEhIUP+QAAoAAAAAAF8AAf" +
+		"+T34DAEhbSPi0kvOsTpdoNeWdhDvUNOsbSvHYez7QwHOeqeF+a1TQD/dSrwfOIAB8DnzseOWEfz8AiH1A0fgCAH513AxA7Wh8d+f2BWH8d99cf" +
+		"/5AACgABAAAAiQAB/5PPtDgXz/tjqJgNcU4Xtbe+n8+0YA55ZBm8irpS4R6A6BVe3aHQ+MxkvSlIZ8/AKh9QJH4AYBexHtwqauOylFEWl9uPFq" +
+		"9Hz8BiPtDI/AIACL1UIbMiZN8WWE15cQi+FnMJHnW716zfF/jCrlBYqKqlYH1/Iar1AfCHtV//kAAKAAIAAAAqAAH/k8+0HBLN4w8RAH/PwBoH" +
+		"yA4AQgdsZNiwkxPGwRP/2Q=="
+
+	jpxOnePixel = "" +
+		"/0//UQApAAAAAAADAAAAEgAAAAIAAAARAAAAEAAAABAAAAABAAAAEAABBwEB/1IADAAAAAEAAwQEAAH/XAANQEBISFBISFBISFD/kAAKAAAAAA" +
+		"ASAAH/k9+YCAf/2Q=="
+)
+
+// jpxSample is component c of the pixel x, y of every codestream above.
+func jpxSample(x, y, c int) byte {
+	return byte(x*[]int{11, 3, 7, 23}[c] + y*[]int{5, 17, 9, 2}[c] + x*y*(c+1))
+}
+
+func jpxStream(t *testing.T, code string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// jpxPut writes v over the 32 bits at offset at of the SIZ segment: 8 is Xsiz,
+// and so on in fours through Ysiz, XOsiz, YOsiz, XTsiz, YTsiz, XTOsiz, YTOsiz.
+func jpxPut(b []byte, at int, v uint32) []byte {
+	b = bytes.Clone(b)
+	binary.BigEndian.PutUint32(b[at:], v)
+	return b
+}
+
+// Only the first tile of a JPEG 2000 image was decoded, and its samples were
+// returned under the size of the whole image.
+func TestJPXDecodesEveryTile(t *testing.T) {
+	for _, c := range []struct {
+		name, code  string
+		w, h, ncomp int
+		mayDiffer   int
+	}{
+		{"one tile", jpxOneTile, 6, 5, 1, 0},
+		{"a colour transform over three of four components", jpxRGBA, 6, 5, 4, 0},
+		{"RGB in tiles of 8x8", jpxTiledRGB, 20, 14, 3, 0},
+		{"tiles and image at odd offsets", jpxOddGray, 17, 11, 1, 0},
+		{"the same with the 9/7 wavelet", jpxOddGrayLossy, 17, 11, 1, 2},
+		{"tiles that begin inside a precinct", jpxPrecincts, 52, 6, 1, 0},
+		{"the same downwards", jpxPrecinctsDown, 6, 52, 1, 0},
+		{"a grid from 3,2 whose last tiles are whole", jpxExactTiles, 16, 8, 1, 0},
+		{"one column at an odd place", jpxOneWide, 1, 5, 1, 0},
+		{"one row at an odd place", jpxOneHigh, 5, 1, 1, 0},
+		{"one pixel, its lower levels empty", jpxOnePixel, 1, 1, 1, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			px, ncomp, w, h, err := jpxDecode(jpxStream(t, c.code))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w != c.w || h != c.h || ncomp != c.ncomp || len(px) != w*h*ncomp {
+				t.Fatalf("%dx%d, %d components, %d samples", w, h, ncomp, len(px))
+			}
+			for i, got := range px {
+				x, y := i/ncomp%w, i/ncomp/w
+				want := jpxSample(x, y, i%ncomp)
+				if d := int(got) - int(want); d > c.mayDiffer || d < -c.mayDiffer {
+					t.Fatalf("component %d at %d,%d is %d, want %d", i%ncomp, x, y, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A tile the codestream has no data for stays 0; the image keeps its size.
+func TestJPXMissingTiles(t *testing.T) {
+	b := jpxStream(t, jpxTiledRGB)
+	sot := []byte{0xff, 0x90, 0, 10}
+	second := bytes.Index(b, sot) + 4
+	second += bytes.Index(b[second:], sot)
+	px, _, w, h, err := jpxDecode(append(b[:second:second], 0xff, 0xd9))
+	if err != nil || len(px) != w*h*3 {
+		t.Fatalf("%dx%d, %d samples, %v", w, h, len(px), err)
+	}
+	for i, got := range px {
+		want := byte(0)
+		if x, y := i/3%w, i/3/w; x < 8 && y < 8 {
+			want = jpxSample(x, y, i%3)
+		}
+		if got != want {
+			t.Fatalf("sample %d is %d, want %d", i, got, want)
+		}
+	}
+	first := bytes.Index(b, sot)
+	if _, _, _, _, err := jpxDecode(append(b[:first:first], 0xff, 0xd9)); err == nil {
+		t.Error("a codestream without tiles: no error")
+	}
+}
+
+// The colour transform covers the first three of any number of components, and
+// needs three of one size. Byte 8 of the COD segment turns it on.
+func TestJPXColourTransform(t *testing.T) {
+	on := func(code string) []byte {
+		b := jpxStream(t, code)
+		b[bytes.Index(b, []byte{0xff, 0x52})+8] = 1
+		return b
+	}
+	px, _, _, _, err := jpxDecode(on(jpxRGBA))
+	if err != nil || len(px) != 6*5*4 {
+		t.Fatalf("%d samples, %v", len(px), err)
+	}
+	for i := 0; i < len(px); i += 4 {
+		x, y := i/4%6, i/24
+		// ISO/IEC 15444-1 G.2.2, the samples being the transformed ones.
+		y0, y1, y2 := int(jpxSample(x, y, 0)), int(jpxSample(x, y, 1))-128, int(jpxSample(x, y, 2))-128
+		g := y0 - (y1+y2)>>2
+		for c, v := range []int{y2 + g, g, y1 + g, int(jpxSample(x, y, 3))} {
+			if want := byte(min(max(v, 0), 255)); px[i+c] != want {
+				t.Fatalf("component %d at %d,%d is %d, want %d", c, x, y, px[i+c], want)
+			}
+		}
+	}
+	px, _, _, _, err = jpxDecode(on(jpxOneTile))
+	if err != nil || len(px) != 30 || px[7] != jpxSample(1, 1, 0) {
+		t.Errorf("one component: %d samples, %v", len(px), err)
+	}
+	for c := 1; c < 3; c++ {
+		b := on(jpxTiledRGB)
+		b[43+3*c], b[44+3*c] = 2, 2
+		px, _, _, _, err := jpxDecode(jpxEmptyTile(b))
+		if err != nil || len(px) != 20*14*3 || px[0] != 128 || px[1] != 128 || px[2] != 128 {
+			t.Errorf("component %d of another size: %d samples, %v", c, len(px), err)
+		}
+	}
+}
+
+// jpxEmptyTile is the codestream b with one tile-part, and no data in it.
+func jpxEmptyTile(b []byte) []byte {
+	sot := bytes.Index(b, []byte{0xff, 0x90, 0, 10})
+	b = append(bytes.Clone(b[:sot]), 0xff, 0x90, 0, 10, 0, 0, 0, 0, 0, 14, 0, 1, 0xff, 0x93, 0xff, 0xd9)
+	return b
+}
+
+// A component with a sampling step is spread over the reference grid.
+func TestJPXSubsampledComponent(t *testing.T) {
+	for _, step := range [][2]byte{{2, 2}, {1, 3}, {3, 1}} {
+		b := jpxStream(t, jpxOneTile)
+		sx, sy := int(step[0]), int(step[1])
+		for _, at := range []int{8, 24} { // the image and its one tile
+			b = jpxPut(jpxPut(b, at, uint32(6*sx)), at+4, uint32(5*sy))
+		}
+		b[43], b[44] = step[0], step[1]
+		px, _, w, h, err := jpxDecode(b)
+		if err != nil || w != 6*sx || h != 5*sy || len(px) != w*h {
+			t.Fatalf("step %v: %dx%d, %d samples, %v", step, w, h, len(px), err)
+		}
+		for i, got := range px {
+			if want := jpxSample(i%w/sx, i/w/sy, 0); got != want {
+				t.Fatalf("step %v: %d,%d is %d, want %d", step, i%w, i/w, got, want)
+			}
+		}
+	}
+
+	// From 1,1 the first sample of a component with a step of 2 is at 2, of a
+	// step of 3 at 3: what is before it takes its value.
+	b := jpxStream(t, jpxAtOne)
+	b[43], b[44] = 2, 3
+	px, _, w, h, err := jpxDecode(jpxPut(jpxPut(jpxPut(jpxPut(b, 8, 13), 12, 16), 24, 13), 28, 16))
+	if err != nil || w != 12 || h != 15 {
+		t.Fatalf("%dx%d, %v", w, h, err)
+	}
+	for i, got := range px {
+		x, y := i%w+1, i/w+1
+		if want := jpxSample(max(x/2, 1)-1, max(y/3, 1)-1, 0); got != want {
+			t.Fatalf("%d,%d is %d, want %d", x, y, got, want)
+		}
+	}
+
+	// A tile between two samples of a component has none.
+	for at := range 2 {
+		b := jpxStream(t, jpxOneTile)
+		b = jpxPut(jpxPut(jpxPut(b, 8+4*at, 2), 16+4*at, 1), 32+4*at, 1)
+		b[43+at] = 2
+		px, _, w, h, err := jpxDecode(jpxEmptyTile(b))
+		if err != nil || w*h != 5+at || !bytes.Equal(px, make([]byte, w*h)) {
+			t.Errorf("no samples along %d: %dx%d %v, %v", at, w, h, px, err)
+		}
+	}
+}
+
+// What follows the codestream markers of the last tile-part: its length may be
+// 0, up to the end of the data, and bytes may lie after the end marker. The
+// first sent the parser round for ever, the second lost the image.
+func TestJPXEndOfCodestream(t *testing.T) {
+	whole := jpxStream(t, jpxOddGray)
+	last := bytes.LastIndex(whole, []byte{0xff, 0x90, 0, 10})
+	psot := func(v uint32) []byte { return jpxPut(whole, last+6, v) }
+	// Tile 8 again, with other data.
+	again := jpxEmptyTile(whole)
+	again = again[len(again)-16:]
+	again[5] = 8
+	for name, b := range map[string][]byte{
+		"length 0":                  psot(0),
+		"length 0, no end marker":   psot(0)[:len(whole)-2],
+		"length past the end":       psot(0x7fffffff),
+		"negative length":           psot(0xfffffff0),
+		"bytes after the end":       append(bytes.Clone(whole), 0x10, 0x01),
+		"the last tile begun again": append(bytes.Clone(whole[:len(whole)-2]), again...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			type result struct {
+				px  []byte
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				px, _, _, _, err := jpxDecode(b)
+				done <- result{px, err}
+			}()
+			select {
+			case r := <-done:
+				if r.err != nil || len(r.px) != 17*11 {
+					t.Fatalf("%d samples, %v", len(r.px), r.err)
+				}
+				for i, got := range r.px {
+					if want := jpxSample(i%17, i/17, 0); got != want {
+						t.Fatalf("sample %d is %d, want %d", i, got, want)
+					}
+				}
+			case <-time.After(5 * time.Second):
+				panic("jpxDecode does not return")
+			}
+		})
+	}
+	for _, v := range []uint32{3, 12} { // 12 is the place of the SOD marker
+		done := make(chan error, 1)
+		go func() {
+			_, _, _, _, err := jpxDecode(psot(v))
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("a tile-part of %d bytes, shorter than its own header: no error", v)
+			}
+		case <-time.After(5 * time.Second):
+			panic("jpxDecode does not return")
+		}
+	}
+
+	// Cut short at any byte, length 0 reads what the true length reads: the
+	// end marker is not taken for data.
+	one := jpxStream(t, jpxOneTile)
+	sot := bytes.Index(one, []byte{0xff, 0x90, 0, 10})
+	for cut := sot + 14; cut <= len(one)-2; cut++ {
+		b := append(bytes.Clone(one[:cut]), 0xff, 0xd9)
+		want, _, _, _, wantErr := jpxDecode(jpxPut(b, sot+6, uint32(cut-sot)))
+		got, _, _, _, err := jpxDecode(jpxPut(b, sot+6, 0))
+		if (err == nil) != (wantErr == nil) || !bytes.Equal(got, want) {
+			t.Errorf("cut to %d bytes: %v, %v; with the true length %v, %v", cut, got, err, want, wantErr)
+		}
+	}
+
+	// A file cut after a packet keeps the length of the whole tile-part, and
+	// shows what the packets it has give.
+	const packet = 96
+	want, _, _, _, err := jpxDecode(jpxPut(append(bytes.Clone(one[:packet]), 0xff, 0xd9), sot+6, uint32(packet-sot)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _, _, err := jpxDecode(one[:packet:packet]); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("a file cut after a packet: %v, %v, want %v", got, err, want)
+	}
+}
+
+// The header states the size of everything that is allocated.
+func TestJPXHeaderIsChecked(t *testing.T) {
+	defer func(v int) { maxImagePixels = v }(maxImagePixels)
+	maxImagePixels = 1 << 16
+	b := jpxStream(t, jpxOneTile)
+	tiles := func(w, h, tw, th uint32) []byte {
+		return jpxPut(jpxPut(jpxPut(jpxPut(b, 8, w), 12, h), 24, tw), 28, th)
+	}
+	comps := bytes.Clone(b)
+	binary.BigEndian.PutUint16(comps[40:], 0)
+	steps := func(x, y byte) []byte {
+		c := bytes.Clone(b)
+		c[43], c[44] = x, y
+		return c
+	}
+	siz := b[2 : 4+int(b[4])<<8+int(b[5])]
+	many := func(n int) []byte { // n components of 16,384 pixels
+		head := bytes.Clone(tiles(128, 128, 128, 128)[:2+len(siz)])
+		binary.BigEndian.PutUint16(head[4:], uint16(38+3*n))
+		binary.BigEndian.PutUint16(head[40:], uint16(n))
+		return jpxEmptyTile(append(append(head, bytes.Repeat([]byte{7, 1, 1}, n-1)...), b[2+len(siz):]...))
+	}
+	for name, b := range map[string][]byte{
+		"no width":                     jpxPut(b, 8, 0),
+		"no height":                    jpxPut(b, 12, 0),
+		"negative width":               jpxPut(b, 8, 0x80000000),
+		"over the limit":               tiles(257, 256, 257, 256),
+		"far over the limit":           tiles(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff),
+		"no components":                comps,
+		"components over the limit":    many(17),
+		"no tile width":                jpxPut(b, 24, 0),
+		"no tile height":               jpxPut(b, 28, 0),
+		"more tiles than can be named": tiles(256, 256, 1, 1),
+		"image left of the tiles":      jpxPut(b, 32, 1),
+		"image above the tiles":        jpxPut(b, 36, 1),
+		"negative image offset":        jpxPut(b, 16, 0xffffffff),
+		"negative tile offset":         jpxPut(b, 32, 0xffffffff),
+		"negative tile offset down":    jpxPut(b, 36, 0xffffffff),
+		"negative offsets":             jpxPut(jpxPut(b, 16, 0xffffffff), 32, 0xffffffff),
+		"first tiles beside the image": jpxPut(jpxPut(b, 16, 5), 24, 5),
+		"first tiles above the image":  jpxPut(jpxPut(b, 20, 4), 28, 4),
+		"no horizontal sampling step":  steps(0, 1),
+		"no vertical sampling step":    steps(1, 0),
+		"two headers":                  append(append([]byte{0xff, 0x4f}, siz...), b[2:]...),
+		"ten headers of 4,096 tiles":   append([]byte{0xff, 0x4f}, bytes.Repeat(tiles(256, 256, 4, 4)[2:2+len(siz)], 10)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var err error
+			n := allocatedDuring(func() { _, _, _, _, err = jpxDecode(b) })
+			if err == nil {
+				t.Error("no error")
+			}
+			if n > 1<<20 {
+				t.Errorf("%d bytes were allocated", n)
+			}
+		})
+	}
+	if _, _, _, _, err := jpxDecode(b); err != nil {
+		t.Errorf("the unchanged codestream: %v", err)
+	}
+	if px, _, _, _, err := jpxDecode(many(16)); err != nil || len(px) != 4<<16 {
+		t.Errorf("as many samples as the limit allows: %d, %v", len(px), err)
+	}
+}
+
+// grownImage extracts the one image of a page, under a mask of 12x10 pixels
+// that lets its left half through.
+func grownImage(t *testing.T, dict string, data []byte, stencil bool) image.Image {
+	t.Helper()
+	alpha, bits := make([]byte, 120), make([]byte, 20)
+	for y := range 10 {
+		for x := range 12 {
+			if x < 6 {
+				alpha[y*12+x] = 255
+			} else {
+				bits[y*2+x/8] |= 0x80 >> (x % 8)
+			}
+		}
+	}
+	key, mask := "/SMask", streamObject(grayImage+" /Width 12 /Height 10", alpha)
+	if stencil {
+		key, mask = "/Mask", streamObject("/Type /XObject /Subtype /Image /ImageMask true /BitsPerComponent 1 /Width 12 /Height 10", bits)
+	}
+	objs := pageWith("", "", "<< /XObject << /I 5 0 R >> >>", "q 100 0 0 100 0 0 cm /I Do Q")
+	objs = append(objs, streamObject("/Type /XObject /Subtype /Image "+dict+" "+key+" 6 0 R", data), mask)
+	d := openHardening(t, hardeningPDF(objs...))
+	p, err := d.Page(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.RenderImage(RenderOptions{DPI: 72}); err != nil {
+		t.Fatal(err)
+	}
+	images, err := p.ExtractImages()
+	if err != nil || len(images) != 1 {
+		t.Fatalf("%d images, %v", len(images), err)
+	}
+	m := decodedPNG(t, images[0])
+	if images[0].Width != 12 || images[0].Height != 10 || m.Bounds() != image.Rect(0, 0, 12, 10) {
+		t.Fatalf("%dx%d, the PNG is %v, want the size of the mask", images[0].Width, images[0].Height, m.Bounds())
+	}
+	return m
+}
+
+// An image brought to the grid of a larger mask was read by the size its
+// dictionary states: one with fewer samples ended the process.
+func TestShortImageUnderALargerMask(t *testing.T) {
+	check := func(t *testing.T, m image.Image, want func(x, y int) color.Color, within int) {
+		t.Helper()
+		for y := range 10 {
+			for x := range 12 {
+				got := color.NRGBAModel.Convert(m.At(x, y)).(color.NRGBA)
+				if x >= 6 {
+					if got.A != 0 {
+						t.Fatalf("%d,%d is let through the mask", x, y)
+					}
+					continue
+				}
+				w := color.NRGBAModel.Convert(want(x, y)).(color.NRGBA)
+				for _, d := range []int{int(got.R) - int(w.R), int(got.G) - int(w.G), int(got.B) - int(w.B), int(got.A) - int(w.A)} {
+					if d > within || d < -within {
+						t.Fatalf("%d,%d is %v, want %v", x, y, got, w)
+					}
+				}
+			}
+		}
+	}
+
+	// Raw samples for two rows of six and two pixels, and a part of the next.
+	for _, c := range []struct {
+		space string
+		comps int
+		first color.Color
+	}{
+		{"/DeviceGray", 1, color.Gray{Y: 200}},
+		{"/DeviceRGB", 3, color.NRGBA{R: 200, G: 200, B: 200, A: 255}},
+	} {
+		data := bytes.Repeat([]byte{200}, 14*c.comps+c.comps/2)
+		m := grownImage(t, fmt.Sprintf("/ColorSpace %s /BitsPerComponent 8 /Width 6 /Height 5", c.space), data, false)
+		check(t, m, func(x, y int) color.Color {
+			if y/2*6+x/2 < 14 {
+				return c.first
+			}
+			return color.Black
+		}, 0)
+	}
+
+	// A JPEG and a JPEG 2000 image are taken at their own size.
+	var jpg bytes.Buffer
+	halves := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	half := func(y int) color.Color {
+		if y < 4 {
+			return color.NRGBA{R: 160, G: 120, B: 90, A: 255}
+		}
+		return color.NRGBA{R: 90, G: 120, B: 160, A: 255}
+	}
+	for i := range 8 * 8 {
+		halves.Set(i%8, i/8, half(i/8))
+	}
+	if err := jpeg.Encode(&jpg, halves, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stencil := range []bool{false, true} {
+		dict := "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Width 11 /Height 9 /Filter /DCTDecode"
+		check(t, grownImage(t, dict, jpg.Bytes(), stencil), func(x, y int) color.Color { return half(y * 8 / 10) }, 4)
+		dict = "/ColorSpace /DeviceGray /BitsPerComponent 8 /Width 9 /Height 40 /Filter /JPXDecode"
+		check(t, grownImage(t, dict, jpxStream(t, jpxOneTile), stencil), func(x, y int) color.Color {
+			return color.Gray{Y: jpxSample(x/2, y/2, 0)}
+		}, 0)
+	}
+}
