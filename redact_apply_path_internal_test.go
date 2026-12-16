@@ -9,7 +9,7 @@ import (
 
 func TestRewritePathNoRegions(t *testing.T) {
 	in := []byte("100 100 m\n200 100 l\n200 200 l\n100 200 l\nh\nS\n")
-	out, err := rewritePathOperatorsInStream(in, nil)
+	out, err := rewritePathOperatorsInStream(in, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestRewritePathFullyInside(t *testing.T) {
 	regions := []QuadPoint{
 		{X1: 0, Y1: 400, X2: 400, Y2: 400, X3: 0, Y3: 0, X4: 400, Y4: 0},
 	}
-	out, err := rewritePathOperatorsInStream(in, regions)
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestRewritePathFullyOutside(t *testing.T) {
 	regions := []QuadPoint{
 		{X1: 500, Y1: 600, X2: 600, Y2: 600, X3: 500, Y3: 500, X4: 600, Y4: 500},
 	}
-	out, err := rewritePathOperatorsInStream(in, regions)
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRewritePathPartialOverlap(t *testing.T) {
 	regions := []QuadPoint{
 		{X1: 200, Y1: 400, X2: 400, Y2: 400, X3: 200, Y3: 200, X4: 400, Y4: 200},
 	}
-	out, err := rewritePathOperatorsInStream(in, regions)
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestRewritePathRectangleConstruction(t *testing.T) {
 	regions := []QuadPoint{
 		{X1: 0, Y1: 400, X2: 400, Y2: 400, X3: 0, Y3: 0, X4: 400, Y4: 0},
 	}
-	out, err := rewritePathOperatorsInStream(in, regions)
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestRewritePathMultiplePaths(t *testing.T) {
 	regions := []QuadPoint{
 		{X1: 0, Y1: 200, X2: 200, Y2: 200, X3: 0, Y3: 0, X4: 200, Y4: 0},
 	}
-	out, err := rewritePathOperatorsInStream(in, regions)
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRewritePathCTMAware(t *testing.T) {
 	regions := []QuadPoint{
 		{X1: 50, Y1: 150, X2: 150, Y2: 150, X3: 50, Y3: 50, X4: 150, Y4: 50},
 	}
-	out, err := rewritePathOperatorsInStream(in, regions)
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestRewritePathPassthroughText(t *testing.T) {
 	in := []byte("BT\n/F1 12 Tf\n(Hello) Tj\nET\n")
 	out, err := rewritePathOperatorsInStream(in, []QuadPoint{
 		{X1: 0, Y1: 1000, X2: 1000, Y2: 1000, X3: 0, Y3: 0, X4: 1000, Y4: 0},
-	})
+	}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
