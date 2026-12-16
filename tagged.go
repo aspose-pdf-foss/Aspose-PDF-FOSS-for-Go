@@ -389,9 +389,7 @@ func (d *Document) dropStructure() {
 	if d.catalog["/StructTreeRoot"] == nil && d.catalog["/MarkInfo"] == nil {
 		return
 	}
-	d.unlink(d.catalog["/StructTreeRoot"], d.catalog["/MarkInfo"])
-	delete(d.catalog, "/StructTreeRoot")
-	delete(d.catalog, "/MarkInfo")
+	d.takeOut(d.catalog, "/StructTreeRoot", "/MarkInfo")
 	d.tagged, d.gone = nil, nil
 	// The keys of the parent tree: an annotation that stays had one, and a
 	// tree made later would give the same key to something else.

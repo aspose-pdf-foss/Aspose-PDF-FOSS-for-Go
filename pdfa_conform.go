@@ -41,27 +41,28 @@ func isPDFAForbiddenAction(dict pdfDict, format PDFAFormat) bool {
 // catalog, including direct ones nested inside others. A stream counts through
 // its own dictionary.
 func (d *Document) pdfaWalkDicts(fn func(pdfDict)) {
-	var walk func(v pdfValue)
-	walk = func(v pdfValue) {
-		switch x := v.(type) {
-		case pdfDict:
-			fn(x)
-			for _, k := range slices.Sorted(maps.Keys(x)) {
-				walk(x[k])
-			}
-		case pdfArray:
-			for _, e := range x {
-				walk(e)
-			}
-		case *pdfStream:
-			walk(x.Dict)
-		}
-	}
 	if d.catalog != nil {
-		walk(d.catalog)
+		walkDicts(d.catalog, fn)
 	}
 	for _, id := range slices.Sorted(maps.Keys(d.objects)) {
-		walk(d.objects[id].Value)
+		walkDicts(d.objects[id].Value, fn)
+	}
+}
+
+// walkDicts calls fn on every dictionary in one value.
+func walkDicts(v pdfValue, fn func(pdfDict)) {
+	switch x := v.(type) {
+	case pdfDict:
+		fn(x)
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			walkDicts(x[k], fn)
+		}
+	case pdfArray:
+		for _, e := range x {
+			walkDicts(e, fn)
+		}
+	case *pdfStream:
+		walkDicts(x.Dict, fn)
 	}
 }
 
@@ -78,13 +79,13 @@ func (d *Document) removeForbiddenActions(format PDFAFormat) {
 		if format.part() == 4 {
 			d.filterAdditionalActions(dict, format)
 		} else {
-			delete(dict, "/AA")
+			d.takeOut(dict, "/AA")
 		}
 		for _, key := range pdfaActionKeys {
 			switch v := resolveRef(d.objects, dict[key]).(type) {
 			case pdfDict:
 				if isPDFAForbiddenAction(v, format) {
-					delete(dict, key)
+					d.takeOut(dict, key)
 				}
 			case pdfArray: // a chain may be an array of actions
 				var kept pdfArray
@@ -94,6 +95,7 @@ func (d *Document) removeForbiddenActions(format PDFAFormat) {
 					}
 				}
 				if len(kept) != len(v) {
+					d.unlink(dict[key])
 					dict[key] = kept
 				}
 			}
@@ -560,7 +562,7 @@ func splitDeclaredXMP(custom []XMPProperty, blocks []string) (kept, undeclared [
 func (d *Document) removeObjectMetadata() {
 	own, has := d.catalog["/Metadata"]
 	d.pdfaWalkDicts(func(dict pdfDict) {
-		delete(dict, "/Metadata")
+		d.takeOut(dict, "/Metadata")
 	})
 	if has {
 		d.catalog["/Metadata"] = own
