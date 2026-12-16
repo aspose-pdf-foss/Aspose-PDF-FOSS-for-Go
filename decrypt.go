@@ -3,9 +3,12 @@
 package asposepdf
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/md5"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ErrEncrypted is returned by Open / OpenStream when the input PDF is
@@ -234,60 +237,168 @@ func pdfStringBytes(v pdfValue) ([]byte, error) {
 	return nil, fmt.Errorf("expected PDF string, got %T", v)
 }
 
-// decryptObject mutates obj's value tree in place: every string is
-// decrypted via the appropriate per-object cipher (RC4 for V=2 R=3;
-// AES-128-CBC for V=4 R=4; AES-256-CBC for V=5 R=6), and every stream's raw Data is decrypted
-// then decoded via the /Filter chain. The /Encrypt dict itself is
-// never decrypted by this function — callers must skip it.
+// decryptObject mutates obj's value tree in place: every string, those of a
+// stream's dictionary included, and a stream's raw data are decrypted with
+// the key of the object, and the data is then decoded via the /Filter chain.
+// The /Encrypt dict itself is never decrypted by this function — callers must
+// skip it.
 func decryptObject(obj *pdfObject, state *encryptState) error {
-	if st, ok := obj.Value.(*pdfStream); ok && streamExemptFromEncryption(st, state) {
+	st, isStream := obj.Value.(*pdfStream)
+	if isStream && streamExemptFromEncryption(st, state) {
 		return nil
 	}
-	var err error
-	switch state.algorithm {
-	case EncryptionAlgRC4_128, EncryptionAlgRC4_40:
-		key := state.objectKey(obj.Num)
-		obj.Value = decryptValue(obj.Value, key)
-	case EncryptionAlgAES128:
-		err = decryptObjectTreeAES128(obj, state)
-	case EncryptionAlgAES256:
-		err = decryptObjectTreeAES256(obj, state)
-	default:
-		return fmt.Errorf("decryptObject: unknown algorithm %d", state.algorithm)
+	c, err := state.cipherOf(obj.Num, obj.Gen)
+	if err != nil {
+		return err
 	}
-	// A stream is an object's whole value: the decrypted data is decoded
-	// here, within the document's budget (state.eager).
-	if st, ok := obj.Value.(*pdfStream); ok && err == nil {
-		state.eager.decode(st)
+	if !isStream {
+		obj.Value = c.value(obj.Value, false)
+		return nil
 	}
-	return err
+	c.value(st.Dict, true)
+	c.stream(st)
+	// The decrypted data is decoded here, within the document's budget.
+	state.eager.decode(st)
+	return nil
 }
 
-func decryptValue(v pdfValue, key []byte) pdfValue {
+// objectCipher decrypts what one object of an encrypted file holds.
+//
+// Something that is not ciphertext does not make the object unreadable: what
+// can be told of it is kept, and the rest of the object is read. Files have
+// strings left in the clear beside encrypted ones, the data of a signature or
+// the dates in the dictionary of a form, and values cut short. That the key is
+// right was verified with the password.
+type objectCipher struct {
+	key []byte
+	aes bool // AES in CBC mode with the IV in front, else RC4
+}
+
+func (s *encryptState) cipherOf(num, gen int) (objectCipher, error) {
+	switch s.algorithm {
+	case EncryptionAlgRC4_128, EncryptionAlgRC4_40:
+		return objectCipher{key: s.objectKey(num, gen)}, nil
+	case EncryptionAlgAES128:
+		return objectCipher{key: objectKeyAES128(s.key, num, gen), aes: true}, nil
+	case EncryptionAlgAES256:
+		if len(s.key) != 32 {
+			return objectCipher{}, fmt.Errorf("AES-256 key of %d bytes", len(s.key))
+		}
+		return objectCipher{key: s.key, aes: true}, nil // one key for every object
+	}
+	return objectCipher{}, fmt.Errorf("decryptObject: unknown algorithm %d", s.algorithm)
+}
+
+// value decrypts the strings of v, in place where v is a container. ofStream
+// is for the dictionary of a stream.
+func (c objectCipher) value(v pdfValue, ofStream bool) pdfValue {
 	switch val := v.(type) {
 	case string:
-		return decryptString(val, key)
+		return c.text(val, ofStream)
 	case pdfHexString:
-		return pdfHexString(rc4Decrypted([]byte(val), key))
+		return pdfHexString(c.text(string(val), ofStream))
 	case pdfDict:
 		sig := isSignatureDict(val)
 		for k, vv := range val {
 			if sig && k == "/Contents" {
 				continue // signature /Contents is never encrypted (ISO 32000-1 §7.6.2)
 			}
-			val[k] = decryptValue(vv, key)
+			val[k] = c.value(vv, ofStream)
 		}
-		return val
 	case pdfArray:
 		for i, vv := range val {
-			val[i] = decryptValue(vv, key)
+			val[i] = c.value(vv, ofStream)
 		}
-		return val
-	case *pdfStream:
-		decryptStreamInPlace(val, key)
-		return val
 	}
 	return v
+}
+
+// minPlainText is how long readable text has to be to pass for text left in
+// the clear: of 12 random bytes all are printable once in 150,000 times.
+const minPlainText = 12
+
+// text decrypts a string, and returns one that is not ciphertext as it is.
+//
+// In RC4 any bytes may be ciphertext. This library wrote the strings of stream
+// dictionaries in the clear up to v0.19.6, as others have, so there a string
+// that reads as text, and would not once decrypted, is taken for one of those.
+func (c objectCipher) text(s string, ofStream bool) string {
+	if !c.aes {
+		plain := string(rc4Decrypted([]byte(s), c.key))
+		if ofStream && len(s) >= minPlainText && readable(s) && !readable(plain) {
+			return s
+		}
+		return plain
+	}
+	if len(s)%aes.BlockSize != 0 || readable(s) {
+		return s
+	}
+	plain := c.blocks([]byte(s))
+	if len(plain) == 0 {
+		return "" // an IV alone, as some write an empty string
+	}
+	if text, err := stripPKCS7(plain); err == nil {
+		return string(text)
+	}
+	// Padded with zeros by a producer that does not know the padding, or no
+	// ciphertext: a palette left in the clear has the length of one.
+	if text := strings.TrimRight(string(plain), "\x00"); readable(text) {
+		return text
+	}
+	return s
+}
+
+// readable reports whether s is all printable ASCII and white space.
+func readable(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < ' ' || c > '~') && c != '\n' && c != '\r' && c != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+// blocks decrypts the whole blocks of AES ciphertext, the padding included.
+// nil when there is nothing after the IV.
+func (c objectCipher) blocks(in []byte) []byte {
+	n := len(in) / aes.BlockSize * aes.BlockSize
+	if n <= aes.BlockSize {
+		return nil
+	}
+	block, err := aes.NewCipher(c.key)
+	if err != nil {
+		return nil // not with the 16 and 32 bytes of cipherOf
+	}
+	plain := make([]byte, n-aes.BlockSize)
+	cipher.NewCBCDecrypter(block, in[:aes.BlockSize]).CryptBlocks(plain, in[aes.BlockSize:n])
+	return plain
+}
+
+// stream decrypts a stream's data. The parser tries to decode at parse time;
+// on encrypted data this almost always fails (RC4 output is not a valid
+// zlib/ASCIIHex/ASCII85 stream) and the parser preserves raw bytes with
+// Decoded=false. We rely on that path: decrypt the raw bytes, then decode.
+// When the ciphertext did decode at parse time (see pdfStream.raw), the file
+// bytes kept there are decrypted instead.
+//
+// Of AES data cut short the whole blocks are decrypted, as MuPDF does.
+func (c objectCipher) stream(s *pdfStream) {
+	src, ok := encryptedStreamBytes(s)
+	if !ok {
+		return
+	}
+	plain := src
+	switch {
+	case !c.aes:
+		plain = rc4Decrypted(src, c.key)
+	case len(src) >= aes.BlockSize:
+		plain = c.blocks(src)
+		if data, err := stripPKCS7(plain); err == nil {
+			plain = data
+		}
+	}
+	s.Data, s.Decoded, s.raw = plain, false, nil
+	// Decoded by the caller, within the document's budget (eagerBudget).
 }
 
 // isSignatureDict reports whether d is a signature (or document-timestamp)
@@ -301,31 +412,11 @@ func isSignatureDict(d pdfDict) bool {
 	return ok
 }
 
-func decryptString(s string, key []byte) string {
-	return string(rc4Decrypted([]byte(s), key))
-}
-
 func rc4Decrypted(in, key []byte) []byte {
 	out := make([]byte, len(in))
 	copy(out, in)
 	applyRC4(out, key)
 	return out
-}
-
-// decryptStreamInPlace decrypts a stream's Data and re-runs the /Filter
-// decode chain. The parser tries to decode at parse time; on encrypted
-// data this almost always fails (RC4 output is not a valid zlib/ASCIIHex/
-// ASCII85 stream) and the parser preserves raw bytes with Decoded=false.
-// We rely on that path: decrypt the raw bytes, then decode. When the
-// ciphertext did decode at parse time (see pdfStream.raw), the file bytes
-// kept there are decrypted instead.
-func decryptStreamInPlace(s *pdfStream, key []byte) {
-	src, ok := encryptedStreamBytes(s)
-	if !ok {
-		return
-	}
-	s.Data, s.Decoded, s.raw = rc4Decrypted(src, key), false, nil
-	// Decoded by the caller, within the document's budget (eagerBudget).
 }
 
 // encryptedStreamBytes returns the bytes to decrypt for one stream, and

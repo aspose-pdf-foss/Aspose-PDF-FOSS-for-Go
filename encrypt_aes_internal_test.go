@@ -105,7 +105,7 @@ func TestObjectKeyAES128_DiffersFromRC4Key(t *testing.T) {
 	// different output than the RC4 path for the same docKey/objNum/gen.
 	docKey := bytes.Repeat([]byte{0x55}, 16)
 	state := &encryptState{key: docKey}
-	rc4Key := state.objectKey(42)
+	rc4Key := state.objectKey(42, 0)
 	aesKey := objectKeyAES128(docKey, 42, 0)
 	if bytes.Equal(rc4Key, aesKey[:len(rc4Key)]) {
 		t.Errorf("AES and RC4 keys must differ for the same input")
@@ -136,11 +136,7 @@ func TestEncryptBytesAES128_RoundTrip(t *testing.T) {
 			t.Errorf("ciphertext length %d not block-aligned", len(cipher))
 		}
 		// Decrypt and confirm it matches.
-		got, err := decryptObjectAES128(state, 42, 0, cipher)
-		if err != nil {
-			t.Fatalf("decrypt: %v", err)
-		}
-		if !bytes.Equal(got, plain) {
+		if got := streamDecrypted(t, state, 42, 0, cipher); !bytes.Equal(got, plain) {
 			t.Errorf("roundtrip differs: got %v, want %v", got, plain)
 		}
 	}

@@ -499,7 +499,12 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
+		sig := encFn != nil && isSignatureDict(val)
 		for _, k := range keys {
+			enc := encFn
+			if sig && k == "/Contents" {
+				enc = nil // never encrypted (ISO 32000-1 §7.6.2), nor decrypted when read
+			}
 			buf.WriteString("\n")
 			// A dict key is itself a PDF name and needs the exact same
 			// escaping a name VALUE does (writeNameValue) — this is the
@@ -511,7 +516,7 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 				return err
 			}
 			buf.WriteString(" ")
-			if err := writeValueDepth(buf, val[k], remapFn, encFn, keepGen, depth+1); err != nil {
+			if err := writeValueDepth(buf, val[k], remapFn, enc, keepGen, depth+1); err != nil {
 				return err
 			}
 		}
@@ -557,7 +562,7 @@ func writeValueDepth(buf *bytes.Buffer, v pdfValue, remapFn func(int) int, encFn
 			data = enc
 		}
 		d["/Length"] = len(data)
-		if err := writeValueDepth(buf, d, remapFn, nil, keepGen, depth+1); err != nil { // dict keys are not encrypted
+		if err := writeValueDepth(buf, d, remapFn, encFn, keepGen, depth+1); err != nil { // its strings are encrypted as any other
 			return err
 		}
 		buf.WriteString("\nstream\n")

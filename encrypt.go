@@ -400,11 +400,10 @@ func computeUserEntryR(encKey, fileID []byte, r int) []byte {
 }
 
 // encryptBytesRC4 encrypts data under the per-object RC4 key derived
-// from state.key and objNum (PDF Algorithm 1). Generation is always 0
-// in our writer. This implements the V=2 R=3 path verbatim — the
-// dispatcher in encryptBytes selects this for EncryptionAlgRC4_128.
-func encryptBytesRC4(s *encryptState, objNum int, data []byte) []byte {
-	key := s.objectKey(objNum)
+// from state.key, objNum and gen (PDF Algorithm 1). The dispatcher in
+// encryptBytes selects this for EncryptionAlgRC4_128 and _40.
+func encryptBytesRC4(s *encryptState, objNum, gen int, data []byte) []byte {
+	key := s.objectKey(objNum, gen)
 	result := make([]byte, len(data))
 	copy(result, data)
 	applyRC4(result, key)
@@ -424,11 +423,12 @@ func (s *encryptState) leavesPlain(v pdfValue) bool {
 
 // encryptBytes is the per-object encryption dispatcher. gen is the
 // object generation; for newly-written objects it is always 0 but the
-// parameter exists because Algorithm 1.A (AES) reads it.
+// parameter exists because an appended revision keeps the numbers of the
+// objects it replaces.
 func (s *encryptState) encryptBytes(objNum, gen int, data []byte) ([]byte, error) {
 	switch s.algorithm {
 	case EncryptionAlgRC4_128, EncryptionAlgRC4_40:
-		return encryptBytesRC4(s, objNum, data), nil
+		return encryptBytesRC4(s, objNum, gen, data), nil
 	case EncryptionAlgAES128:
 		return encryptBytesAES128(s, objNum, gen, data)
 	case EncryptionAlgAES256:
@@ -438,11 +438,10 @@ func (s *encryptState) encryptBytes(objNum, gen int, data []byte) ([]byte, error
 }
 
 // objectKey derives the per-object RC4 key per PDF Algorithm 1.
-// Generation number is always 0 in our writer.
-func (s *encryptState) objectKey(objNum int) []byte {
+func (s *encryptState) objectKey(objNum, gen int) []byte {
 	h := md5.New()
 	h.Write(s.key)
-	h.Write([]byte{byte(objNum), byte(objNum >> 8), byte(objNum >> 16), 0, 0})
+	h.Write([]byte{byte(objNum), byte(objNum >> 8), byte(objNum >> 16), byte(gen), byte(gen >> 8)})
 	out := h.Sum(nil)
 	// Per Algorithm 1, the per-object key length is the document key length
 	// plus 5, capped at 16. Use the actual key length so 40-bit (5-byte)

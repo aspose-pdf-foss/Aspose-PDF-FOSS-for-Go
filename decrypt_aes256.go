@@ -9,27 +9,6 @@ import (
 	"fmt"
 )
 
-// decryptObjectAES256 is the inverse of encryptBytesAES256. The first
-// 16 bytes of ciphertext are the IV; the remainder is AES-256-CBC
-// ciphertext of PKCS#7-padded plaintext under the FEK.
-func decryptObjectAES256(s *encryptState, ciphertext []byte) ([]byte, error) {
-	if len(ciphertext) < aes.BlockSize {
-		return nil, fmt.Errorf("AES-256 ciphertext shorter than IV (%d bytes)", len(ciphertext))
-	}
-	iv := ciphertext[:aes.BlockSize]
-	body := ciphertext[aes.BlockSize:]
-	if len(body)%aes.BlockSize != 0 {
-		return nil, fmt.Errorf("AES-256 body not block-aligned (%d bytes)", len(body))
-	}
-	block, err := aes.NewCipher(s.key) // 32-byte key → AES-256
-	if err != nil {
-		return nil, fmt.Errorf("AES-256 NewCipher: %w", err)
-	}
-	plain := make([]byte, len(body))
-	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, body)
-	return stripPKCS7(plain)
-}
-
 // verifyPermsV5R6 decrypts the /Perms block and checks tamper-detection
 // invariants: the 'adb' marker at bytes 9-11 must be present (proves
 // the decrypt produced spec-shaped output), and the embedded /P must
@@ -208,79 +187,4 @@ func readBytesEntryExact(dict pdfDict, key string, wantLen, r int) ([]byte, erro
 		return nil, fmt.Errorf("V=5 R=%d: %s length = %d, want %d", r, key, len(b), wantLen)
 	}
 	return b, nil
-}
-
-// decryptObjectTreeAES256 walks obj's value tree, AES-256-decrypting
-// every string and stream payload with the FEK held in state.key.
-// V=5 has no per-object key derivation — object number and gen
-// are not used.
-func decryptObjectTreeAES256(obj *pdfObject, state *encryptState) error {
-	decrypt := func(b []byte) ([]byte, error) {
-		return decryptObjectAES256(state, b)
-	}
-	newVal, err := decryptValueAES256(obj.Value, decrypt)
-	if err != nil {
-		return err
-	}
-	obj.Value = newVal
-	return nil
-}
-
-func decryptValueAES256(v pdfValue, decrypt func([]byte) ([]byte, error)) (pdfValue, error) {
-	switch val := v.(type) {
-	case string:
-		plain, err := decrypt([]byte(val))
-		if err != nil {
-			return nil, err
-		}
-		return string(plain), nil
-	case pdfHexString:
-		plain, err := decrypt([]byte(val))
-		if err != nil {
-			return nil, err
-		}
-		return pdfHexString(plain), nil
-	case pdfDict:
-		sig := isSignatureDict(val)
-		for k, vv := range val {
-			if sig && k == "/Contents" {
-				continue // signature /Contents is never encrypted (ISO 32000-1 §7.6.2)
-			}
-			nv, err := decryptValueAES256(vv, decrypt)
-			if err != nil {
-				return nil, err
-			}
-			val[k] = nv
-		}
-		return val, nil
-	case pdfArray:
-		for i, vv := range val {
-			nv, err := decryptValueAES256(vv, decrypt)
-			if err != nil {
-				return nil, err
-			}
-			val[i] = nv
-		}
-		return val, nil
-	case *pdfStream:
-		if err := decryptStreamAES256(val, decrypt); err != nil {
-			return nil, err
-		}
-		return val, nil
-	}
-	return v, nil
-}
-
-func decryptStreamAES256(s *pdfStream, decrypt func([]byte) ([]byte, error)) error {
-	src, ok := encryptedStreamBytes(s)
-	if !ok {
-		return nil
-	}
-	plain, err := decrypt(src)
-	if err != nil {
-		return err
-	}
-	s.Data, s.Decoded, s.raw = plain, false, nil
-	// Decoded by the caller, within the document's budget (eagerBudget).
-	return nil
 }

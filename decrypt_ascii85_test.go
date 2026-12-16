@@ -21,10 +21,10 @@ func encodeASCII85(s string) []byte {
 // TestDecryptStreamInPlaceASCII85 is the core regression test for pdf-go-2qq.
 // Before the fix, ascii85Decode accepted any input bytes without validation, so
 // it "decoded" RC4-encrypted stream bytes into garbage and returned Decoded=true.
-// decryptStreamInPlace then skipped the stream (early-return on Decoded=true),
+// objectCipher.stream then skipped the stream (early-return on Decoded=true),
 // leaving silently corrupted data.  With the fix, ascii85Decode rejects bytes
 // outside the valid alphabet, the parser stores Decoded=false, and
-// decryptStreamInPlace can correctly decrypt-then-decode.
+// objectCipher.stream can correctly decrypt-then-decode.
 func TestDecryptStreamInPlaceASCII85(t *testing.T) {
 	const plaintext = "BT /F1 12 Tf 50 700 Td (ascii85 round-trip) Tj ET"
 
@@ -33,7 +33,7 @@ func TestDecryptStreamInPlaceASCII85(t *testing.T) {
 
 	// Step 2: encrypt with a known document key + object number.
 	state := &encryptState{key: []byte("0123456789abcdef")}
-	perObjectKey := state.objectKey(5)
+	perObjectKey := state.objectKey(5, 0)
 	encrypted := make([]byte, len(filtered))
 	copy(encrypted, filtered)
 	applyRC4(encrypted, perObjectKey)
@@ -57,8 +57,8 @@ func TestDecryptStreamInPlaceASCII85(t *testing.T) {
 	}
 
 	// Step 4: decrypt RC4, then ASCII85-decode (as decryptObject does after
-	// decryptStreamInPlace, within the document's budget).
-	decryptStreamInPlace(streamObj, perObjectKey)
+	// objectCipher.stream, within the document's budget).
+	objectCipher{key: perObjectKey}.stream(streamObj)
 	(*eagerBudget)(nil).decode(streamObj)
 
 	if !streamObj.Decoded {

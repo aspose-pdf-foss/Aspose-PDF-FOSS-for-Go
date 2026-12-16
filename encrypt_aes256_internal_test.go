@@ -75,11 +75,7 @@ func TestEncryptBytesAES256_RoundTrip(t *testing.T) {
 		if len(cipher)%aes.BlockSize != 0 {
 			t.Errorf("ciphertext length %d not block-aligned", len(cipher))
 		}
-		got, err := decryptObjectAES256(state, cipher)
-		if err != nil {
-			t.Fatalf("decrypt: %v", err)
-		}
-		if !bytes.Equal(got, plain) {
+		if got := streamDecrypted(t, state, 1, 0, cipher); !bytes.Equal(got, plain) {
 			t.Errorf("roundtrip differs for %d-byte input", len(plain))
 		}
 	}
@@ -222,11 +218,7 @@ func TestEncryptBytesDispatcher_AES256(t *testing.T) {
 		t.Errorf("output length %d < 32 (IV + min body)", len(out))
 	}
 	// Roundtrip via decrypt path.
-	got, err := decryptObjectAES256(aes256State, out)
-	if err != nil {
-		t.Fatalf("decrypt: %v", err)
-	}
-	if !bytes.Equal(got, plain) {
+	if got := streamDecrypted(t, aes256State, 1, 0, out); !bytes.Equal(got, plain) {
 		t.Errorf("dispatcher roundtrip failed")
 	}
 }
