@@ -976,6 +976,12 @@ func flateDecodeLimit(data []byte, limit int) ([]byte, error) {
 		// which we still reject (e.g. an undecrypted/random stream).
 		return out, nil
 	}
+	if rerr != nil && string(data[min(2, len(data)):]) == "\x00\x00\x00\x01" {
+		// Nothing, written as a header and the checksum of nothing with no
+		// DEFLATE block between (46873.pdf). Refused, it was read as it is,
+		// six bytes of content.
+		return []byte{}, nil
+	}
 	return out, rerr
 }
 
