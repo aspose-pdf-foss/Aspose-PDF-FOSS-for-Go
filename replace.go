@@ -222,12 +222,13 @@ func (p *Page) ReplaceText(old, replacement string, opts ...ReplaceOptions) (int
 	if err != nil {
 		return 0, err
 	}
-	scrub := p.doc.recordRemovals()
+	done := p.doc.recordRemovals()
 	n, err := applyReplaceToPage(p, re, replacement, adj, lay, newReplaceFonts(opts), replaceToSearchOptions(opts).Regex)
-	scrub()
-	if n > 0 {
-		p.doc.sweepUnused()
-	}
+	done(true, func() {
+		if n > 0 {
+			p.doc.sweepUnused()
+		}
+	})
 	return n, err
 }
 
@@ -250,7 +251,12 @@ func (d *Document) ReplaceText(old, replacement string, opts ...ReplaceOptions) 
 	}
 	total := 0
 	fonts := newReplaceFonts(opts)
-	scrub := d.recordRemovals()
+	done := d.recordRemovals()
+	sweep := func() {
+		if total > 0 {
+			d.sweepUnused()
+		}
+	}
 	for i := range d.pages {
 		p := &Page{doc: d, index: i}
 		n, err := applyReplaceToPage(p, re, replacement, adj, lay, fonts, replaceToSearchOptions(opts).Regex)
@@ -261,17 +267,11 @@ func (d *Document) ReplaceText(old, replacement string, opts ...ReplaceOptions) 
 			// stream dead but still in d.objects — sweep whatever
 			// succeeded before surfacing the error, so it doesn't end
 			// up written to the file anyway on the caller's next Save.
-			scrub()
-			if total > 0 {
-				d.sweepUnused()
-			}
+			done(true, sweep)
 			return total, fmt.Errorf("replace text: page %d: %w", i+1, err)
 		}
 	}
-	scrub()
-	if total > 0 {
-		d.sweepUnused()
-	}
+	done(true, sweep)
 	return total, nil
 }
 

@@ -72,6 +72,25 @@ func (d *Document) liveFormGraph() map[int]bool {
 	return keep
 }
 
+// heldForms returns the forms live handles name that are placed, by object
+// number, and the canvases of all of them.
+func (d *Document) heldForms() (placed map[int]*pdfStream, canvases []pdfDict) {
+	placed = map[int]*pdfStream{}
+	d.formsMu.Lock()
+	defer d.formsMu.Unlock()
+	for x := range d.liveForms {
+		if o := d.objects[x.formID]; o != nil {
+			if st, ok := o.Value.(*pdfStream); ok {
+				placed[x.formID] = st
+			}
+		}
+		if x.canvas != nil {
+			canvases = append(canvases, x.canvas.pageDict())
+		}
+	}
+	return placed, canvases
+}
+
 // Canvas returns the drawing surface for the form. Use the full *Page drawing
 // API on it (AddText, DrawLine, AddImage, AddTable, …). Draw everything before
 // the first Page.AddForm — the form's content is frozen when it is first placed.

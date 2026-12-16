@@ -244,9 +244,9 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // redact_apply_pattern.go), so its cell content — which can hold text —
 // no longer stays reachable in the saved file. A pattern still painted
 // somewhere on the page is kept: its cell repeats the same content
-// everywhere, so what a region clips away is also visible outside it. A
-// pattern used only inside a Form XObject with its own /Resources is not
-// pruned (that dict still names it). Type3 /CharProcs are deliberately
+// everywhere, so what a region clips away is also visible outside it. The
+// redacted copy of a Form XObject or an appearance stream is pruned the
+// same way. Type3 /CharProcs are deliberately
 // left alone: a glyph procedure is shared by every occurrence of that
 // glyph, the text rewriter already drops the Tj/TJ that would run it
 // inside a region, and redacting "into" it would blank every other,
@@ -272,6 +272,11 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // once because two hand-picked test secrets happened to share a
 // substring with each other; see
 // redact_apply_inherited_font_internal_test.go's own comments for both.
+//
+// What was redacted may also be listed in resources other than the page's
+// own: a dictionary several pages share names for each what the others draw.
+// It is taken out of every one of them unless something in the document
+// draws it (dropListed, removed_listed.go).
 //
 // A page's /Thumb thumbnail, if a producer embedded one, is now dropped
 // (pdf-go-ekp4, closed) rather than left to go on possibly showing a
@@ -308,9 +313,13 @@ func (d *Document) ApplyRedactions() error {
 	// what the redactions change is recorded, and that text taken, before
 	// anything unused is swept: the sweep prunes the tree of the annotations
 	// deleted here, by which their elements are found.
-	d.redacting = d.newRedactMarks()
-	defer func() { d.redacting = nil }()
+	done := d.recordRemovals()
 	redacted := 0
+	sweep := func() {
+		if redacted > 0 {
+			d.sweepUnused()
+		}
+	}
 	for _, page := range d.Pages() {
 		promoteDirectAnnotations(page)
 		if !pageHasRedact(page) {
@@ -335,18 +344,12 @@ func (d *Document) ApplyRedactions() error {
 			// when every rewriter just silently passed through instead
 			// of erroring), a later page's failure is no longer a
 			// theoretical edge case.
-			d.scrubRedactedStructure(d.redacting)
-			if redacted > 0 {
-				d.sweepUnused()
-			}
+			done(true, sweep)
 			return fmt.Errorf("ApplyRedactions: page %d: %w", page.Number(), err)
 		}
 		redacted++
 	}
-	d.scrubRedactedStructure(d.redacting)
-	if redacted > 0 {
-		d.sweepUnused()
-	}
+	done(true, sweep)
 	return nil
 }
 
@@ -508,7 +511,7 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// reachable through /Resources/Pattern after every shape filled with
 	// it was redacted away. Runs after 5b, so annotation appearances are
 	// in their final, redacted form.
-	prunePagePatterns(p, data, resources, budget)
+	prunePagePatterns(p, data, resources)
 
 	return nil
 }

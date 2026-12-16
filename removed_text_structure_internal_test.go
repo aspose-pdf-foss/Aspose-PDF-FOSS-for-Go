@@ -638,7 +638,8 @@ func TestRemoveAllTextTakesTheListsOfWhatWasText(t *testing.T) {
 	t.Run("page 1", run(func(d *Document) error { return d.Pages()[0].RemoveAllText() },
 		[]string{"first", "one"}, []string{"second", "third", "fourth", "in-form", "of-picture", "of-nested", "layer", "two", "three", "four"}))
 
-	// Resources another page uses are left as they were.
+	// Resources another page uses lose the list neither page names now, and
+	// nothing else.
 	t.Run("shared", func(t *testing.T) {
 		d := listsByHand(t)
 		res := d.pages[0].Value.(pdfDict)["/Resources"]
@@ -646,8 +647,8 @@ func TestRemoveAllTextTakesTheListsOfWhatWasText(t *testing.T) {
 		mustT(t, d.Pages()[0].RemoveAllText())
 		dict, _ := resolveRefToDict(d.objects, res)
 		lists, _ := resolveRefToDict(d.objects, dict["/Properties"])
-		if len(lists) != 5 {
-			t.Errorf("page 2 has %d property lists, want 5", len(lists))
+		if got := strings.Join(sortedDictKeys(lists), ""); got != "/L2/L3/L4/OC" {
+			t.Errorf("page 2 has the property lists %s, want /L2/L3/L4/OC", got)
 		}
 	})
 }

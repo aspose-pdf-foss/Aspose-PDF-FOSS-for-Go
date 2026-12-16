@@ -300,6 +300,7 @@ func rewriteXObjectDoOperatorsInStream(data []byte, regions []QuadPoint, doc *Do
 		rise = initial.rise
 	}
 	var stack []textGState
+	drew := map[string]bool{} // the names this content draws, before anything is taken
 
 	out := make([]contentOp, 0, len(ops))
 	for _, op := range ops {
@@ -365,6 +366,7 @@ func rewriteXObjectDoOperatorsInStream(data []byte, regions []QuadPoint, doc *Do
 				continue
 			}
 			name := operandName(op.Operands[0])
+			drew[name] = true
 			st := resolveXObjectStream(objects, resources, name)
 			if st != nil && dictGetName(st.Dict, "/Subtype") == "/Form" {
 				// The text state in effect AT THIS Do — what the form
@@ -454,6 +456,9 @@ func rewriteXObjectDoOperatorsInStream(data []byte, regions []QuadPoint, doc *Do
 		for name := range xobjDict {
 			if needed[name] || preserve[name] {
 				continue
+			}
+			if drew[name] {
+				doc.unlist(xobjDict[name]) // other resources may list it still
 			}
 			delete(xobjDict, name)
 		}
@@ -639,10 +644,13 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 	m := budget.marksOf()
 	var ch contentChange
 	if budget == nil || !budget.redrawn {
-		ch = m.formChanges(doc.objects, st, resources, newData, newResources)
+		ch = m.formChanges(doc, st, resources, newData, newResources)
 		if ch.data != nil {
 			newData = ch.data
 		}
+	}
+	if budget == nil || !budget.textOnly {
+		prunePatterns(doc, newData, newResources, nil)
 	}
 
 	newID := doc.nextID

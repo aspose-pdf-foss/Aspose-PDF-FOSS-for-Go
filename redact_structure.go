@@ -31,7 +31,7 @@ import (
 // Every call that takes content off a page goes through this: the ones that
 // remove or replace text (RemoveAllText, ReplaceText, ApplyTextChanges,
 // MarkupParagraph.SetText) and a table (TableAbsorber) as well as redaction,
-// each between recordRemovals and the function that returns. What is said of
+// each between recordRemovals and the function it returns. What is said of
 // redaction below holds of them.
 
 // redactMarks is what applying a document's redactions changed that its
@@ -85,17 +85,25 @@ func (d *Document) newRedactMarks() *redactMarks {
 }
 
 // recordRemovals starts the record of what a call takes off the document's
-// pages. The function it returns ends it, and takes the text the structure
-// tree has for that: to be called once the pages are done, the ones done
-// before an error included, and before what they no longer use is dropped.
-func (d *Document) recordRemovals() func() {
+// pages. The function it returns ends it, to be called once the pages are
+// done, the ones done before an error included. It takes the text the
+// structure tree has for what was removed, calls drop, which is to drop what
+// the pages no longer use, and then takes what nothing draws any more out of
+// the other resources that list it (dropListed, where sweep is explained).
+func (d *Document) recordRemovals() func(sweep bool, drop func()) {
 	d.redacting = d.newRedactMarks()
-	return func() {
-		m := d.redacting
-		d.redacting = nil
+	d.unlisted = map[entryKey]pdfValue{}
+	return func(sweep bool, drop func()) {
+		m, gone := d.redacting, d.unlisted
+		d.stopRecording()
 		d.scrubRedactedStructure(m)
+		drop()
+		d.dropListed(gone, sweep)
 	}
 }
+
+// stopRecording ends the record recordRemovals started, with nothing done.
+func (d *Document) stopRecording() { d.redacting, d.unlisted = nil, nil }
 
 // replaces records text that a call replaces on a page.
 func (m *redactMarks) replaces(page int, texts ...string) {
@@ -158,7 +166,7 @@ func (m *redactMarks) pageChange(p *Page, before, after []byte, resBefore, resou
 		m.touch(p.pageObj().Num)
 	}
 	m.noLongerDraws(ch.undrawn)
-	dropUnnamedLists(objects, resources, ch, false, !appearanceLists(p, resources, ch.listsNow))
+	p.doc.unlist(dropUnnamedLists(objects, resources, ch, false, !appearanceLists(p, resources, ch.listsNow))...)
 	if ch.data != nil {
 		return ch.data
 	}
@@ -643,20 +651,27 @@ func listsNamed(objects map[int]*pdfObject, resources pdfDict, ops []contentOp, 
 // names and no other. shared is for a page with an annotation whose
 // appearance has no /Resources, which may name the page's lists too: they
 // are left.
-func dropUnnamedLists(objects map[int]*pdfObject, resources pdfDict, ch contentChange, all, shared bool) {
+//
+// It returns the lists the content named before and does not now.
+func dropUnnamedLists(objects map[int]*pdfObject, resources pdfDict, ch contentChange, all, shared bool) []pdfValue {
 	lists, ok := resolveRefToDict(objects, resources["/Properties"])
 	if !ok || ch.listsNow == nil || shared {
-		return
+		return nil
 	}
 	kept := make(pdfDict, len(lists))
+	var dropped []pdfValue
 	for name, v := range lists {
-		if ch.listsNow[name] || !(all || ch.listsWas[name]) {
+		switch {
+		case ch.listsNow[name] || !(all || ch.listsWas[name]):
 			kept[name] = v
+		case ch.listsWas[name]:
+			dropped = append(dropped, v)
 		}
 	}
 	if len(kept) != len(lists) {
 		resources["/Properties"] = kept
 	}
+	return dropped
 }
 
 // formChanges is changes for a Form XObject and the content redaction made
@@ -665,13 +680,14 @@ func dropUnnamedLists(objects map[int]*pdfObject, resources pdfDict, ch contentC
 //
 // It gives the copy's resources a /Properties without the lists the content
 // no longer names, and records what the content no longer draws.
-func (m *redactMarks) formChanges(objects map[int]*pdfObject, st *pdfStream, parentResources pdfDict, after []byte, resAfter pdfDict) contentChange {
+func (m *redactMarks) formChanges(d *Document, st *pdfStream, parentResources pdfDict, after []byte, resAfter pdfDict) contentChange {
+	objects := d.objects
 	own, heir := parentResources, true
 	if rd, ok := resolveRefToDict(objects, st.Dict["/Resources"]); ok {
 		own, heir = rd, false
 	}
 	ch := m.changes(objects, decodedStreamData(st), after, own, resAfter)
-	dropUnnamedLists(objects, resAfter, ch, heir, false)
+	d.unlist(dropUnnamedLists(objects, resAfter, ch, heir, false)...)
 	m.noLongerDraws(ch.undrawn)
 	return ch
 }

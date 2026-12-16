@@ -933,6 +933,7 @@ stays free of network code.
   content was redacted, and every element above it, loses `/ActualText`, `/Alt`, `/E` and `/T`,
   and marked content loses the first three from its property list; an element that names a page
   but no content on it, or content that draws nothing, loses them when its page lost anything.
+  What was redacted is also taken out of resources other pages share, unless they draw it.
   `NewJavaScriptAction` carries a documented security warning — embedded
   JavaScript executes in the recipient's viewer.
 

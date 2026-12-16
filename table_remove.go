@@ -90,13 +90,16 @@ func removeTableContent(t *AbsorbedTable) error {
 	// The images and forms of the table, and the property lists of its
 	// marked content, are in the resources the page had.
 	p.doc.unlink(p.pageDict()["/Resources"])
-	scrub := p.doc.recordRemovals()
+	done := p.doc.recordRemovals()
 	err := redactPageContent(p, []QuadPoint{region}, false)
-	scrub()
+	done(false, func() {
+		if err == nil {
+			p.doc.dropUnreachable(old)
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("remove table: %w", err)
 	}
-	p.doc.dropUnreachable(old)
 	return nil
 }
 

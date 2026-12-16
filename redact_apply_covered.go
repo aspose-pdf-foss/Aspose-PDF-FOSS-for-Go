@@ -34,6 +34,15 @@ func removeCoveredAnnotations(p *Page, regions []QuadPoint) {
 	// The element that stands for an annotation taken, or a field emptied,
 	// holds text for it.
 	m := p.doc.redacting
+	// What the appearances of those taken draw may be listed elsewhere.
+	unlistAppearances := func(annot pdfDict) {
+		ap, _ := resolveRefToDict(p.doc.objects, annot["/AP"])
+		for _, state := range ap {
+			for _, st := range appearanceStreams(p.doc.objects, state) {
+				p.doc.unlistDrawn(st, p.pageResources())
+			}
+		}
+	}
 	for _, w := range widgets {
 		if m != nil {
 			m.object(p.doc.objects, w.objID, w.dict, nil)
@@ -46,6 +55,7 @@ func removeCoveredAnnotations(p *Page, regions []QuadPoint) {
 				m.object(p.doc.objects, base.objID, base.dict, nil)
 				m.touch(p.pageObj().Num)
 			}
+			unlistAppearances(a.annotationBaseRef().dict)
 			coll.Delete(a)
 		}
 	}

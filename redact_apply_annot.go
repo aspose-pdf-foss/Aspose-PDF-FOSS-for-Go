@@ -272,10 +272,11 @@ func redactOneAnnotationAppearance(doc *Document, st *pdfStream, rect [4]float64
 		return nil, false, nil
 	}
 	marks := budget.marksOf()
-	ch := marks.formChanges(objects, st, pageResources, newData, newResources)
+	ch := marks.formChanges(doc, st, pageResources, newData, newResources)
 	if ch.data != nil {
 		newData = ch.data
 	}
+	prunePatterns(doc, newData, newResources, nil)
 
 	newID := doc.nextID
 	doc.nextID++

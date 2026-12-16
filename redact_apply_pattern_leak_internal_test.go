@@ -90,11 +90,28 @@ func TestApplyRedactionsKeepsPatternStillUsedOutsideRegion(t *testing.T) {
 	}
 }
 
+// drawnPatterns returns the names of the patterns content paints with, of
+// those called /P0, /P1 and /P2.
+func drawnPatterns(content string, objects map[int]*pdfObject, resources pdfDict) string {
+	patterns := pdfDict{"/P0": pdfRef{Num: 100}, "/P1": pdfRef{Num: 101}, "/P2": pdfRef{Num: 102}}
+	resources["/Pattern"] = patterns
+	w := newDrawnWalk(objects)
+	w.painted = true
+	w.content([]byte(content), resources, 0)
+	var out []string
+	for _, name := range sortedDictKeys(patterns) {
+		if _, drawn := w.drawn[entryKey{num: patterns[name].(pdfRef).Num}]; drawn {
+			out = append(out, name)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
 // The scan must count a pattern as used when the painting operator comes
 // from a Form XObject that inherits the page's resources and paints with
 // the colour selected before its Do — the form's own content names no
 // pattern at all.
-func TestNeededPatternNamesFollowsInheritedColourIntoForm(t *testing.T) {
+func TestDrawnPatternsFollowsInheritedColourIntoForm(t *testing.T) {
 	objects := map[int]*pdfObject{
 		7: {Num: 7, Value: &pdfStream{
 			Dict:    pdfDict{"/Type": pdfName("/XObject"), "/Subtype": pdfName("/Form")},
@@ -103,45 +120,33 @@ func TestNeededPatternNamesFollowsInheritedColourIntoForm(t *testing.T) {
 		}},
 	}
 	resources := pdfDict{"/XObject": pdfDict{"/Fm0": pdfRef{Num: 7}}}
-	needed := map[string]bool{}
-	ok := neededPatternNames([]byte("/Pattern cs /P0 scn /Fm0 Do"), objects, resources,
-		patternColourState{}, 0, &formRedactBudget{}, needed, map[*pdfStream]bool{})
-	if !ok || !needed["/P0"] {
-		t.Errorf("pattern painted through an inheriting form not counted as needed (ok=%v, needed=%v)", ok, needed)
+	if got := drawnPatterns("/Pattern cs /P0 scn /Fm0 Do", objects, resources); got != "/P0" {
+		t.Errorf("painted through an inheriting form: %q, want /P0", got)
 	}
 
 	// A form that selects one of the page's patterns itself.
 	objects[7].Value.(*pdfStream).Data = []byte("/Pattern cs /P2 scn 0 0 10 10 re f")
-	needed = map[string]bool{}
-	ok = neededPatternNames([]byte("/Fm0 Do"), objects, resources,
-		patternColourState{}, 0, &formRedactBudget{}, needed, map[*pdfStream]bool{})
-	if !ok || !needed["/P2"] {
-		t.Errorf("pattern selected inside an inheriting form not counted as needed (ok=%v, needed=%v)", ok, needed)
+	if got := drawnPatterns("/Fm0 Do", objects, resources); got != "/P2" {
+		t.Errorf("selected inside an inheriting form: %q, want /P2", got)
 	}
 }
 
 // Selecting a pattern and then switching back to a device colour before
 // painting does not use it; q/Q restores the selection.
-func TestNeededPatternNamesTracksColourState(t *testing.T) {
+func TestDrawnPatternsTracksColourState(t *testing.T) {
 	cases := []struct {
 		content string
-		want    []string
+		want    string
 	}{
-		{"/Pattern cs /P0 scn 0 0 1 1 re f", []string{"/P0"}},
-		{"/Pattern cs /P0 scn 1 0 0 rg 0 0 1 1 re f", nil},
-		{"/Pattern cs /P0 scn q 0 g Q 0 0 1 1 re f", []string{"/P0"}},
-		{"/Pattern CS /P1 SCN 0 0 m 1 1 l S", []string{"/P1"}},
-		{"/Pattern cs /P0 scn", nil}, // selected, never painted
+		{"/Pattern cs /P0 scn 0 0 1 1 re f", "/P0"},
+		{"/Pattern cs /P0 scn 1 0 0 rg 0 0 1 1 re f", ""},
+		{"/Pattern cs /P0 scn q 0 g Q 0 0 1 1 re f", "/P0"},
+		{"/Pattern CS /P1 SCN 0 0 m 1 1 l S", "/P1"},
+		{"/Pattern cs /P0 scn", ""}, // selected, never painted
 	}
 	for _, c := range cases {
-		needed := map[string]bool{}
-		neededPatternNames([]byte(c.content), nil, pdfDict{}, patternColourState{}, 0, &formRedactBudget{}, needed, map[*pdfStream]bool{})
-		var got []string
-		for n := range needed {
-			got = append(got, n)
-		}
-		if strings.Join(got, ",") != strings.Join(c.want, ",") {
-			t.Errorf("%q: needed %v, want %v", c.content, got, c.want)
+		if got := drawnPatterns(c.content, nil, pdfDict{}); got != c.want {
+			t.Errorf("%q: %q, want %q", c.content, got, c.want)
 		}
 	}
 }
@@ -175,9 +180,9 @@ func TestApplyRedactionsPatternPruneDoesNotTouchSharedDict(t *testing.T) {
 	}
 }
 
-// The same inheriting form drawn twice must not stop the scan (and with it
-// the pruning) on its second Do.
-func TestNeededPatternNamesSameFormTwice(t *testing.T) {
+// The same inheriting form drawn twice does not make the scan give up, which
+// would take every pattern for drawn.
+func TestDrawnPatternsSameFormTwice(t *testing.T) {
 	objects := map[int]*pdfObject{
 		7: {Num: 7, Value: &pdfStream{
 			Dict:    pdfDict{"/Type": pdfName("/XObject"), "/Subtype": pdfName("/Form")},
@@ -186,10 +191,7 @@ func TestNeededPatternNamesSameFormTwice(t *testing.T) {
 		}},
 	}
 	resources := pdfDict{"/XObject": pdfDict{"/Fm0": pdfRef{Num: 7}}}
-	needed := map[string]bool{}
-	ok := neededPatternNames([]byte("/Fm0 Do /Fm0 Do"), objects, resources,
-		patternColourState{}, 0, &formRedactBudget{}, needed, map[*pdfStream]bool{})
-	if !ok {
-		t.Error("drawing the same form twice aborted the pattern scan")
+	if got := drawnPatterns("/Fm0 Do /Fm0 Do", objects, resources); got != "" {
+		t.Errorf("the same form drawn twice: %q is taken for drawn", got)
 	}
 }

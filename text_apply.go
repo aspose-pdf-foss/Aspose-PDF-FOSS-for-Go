@@ -197,8 +197,8 @@ func (d *Document) ApplyTextChanges() error {
 	tx.nextID, tx.fonts = planNext, planFonts
 	// The structure tree is changed once every page is done: a rollback
 	// finds it as it was.
-	scrub := d.recordRemovals()
-	defer func() { d.redacting = nil }()
+	done := d.recordRemovals()
+	defer d.stopRecording()
 	var old []int
 	for _, idx := range order {
 		p, err := d.Page(idx + 1)
@@ -313,8 +313,7 @@ func (d *Document) ApplyTextChanges() error {
 			}
 		}
 	}
-	scrub()
-	d.dropReplaced(old)
+	done(false, func() { d.dropReplaced(old) })
 	return nil
 }
 
