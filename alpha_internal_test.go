@@ -59,6 +59,7 @@ func TestShapeLineAndFillAlpha(t *testing.T) {
 		{"no line, fill .5", ShapeStyle{LineStyle: LineStyle{Color: col(.2)}, FillColor: col(.5)}, "[0.5/0.5]"},
 		{"no line, opaque fill", ShapeStyle{LineStyle: LineStyle{Color: col(.2)}, FillColor: col(1)}, "[]"},
 		{"line .4, no fill", ShapeStyle{LineStyle: LineStyle{Color: col(.4), Width: 6}}, "[0.4/0.4]"},
+		{"line .3, fill .5", ShapeStyle{LineStyle: LineStyle{Color: col(.3), Width: 6}, FillColor: col(.5)}, "[0.3/0.5]"},
 		{"line 1.5, fill .3", ShapeStyle{LineStyle: LineStyle{Color: col(1.5), Width: 6}, FillColor: col(.3)}, "[1/0.3]"},
 		{"line 1.5, fill 2", ShapeStyle{LineStyle: LineStyle{Color: col(1.5), Width: 6}, FillColor: col(2)}, "[]"},
 		{"both opaque", ShapeStyle{LineStyle: LineStyle{Color: col(1), Width: 6}, FillColor: col(1)}, "[]"},
@@ -80,8 +81,8 @@ func TestShapeLineAndFillAlpha(t *testing.T) {
 		}
 	}
 	states, _ := resolveRefToDict(d.objects, pageOf(t, d, 1).pageResources()["/ExtGState"])
-	if len(states) != 6 {
-		t.Errorf("%d graphics states, want the 6 there are to tell apart", len(states))
+	if len(states) != 7 {
+		t.Errorf("%d graphics states, want the 7 there are to tell apart", len(states))
 	}
 }
 

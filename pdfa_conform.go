@@ -812,6 +812,7 @@ func (d *Document) pdfaCheckConformity(format PDFAFormat, r *PDFAValidationRepor
 		r.add("SIGNATURE_STALE", "a signature's /ByteRange does not span the file; a conversion rewrites the file, so this signature no longer verifies")
 	}
 	d.pdfaCheckDeviceColorMatch(r)
+	d.pdfaCheckOperators(r)
 	d.pdfaCheckInheritedResources(format, r)
 	if d.widgetWithAction() {
 		r.add("WIDGET_ACTION", "a form field's widget has an /A action, which PDF/A forbids whatever the action (ISO 19005-2 §6.4.1)")
@@ -920,7 +921,7 @@ func (d *Document) pdfaCheckDeviceColorMatch(r *PDFAValidationReport) {
 	if n != 3 && n != 4 {
 		return
 	}
-	s := &deviceColorScan{d: d, space: "/DeviceCMYK", abbrev: "/CMYK", remap: "/DefaultCMYK", fill: "k", stroke: "K", seen: map[*pdfStream]bool{}}
+	s := &paintScan{d: d, space: "/DeviceCMYK", abbrev: "/CMYK", remap: "/DefaultCMYK", fill: "k", stroke: "K", seen: map[*pdfStream]bool{}}
 	if n == 4 {
 		s.space, s.abbrev, s.remap, s.fill, s.stroke = "/DeviceRGB", "/RGB", "/DefaultRGB", "rg", "RG"
 	}
@@ -936,17 +937,19 @@ func (d *Document) pdfaCheckDeviceColorMatch(r *PDFAValidationReport) {
 	}
 }
 
-// deviceColorScan looks for the first use of one device colour space in what a
+// paintScan looks for the first use of one device colour space in what a
 // page paints: its content, the forms, patterns, shadings, images, soft masks and
 // Type3 glyphs that content reaches, and its annotations' normal appearances.
-type deviceColorScan struct {
+// With check it looks for what that finds in a content stream instead.
+type paintScan struct {
 	d                    *Document
 	space, abbrev, remap string // the space, its inline abbreviation, its Default* key
 	fill, stroke         string // the operators setting it directly
 	seen                 map[*pdfStream]bool
+	check                func(data []byte) string
 }
 
-func (s *deviceColorScan) page(p *Page) string {
+func (s *paintScan) page(p *Page) string {
 	objects := s.d.objects
 	dict, res := p.pageDict(), p.pageResources()
 	if dict == nil {
@@ -955,7 +958,16 @@ func (s *deviceColorScan) page(p *Page) string {
 	if use := s.group(dict, res); use != "" {
 		return use
 	}
-	for _, data := range s.d.pageContentStreams(dict) {
+	streams := s.d.pageContentStreams(dict)
+	if s.check != nil {
+		// As one, for an inline image may go on in the next stream.
+		data, err := p.contentStreamsRead(s.read)
+		if err != nil {
+			data = nil // past the decoding limits, which the report says
+		}
+		streams = [][]byte{data}
+	}
+	for _, data := range streams {
 		if use := s.content(data, res); use != "" {
 			return use
 		}
@@ -978,7 +990,7 @@ func (s *deviceColorScan) page(p *Page) string {
 }
 
 // appearance follows a normal appearance, a stream or a state dictionary of them.
-func (s *deviceColorScan) appearance(v pdfValue, depth int) string {
+func (s *paintScan) appearance(v pdfValue, depth int) string {
 	switch t := resolveRef(s.d.objects, v).(type) {
 	case *pdfStream:
 		return s.xobject(t, nil)
@@ -995,7 +1007,7 @@ func (s *deviceColorScan) appearance(v pdfValue, depth int) string {
 	return ""
 }
 
-func (s *deviceColorScan) group(dict, res pdfDict) string {
+func (s *paintScan) group(dict, res pdfDict) string {
 	g, ok := resolveRefToDict(s.d.objects, dict["/Group"])
 	if ok && s.colorSpace(g["/CS"], res, 0) {
 		return "transparency group"
@@ -1005,14 +1017,14 @@ func (s *deviceColorScan) group(dict, res pdfDict) string {
 
 // remapped reports a Default* colour space in res, which makes the device space
 // device-independent there (ISO 32000-1 §8.6.5.6).
-func (s *deviceColorScan) remapped(res pdfDict) bool {
+func (s *paintScan) remapped(res pdfDict) bool {
 	csd, ok := resolveRefToDict(s.d.objects, res["/ColorSpace"])
 	return ok && csd[s.remap] != nil
 }
 
 // colorSpace reports whether a colour-space value is the device space or rests on
 // it. A name not naming a device space is looked up in res.
-func (s *deviceColorScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
+func (s *paintScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
 	if depth > maxColorSpaceDepth {
 		return false
 	}
@@ -1051,7 +1063,25 @@ func (s *deviceColorScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
 	return false
 }
 
-func (s *deviceColorScan) content(data []byte, res pdfDict) string {
+// read returns what st holds: where that cannot be decoded, its bytes as they
+// are, or nothing for check, which is about content and those are not.
+func (s *paintScan) read(st *pdfStream) []byte {
+	if s.check == nil {
+		return decodedStreamData(st)
+	}
+	data, err := decodeStreamOnce(st)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+func (s *paintScan) content(data []byte, res pdfDict) string {
+	if s.check != nil {
+		if found := s.check(data); found != "" {
+			return found
+		}
+	}
 	ops, err := parseContentStream(data)
 	if err != nil {
 		return ""
@@ -1105,7 +1135,7 @@ func (s *deviceColorScan) content(data []byte, res pdfDict) string {
 	return ""
 }
 
-func (s *deviceColorScan) type3(v pdfValue, res pdfDict) string {
+func (s *paintScan) type3(v pdfValue, res pdfDict) string {
 	objects := s.d.objects
 	font, _ := resolveRefToDict(objects, v)
 	if dictGetName(font, "/Subtype") != "/Type3" {
@@ -1121,7 +1151,7 @@ func (s *deviceColorScan) type3(v pdfValue, res pdfDict) string {
 			continue
 		}
 		s.seen[proc] = true
-		if use := s.content(decodedStreamData(proc), res); use != "" {
+		if use := s.content(s.read(proc), res); use != "" {
 			return use
 		}
 	}
@@ -1129,7 +1159,7 @@ func (s *deviceColorScan) type3(v pdfValue, res pdfDict) string {
 }
 
 // xobject scans an image or a form. A form with no /Resources uses its caller's.
-func (s *deviceColorScan) xobject(stream *pdfStream, res pdfDict) string {
+func (s *paintScan) xobject(stream *pdfStream, res pdfDict) string {
 	if stream == nil || s.seen[stream] {
 		return ""
 	}
@@ -1146,10 +1176,10 @@ func (s *deviceColorScan) xobject(stream *pdfStream, res pdfDict) string {
 	if use := s.group(stream.Dict, res); use != "" {
 		return use
 	}
-	return s.content(decodedStreamData(stream), res)
+	return s.content(s.read(stream), res)
 }
 
-func (s *deviceColorScan) pattern(v pdfValue, res pdfDict) string {
+func (s *paintScan) pattern(v pdfValue, res pdfDict) string {
 	switch t := resolveRef(s.d.objects, v).(type) {
 	case *pdfStream: // tiling
 		if s.seen[t] {
@@ -1159,14 +1189,14 @@ func (s *deviceColorScan) pattern(v pdfValue, res pdfDict) string {
 		if own, ok := resolveRefToDict(s.d.objects, t.Dict["/Resources"]); ok {
 			res = own
 		}
-		return s.content(decodedStreamData(t), res)
+		return s.content(s.read(t), res)
 	case pdfDict:
 		return s.shading(t["/Shading"], res)
 	}
 	return ""
 }
 
-func (s *deviceColorScan) shading(v pdfValue, res pdfDict) string {
+func (s *paintScan) shading(v pdfValue, res pdfDict) string {
 	dict, _ := asDictStream(resolveRef(s.d.objects, v))
 	if dict != nil && s.colorSpace(dict["/ColorSpace"], res, 0) {
 		return "shading"

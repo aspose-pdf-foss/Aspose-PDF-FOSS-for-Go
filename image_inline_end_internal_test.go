@@ -16,9 +16,12 @@ func TestInlineImageEndInSamples(t *testing.T) {
 	for _, c := range []struct{ name, data, rest, samples, next string }{
 		{"EI in the samples", "x\x9c\fEI\f\x00c\x0e", "\nEI Q", "x\x9c\fEI\f\x00c\x0e", "Q"},
 		{"two of them", "\nEI\n\x01\nEI \xff", "\nEI\nQ", "\nEI\n\x01\nEI \xff", "Q"},
-		{"binary after a few bytes", "a\nEI Q 12345\x80", "\nEI Q", "a\nEI Q 12345\x80", "Q"},
-		{"text ten bytes on", "a", "\nEI Q 1234567\n(\x80) Tj", "a", "Q"},
-		{"line ends and a tab", "a", "\nEI\r\n\tQ", "a", "Q"},
+		{"binary after nine bytes", "a\nEI Q 123456\x80", "\nEI Q", "a\nEI Q 123456\x80", "Q"},
+		// From here on an EI comes later, in a string, that is not to be taken.
+		{"binary after ten bytes", "a", "\nEI Q (123456\x80\nEI ) Tj", "a", "Q"},
+		{"a line feed", "a", "\nEI\nQ (\nEI ) Tj", "a", "Q"},
+		{"a carriage return", "a", "\nEI\rQ (\nEI ) Tj", "a", "Q"},
+		{"a tab", "a", "\nEI\tQ (\nEI ) Tj", "a", "Q"},
 		{"at the end", "a", "\nEI", "a", ""},
 		{"no other EI", "a", "\nEI \x00Q", "a", "Q"},
 		{"the first of two such", "a", "\nEI \x01 b\nEI \x02", "a", "\x01"},
@@ -40,6 +43,15 @@ func TestInlineImageEndInSamples(t *testing.T) {
 				t.Errorf("then %q, want %q", next, c.next)
 			}
 		})
+	}
+}
+
+// One image that ends well says nothing of the next.
+func TestInlineImageEndOfTheNext(t *testing.T) {
+	ops, err := parseContentStream([]byte("BI /F /Fl ID a\nEI Q BI /F /Fl ID b\nEI \x01c\nEI Q"))
+	mustT(t, err)
+	if len(ops) != 4 || ops[2].Operands[1] != "b\nEI \x01c" {
+		t.Errorf("read as %q", ops)
 	}
 }
 
