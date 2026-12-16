@@ -220,10 +220,32 @@ func (x *XForm) build() (*pdfStream, error) {
 	return stream, nil
 }
 
+// placedBox returns the box a built form fills where it is drawn: its /BBox
+// under its /Matrix, which a form read from a file may have.
+func (x *XForm) placedBox() Rectangle {
+	if obj := x.doc.objects[x.formID]; obj != nil {
+		if st, ok := obj.Value.(*pdfStream); ok {
+			if llx, lly, urx, ury, ok := formPlacementBbox(x.doc.objects, st, identityMatrix()); ok {
+				return Rectangle{LLX: llx, LLY: lly, URX: urx, URY: ury}
+			}
+		}
+	}
+	return x.bbox
+}
+
+// checkBox rejects a form whose box has no size to scale from.
+func (x *XForm) checkBox(context string) error {
+	if bw, bh := x.Size(); !(bw > 0 && bh > 0) || nonFinite(bw) || nonFinite(bh) {
+		return fmt.Errorf("%s: form size must be positive and finite, got %v x %v", context, bw, bh)
+	}
+	return nil
+}
+
 // AddForm places the form on the page so its box maps onto rect, preserving
 // the form's own scale per axis. The form is built (frozen) on the first call
 // and reused for every subsequent placement — one /Form XObject, many Do
 // invocations across pages and positions. A zero-size rect is rejected.
+// NewFormStamp places one rotated, translucent or behind the page's content.
 func (p *Page) AddForm(form *XForm, rect Rectangle) error {
 	if form == nil {
 		return fmt.Errorf("AddForm: nil form")
@@ -245,8 +267,8 @@ func (p *Page) AddForm(form *XForm, rect Rectangle) error {
 	if rect.URX <= rect.LLX || rect.URY <= rect.LLY {
 		return fmt.Errorf("AddForm: rect must be non-empty")
 	}
-	if bw, bh := form.bbox.URX-form.bbox.LLX, form.bbox.URY-form.bbox.LLY; !(bw > 0 && bh > 0) || nonFinite(bw) || nonFinite(bh) {
-		return fmt.Errorf("AddForm: form size must be positive and finite, got %v x %v", bw, bh)
+	if err := form.checkBox("AddForm"); err != nil {
+		return err
 	}
 
 	id, err := form.ensureBuilt()

@@ -63,6 +63,9 @@ type Document struct {
 	// numbers given to each source's objects, so a page imported again, or
 	// another page of the same source, reuses what is already here.
 	importedPages map[pageImportKey]importedPage
+	// formGroups are the transparency groups made of forms for translucent
+	// stamps, by the number of the form (groupOfForm).
+	formGroups map[int]int
 	// colorBarInks caches the ink read from a colour bar's appearance;
 	// listing annotations fills it, so colorBarMu guards it for readers on
 	// several goroutines.
