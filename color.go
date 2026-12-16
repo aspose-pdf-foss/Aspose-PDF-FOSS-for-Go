@@ -49,7 +49,8 @@ type TextStyle struct {
 	// ignores them. CharSpacing (Tc) is added after every character,
 	// WordSpacing (Tw) after every U+0020, both in points and both scaled by
 	// HorizontalScaling (Tz, percent; 0 means 100). StrokeColor is the stroking
-	// colour used by RenderStroke/RenderFillStroke (nil = black). RenderMode is
+	// colour used by RenderStroke/RenderFillStroke, its A the opacity of the
+	// outline (nil = black, as opaque as the text). RenderMode is
 	// the text rendering mode; RenderingInvisible is equivalent to Invisible.
 	CharSpacing       float64
 	WordSpacing       float64

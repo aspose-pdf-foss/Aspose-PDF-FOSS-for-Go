@@ -31,7 +31,7 @@ func (p *Page) drawTextBackground(q QuadPoint, c *Color) (int, error) {
 	id := p.nextTextBackgroundID()
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "%s <</N %d>> BDC\nq\n", textBackgroundTag, id)
-	gsOp, err := p.applyAlpha(nil, c)
+	gsOp, err := p.alphaOp(alphaOf(c), alphaOf(c))
 	if err != nil {
 		return 0, err
 	}

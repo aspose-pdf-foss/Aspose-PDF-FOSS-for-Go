@@ -46,29 +46,44 @@ func formatLineStyle(s LineStyle) string {
 	return buf.String()
 }
 
-// applyAlpha registers an ExtGState if either the stroke color or fill color
-// has alpha < 1, and returns the gs op string (with trailing newline) to be
-// inserted into the q-block. Returns "" if no transparency is needed.
+// shapeAlpha returns the gs operator, with a newline, for drawing a shape in
+// style: the line as opaque as its colour and the fill as its own (ISO 32000-1
+// §11.6.4.4; the smaller of the two used to be taken for both, GitHub issue
+// #37). "" when both are opaque.
 //
-// Uses the most-restrictive alpha among configured colors. If stroke and fill
-// have different alpha values, the smaller one is applied to both (single
-// ExtGState resource — sufficient for MVP).
-func (p *Page) applyAlpha(strokeColor, fillColor *Color) (string, error) {
-	a := 1.0
-	if strokeColor != nil && strokeColor.A < a {
-		a = strokeColor.A
+// What is not painted has no say, and is given the opacity of what is, so that
+// shapes painted alike share a graphics state.
+func (p *Page) shapeAlpha(style ShapeStyle) (string, error) {
+	line, fill := alphaOf(style.LineStyle.Color), alphaOf(style.FillColor)
+	switch paintOp(style) {
+	case "S":
+		fill = line
+	case "f":
+		line = fill
 	}
-	if fillColor != nil && fillColor.A < a {
-		a = fillColor.A
+	return p.alphaOp(line, fill)
+}
+
+// alphaOf is the opacity of a colour; black, which is opaque, stands for nil.
+func alphaOf(c *Color) float64 {
+	if c == nil {
+		return 1
 	}
-	if a >= 1 {
+	return c.A
+}
+
+// alphaOp returns the gs operator, with a newline, that sets the opacities of
+// stroking and of everything else, or "" when both are 1.
+func (p *Page) alphaOp(stroke, fill float64) (string, error) {
+	stroke, fill = min(stroke, 1), min(fill, 1)
+	if stroke == 1 && fill == 1 {
 		return "", nil
 	}
-	name, err := p.ensureExtGState(a)
+	name, err := p.ensureExtGStateAlpha(stroke, fill)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s gs\n", name), nil
+	return name + " gs\n", nil
 }
 
 // DrawLine strokes a single line segment from→to with the given style.
@@ -98,7 +113,7 @@ func (p *Page) DrawLine(from, to Point, style LineStyle) error {
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.Color, nil)
+	gsOp, err := p.shapeAlpha(ShapeStyle{LineStyle: style})
 	if err != nil {
 		return err
 	}
@@ -182,7 +197,7 @@ func (p *Page) DrawRectangle(rect Rectangle, style ShapeStyle) error {
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.LineStyle.Color, style.FillColor)
+	gsOp, err := p.shapeAlpha(style)
 	if err != nil {
 		return err
 	}
@@ -270,7 +285,7 @@ func (p *Page) DrawEllipse(center Point, rx, ry float64, style ShapeStyle) error
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.LineStyle.Color, style.FillColor)
+	gsOp, err := p.shapeAlpha(style)
 	if err != nil {
 		return err
 	}
@@ -304,7 +319,7 @@ func (p *Page) DrawPolyline(points []Point, style LineStyle) error {
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.Color, nil)
+	gsOp, err := p.shapeAlpha(ShapeStyle{LineStyle: style})
 	if err != nil {
 		return err
 	}
@@ -368,7 +383,7 @@ func (p *Page) DrawPath(path *Path, style ShapeStyle) error {
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.LineStyle.Color, style.FillColor)
+	gsOp, err := p.shapeAlpha(style)
 	if err != nil {
 		return err
 	}
@@ -412,7 +427,7 @@ func (p *Page) DrawRoundedRectangle(rect Rectangle, radius float64, style ShapeS
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.LineStyle.Color, style.FillColor)
+	gsOp, err := p.shapeAlpha(style)
 	if err != nil {
 		return err
 	}
@@ -449,7 +464,7 @@ func (p *Page) DrawPolygon(points []Point, style ShapeStyle) error {
 	}
 	var buf bytes.Buffer
 	buf.WriteString("q\n")
-	gsOp, err := p.applyAlpha(style.LineStyle.Color, style.FillColor)
+	gsOp, err := p.shapeAlpha(style)
 	if err != nil {
 		return err
 	}

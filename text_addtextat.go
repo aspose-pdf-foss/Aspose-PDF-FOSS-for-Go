@@ -170,13 +170,15 @@ func (p *Page) AddTextAt(text string, style TextStyle, x, y float64) error {
 	if style.Color != nil {
 		textColor = *style.Color
 	}
-	var textGSName string
-	if textColor.A < 1 {
-		name, err := p.ensureExtGState(textColor.A)
-		if err != nil {
-			return err
-		}
-		textGSName = name
+	// An outline with no colour of its own is as opaque as the text.
+	outline := textColor.A
+	stroked := !invisible && (style.RenderMode == RenderingStroke || style.RenderMode == RenderingFillStroke)
+	if stroked && style.StrokeColor != nil {
+		outline = style.StrokeColor.A
+	}
+	gsOp, err := p.alphaOp(outline, textColor.A)
+	if err != nil {
+		return err
 	}
 
 	var buf strings.Builder
@@ -207,9 +209,7 @@ func (p *Page) AddTextAt(text string, style TextStyle, x, y float64) error {
 	}
 	drawY := originY
 
-	if textGSName != "" {
-		buf.WriteString(fmt.Sprintf("%s gs\n", textGSName))
-	}
+	buf.WriteString(gsOp)
 
 	buf.WriteString("BT\n")
 	// The stroking colour is written whatever the mode, so the text state
@@ -221,7 +221,7 @@ func (p *Page) AddTextAt(text string, style TextStyle, x, y float64) error {
 	switch {
 	case invisible:
 		buf.WriteString("3 Tr\n")
-	case style.RenderMode == RenderingStroke || style.RenderMode == RenderingFillStroke:
+	case stroked:
 		if style.strokeWidth > 0 {
 			buf.WriteString(fmt.Sprintf("%s w\n", formatFloat(style.strokeWidth)))
 		}

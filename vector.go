@@ -26,6 +26,7 @@ type LineStyle struct {
 //
 // FillColor nil → no fill (stroke-only). Width ≤ 0 in the embedded LineStyle
 // → no stroke (fill-only). If both are unset, the draw call is a no-op.
+// The line is as opaque as its colour's A and the fill as its own.
 //
 // FillPattern, when non-empty, overrides FillColor: the fill uses a PDF
 // /Pattern colorspace with the named pattern resource (e.g. "/P0"). Used
