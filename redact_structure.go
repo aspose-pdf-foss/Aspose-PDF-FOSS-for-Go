@@ -413,6 +413,16 @@ func (m *redactMarks) markedOps(objects map[int]*pdfObject, data []byte, resourc
 			}
 		}
 		marked := markedOp{op: op}
+		switch op.Operator {
+		case "scn", "SCN", "gs":
+			// The copy of a pattern or a graphics state has a name of its own.
+			// What was taken out of it is cut from what is painted too.
+			if n := len(op.Operands); n > 0 {
+				if _, named := op.Operands[n-1].(pdfName); named {
+					marked.op.Operands = op.Operands[:n-1]
+				}
+			}
+		}
 		if op.Operator == "Do" {
 			if ref, ok := xobjects[doName(op)].(pdfRef); ok {
 				marked.obj = ref.Num

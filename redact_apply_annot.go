@@ -226,7 +226,7 @@ func unsafeAnnotationAppearance(p *Page, objects map[int]*pdfObject, regions []Q
 					{Operator: "Do", Operands: []pdfValue{pdfName("/AP")}},
 				}
 				res := pdfDict{"/XObject": pdfDict{"/AP": form}}
-				if _, unsafe := unsafeFormXObjectNameDepth(draw, regions, objects, res, -1, &formRedactBudget{}, images); unsafe {
+				if _, unsafe := unsafeFormXObjectNameDepth(draw, identityMatrix(), regions, objects, res, nil, -1, &formRedactBudget{}, images); unsafe {
 					return true
 				}
 			}
@@ -290,35 +290,8 @@ func redactOneAnnotationAppearance(doc *Document, st *pdfStream, rect [4]float64
 	if !changed {
 		return nil, false, nil
 	}
-	marks := budget.marksOf()
-	ch := marks.formChanges(doc, st, pageResources, newData, newResources)
-	if ch.data != nil {
-		newData = ch.data
-	}
-	prunePaints(doc, newData, newResources, nil)
-
-	newID := doc.nextID
-	doc.nextID++
-	newDict := make(pdfDict, len(st.Dict))
-	for k, v := range st.Dict {
-		newDict[k] = v
-	}
-	if newResources != nil {
-		newDict["/Resources"] = newResources
-	}
-	newDict["/Length"] = len(newData)
-	delete(newDict, "/Filter")
-	delete(newDict, "/DecodeParms")
-	doc.objects[newID] = &pdfObject{Num: newID, Value: &pdfStream{
-		Dict:    newDict,
-		Data:    newData,
-		Decoded: true,
-	}}
+	// An appearance stream is no object of the structure; the annotation is.
+	newID := addRedactedCopy(doc, st, 0, pageResources, newData, newResources, budget)
 	budget.storeClone(key, newID)
-	if marks != nil {
-		// An appearance stream is no object of the structure; the annotation is.
-		marks.clone(objects, newID, 0, st, ch.ids, ch.touched)
-	}
-
 	return pdfRef{Num: newID}, true, nil
 }
