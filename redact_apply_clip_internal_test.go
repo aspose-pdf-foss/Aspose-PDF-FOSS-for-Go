@@ -146,10 +146,12 @@ func TestRedactionLeavesNothingPaintedInTheRegionsAndTheRestOutside(t *testing.T
 	}
 }
 
-// In a form the regions are mapped into its space, and its box is the clip
-// its content starts with.
+// A form is cut where it lies on the page, and its box is the clip its content
+// starts with. What the form paints is compared inside the box: the renderer
+// does not clip a form to it.
 func TestRedactionClipsInsideAForm(t *testing.T) {
 	left := []Rectangle{{LLX: 100, LLY: 100, URX: 150, URY: 200}}
+	right := []Rectangle{{LLX: 150, LLY: 100, URX: 200, URY: 200}}
 	for _, c := range []struct{ name, content string }{
 		{"image", "q 1 0 0 1 0 0 cm /Im0 Do Q"},
 		{"path", "q 0.5 0 0 0.5 0 0 cm 0 g 0 0 2 2 re f Q"},
@@ -165,15 +167,18 @@ func TestRedactionClipsInsideAForm(t *testing.T) {
 				"/Resources": pdfDict{"/XObject": pdfDict{"/Im0": res["/XObject"].(pdfDict)["/Im0"]}, "/Shading": res["/Shading"]},
 			}, Data: []byte(c.content), Decoded: true}}
 			res["/XObject"].(pdfDict)["/Fm9"] = pdfRef{Num: num}
-			in, out := darkness(t, p, left)
+			in, _ := darkness(t, p, left)
+			out, _ := darkness(t, p, right)
 			if in == 0 || out == 0 {
 				t.Fatal("the form draws nothing")
 			}
 			if err := redactPageContent(p, quadsOf(left), false, nil); err != nil {
 				t.Fatal(err)
 			}
-			if gotIn, gotOut := darkness(t, p, left); gotIn != 0 || gotOut != out {
-				t.Errorf("dark pixels inside and outside: %d, %d; want 0, %d", gotIn, gotOut, out)
+			gotIn, _ := darkness(t, p, left)
+			gotOut, _ := darkness(t, p, right)
+			if gotIn != 0 || gotOut != out {
+				t.Errorf("dark pixels under the region and beside it: %d, %d; want 0, %d", gotIn, gotOut, out)
 			}
 		})
 	}

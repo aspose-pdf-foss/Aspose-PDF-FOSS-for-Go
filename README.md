@@ -932,7 +932,9 @@ stays free of network code.
   An image covered only in part, as a scanned page is, keeps its place and loses the pixels under
   the redaction, in its masks too; elsewhere it is as it was (a JPEG stays one, with the same
   sampling and quantization). An image that cannot be decoded is an error then, which
-  `ValidateRedactions()` reports; a redaction over all of it removes it. An annotation lying wholly under the redaction is deleted with its pop-up
+  `ValidateRedactions()` reports; a redaction over all of it removes it. What the cell of a tiling
+  pattern or the group of a soft mask shows under the redaction, and nowhere outside it, is taken
+  out of them as well. An annotation lying wholly under the redaction is deleted with its pop-up
   and replies, and a form field all of whose widgets are under it loses its value; one covered
   only in part keeps its data (what it draws under the redaction is removed). The text a document
   carries for redacted content goes with it: a structure element of a tagged document whose

@@ -332,6 +332,13 @@ func (c *imageCheck) operator(op contentOp, st *pdfStream, ctm [6]float64, regio
 	}
 }
 
+// fail records the first thing found that is not an image.
+func (c *imageCheck) fail(err error) {
+	if c.err == nil {
+		c.err = err
+	}
+}
+
 // anyCovered reports whether the regions cover a sample of an image of w by h.
 func (r *imageRedactor) anyCovered(cover *sampleCover, w, h int) (bool, error) {
 	if w <= 0 || h <= 0 {

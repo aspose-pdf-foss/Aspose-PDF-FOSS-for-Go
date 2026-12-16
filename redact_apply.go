@@ -21,7 +21,9 @@ import (
 // ISO 32000-1 §12.5.5's scale+translate algorithm, not an arbitrary `cm`),
 // so only a missing/malformed /BBox can make one unsafe here. An image a
 // region covers in part is decoded, as one that cannot be read cannot be
-// redacted (imageCheck), so this takes about as long as redacting. Returns
+// redacted (imageCheck), so this takes about as long as redacting. The cells
+// of tiling patterns and the groups of soft masks are checked as forms are, and
+// so that it can be told what of them lies under a region. Returns
 // the first problem found, or nil if every redact-bearing page is safe to
 // process. Pages without redact annotations are not inspected.
 //
@@ -50,7 +52,11 @@ func (d *Document) ValidateRedactions() error {
 			return fmt.Errorf("ValidateRedactions: page %d content stream: %w", page.Number(), err)
 		}
 		resources := page.pageResources()
-		if name, found := unsafeFormXObjectNameDepth(ops, regions, d.objects, resources, 0, &formRedactBudget{}, images); found {
+		var bound *Rectangle
+		if box, err := page.MediaBox(); err == nil {
+			bound = &box
+		}
+		if name, found := unsafeFormXObjectNameDepth(ops, identityMatrix(), regions, d.objects, resources, bound, 0, &formRedactBudget{}, images); found {
 			return fmt.Errorf("ValidateRedactions: page %d: Form XObject %q cannot be safely redacted into (missing/malformed /BBox, a non-invertible placement matrix, or nesting/work beyond the redaction depth/work limits); flatten it into page content first, or keep redaction regions clear of it", page.Number(), name)
 		}
 		if found := unsafeAnnotationAppearance(page, d.objects, regions, images); found {
@@ -258,11 +264,12 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // A tiling pattern whose every fill was redacted away is now dropped from
 // the page's /Resources/Pattern (pdf-go-ifik, closed; prunePagePaints,
 // redact_apply_pattern.go), so its cell content — which can hold text —
-// no longer stays reachable in the saved file. A pattern still painted
-// somewhere on the page is kept: its cell repeats the same content
-// everywhere, so what a region clips away is also visible outside it. The
-// redacted copy of a Form XObject or an appearance stream is pruned the
-// same way. Type3 /CharProcs are deliberately
+// no longer stays reachable in the saved file. The redacted copy of a Form
+// XObject or an appearance stream is pruned the same way. A shape that keeps
+// part of itself outside the regions is painted with a redacted copy of its
+// pattern, without what the cell shows under a region and nowhere outside;
+// a soft mask set with gs gets a copy of its group redacted as a form is
+// (redactPaintSources, redact_apply_source.go). Type3 /CharProcs are deliberately
 // left alone: a glyph procedure is shared by every occurrence of that
 // glyph, the text rewriter already drops the Tj/TJ that would run it
 // inside a region, and redacting "into" it would blank every other,
@@ -466,13 +473,19 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool, images *i
 	// 4. Run rewriters sequentially: text → path → image. The paths come
 	// before the images: the clip that cuts a region out of an image is a path
 	// with a part inside the region, which the path rewriter would take out.
-	data, err = rewriteTextOperatorsInStream(data, regions, fontMap, p.doc.objects, resources, nil)
-	if err != nil {
-		return fmt.Errorf("text rewriter: %w", err)
-	}
+	// What the content paints with is looked at first, before any of what it
+	// paints is cut.
 	var bound *Rectangle
 	if box, err := p.MediaBox(); err == nil {
 		bound = &box
+	}
+	data, err = redactPaintSources(p.doc, data, identityMatrix(), regions, resources, bound, 0, budget)
+	if err != nil {
+		return fmt.Errorf("pattern rewriter: %w", err)
+	}
+	data, err = rewriteTextOperatorsInStream(data, regions, fontMap, p.doc.objects, resources, nil)
+	if err != nil {
+		return fmt.Errorf("text rewriter: %w", err)
 	}
 	data, err = rewritePathOperatorsInStream(data, regions, p.doc.objects, resources, bound)
 	if err != nil {

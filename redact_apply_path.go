@@ -148,11 +148,16 @@ func (p *heldPath) add(op contentOp, ctm [6]float64) {
 	}
 	sub := &p.subpaths[len(p.subpaths)-1]
 	sub.ops = append(sub.ops, op)
-	point := func(x, y float64) {
-		x, y = matApplyPoint(ctm, x, y)
+	eachPoint(op, ctm, func(x, y float64) {
 		sub.include(x, y)
 		p.include(x, y)
-	}
+	})
+}
+
+// eachPoint calls f with the points of a path operator, control points
+// included, mapped through m.
+func eachPoint(op contentOp, m [6]float64, f func(x, y float64)) {
+	point := func(x, y float64) { f(matApplyPoint(m, x, y)) }
 	v := make([]float64, len(op.Operands))
 	for i, operand := range op.Operands {
 		v[i] = operandFloat(operand)
@@ -228,7 +233,7 @@ func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions
 	if path.hasPoints {
 		kind = classifyBbox(path.box.LLX, path.box.LLY, path.box.URX, path.box.URY, regions)
 		if strokes(op.Operator) {
-			half = s.lineWidth / 2 * math.Max(math.Hypot(s.ctm[0], s.ctm[1]), math.Hypot(s.ctm[2], s.ctm[3]))
+			half = s.halfLine()
 			reach = half * math.Max(s.miterLimit, 2)
 		}
 		// A broad line beside a region covers part of it. A thin one that
@@ -268,6 +273,22 @@ func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions
 	return out
 }
 
+// halfLine returns half the width of a line, in the space of the regions.
+func (s *paintState) halfLine() float64 {
+	return s.lineWidth / 2 * math.Max(math.Hypot(s.ctm[0], s.ctm[1]), math.Hypot(s.ctm[2], s.ctm[3]))
+}
+
+// everywhere returns the box of the clip, or one around anything that may be
+// painted when none is known.
+func (s *paintState) everywhere(regions []QuadPoint) Rectangle {
+	if s.clip != nil {
+		return *s.clip
+	}
+	// Any page is smaller than this (ISO 32000-1 Annex C).
+	x0, y0, x1, y1 := boundsOfQuads(regions)
+	return Rectangle{LLX: x0 - 14400, LLY: y0 - 14400, URX: x1 + 14400, URY: y1 + 14400}
+}
+
 // strokes reports whether a path-painting operator strokes the path.
 func strokes(operator string) bool {
 	switch operator {
@@ -290,9 +311,8 @@ func (s *paintState) shade(out []contentOp, op contentOp, bbox *Rectangle, regio
 	if c := area.clip; c != nil {
 		kind = classifyBbox(c.LLX, c.LLY, c.URX, c.URY, regions)
 	} else {
-		// Any page is smaller than this (ISO 32000-1 Annex C).
-		x0, y0, x1, y1 := boundsOfQuads(regions)
-		area.clip = &Rectangle{LLX: x0 - 14400, LLY: y0 - 14400, URX: x1 + 14400, URY: y1 + 14400}
+		all := s.everywhere(regions)
+		area.clip = &all
 	}
 	switch kind {
 	case keepDo:

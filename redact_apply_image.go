@@ -3,8 +3,8 @@
 package asposepdf
 
 import (
+	"bytes"
 	"fmt"
-	"math"
 )
 
 // maxFormRedactDepth bounds Form-XObject recursion while redacting into
@@ -95,6 +95,13 @@ type formRedactBudget struct {
 	// imCursor is the same for the "/ImN" names of copies of images.
 	imCursor int
 
+	// paintCursor is the same for the copies of patterns and of graphics
+	// states with a soft mask ("/PN", "/GSN").
+	paintCursor int
+
+	// tilingWork is what the cells of patterns took so far (maxTilingWork).
+	tilingWork int
+
 	// images makes the copies of images that lose samples.
 	images *imageRedactor
 
@@ -113,6 +120,22 @@ func (b *formRedactBudget) imagesOf() *imageRedactor {
 		b.images = newImageRedactor()
 	}
 	return b.images
+}
+
+// paintCursorOf returns where the search for a name of a copy goes on.
+func (b *formRedactBudget) paintCursorOf() *int {
+	if b == nil {
+		return new(int)
+	}
+	return &b.paintCursor
+}
+
+// tilingWorkOf returns the count of what the cells of patterns take.
+func (b *formRedactBudget) tilingWorkOf() *int {
+	if b == nil {
+		return new(int)
+	}
+	return &b.tilingWork
 }
 
 func (b *formRedactBudget) consume() error {
@@ -183,6 +206,17 @@ func (b *formRedactBudget) lookupClone(key formCloneKey) (int, bool) {
 	}
 	id, ok := b.clones[key]
 	return id, ok
+}
+
+// setClones puts other copies in place of those made so far, and returns
+// these.
+func (b *formRedactBudget) setClones(clones map[formCloneKey]int) map[formCloneKey]int {
+	if b == nil {
+		return nil
+	}
+	was := b.clones
+	b.clones = clones
+	return was
 }
 
 func (b *formRedactBudget) storeClone(key formCloneKey, id int) {
@@ -689,6 +723,24 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 	if !changed {
 		return original, nil
 	}
+	xobjDict, ok := resolveRefToDict(doc.objects, resources["/XObject"])
+	if !ok {
+		return contentOp{}, fmt.Errorf("asposepdf: ApplyRedactions: internal error: Form XObject resolved but its /XObject resources dict did not")
+	}
+	form, _ := xobjDict[doName(original)].(pdfRef)
+	newID := addRedactedCopy(doc, st, form.Num, resources, newData, newResources, budget)
+	budget.storeClone(key, newID)
+	newName := nextFormXObjectResourceName(xobjDict, budget)
+	xobjDict[newName] = pdfRef{Num: newID}
+
+	return contentOp{Operator: "Do", Operands: []pdfValue{pdfName(newName)}}, nil
+}
+
+// addRedactedCopy adds the copy of a form, an appearance, the cell of a
+// pattern or the group of a soft mask that redaction left newData of, with
+// newResources, and returns the object it is. num is the object st is, 0 for
+// none, and resources are those it has when it has none of its own.
+func addRedactedCopy(doc *Document, st *pdfStream, num int, resources pdfDict, newData []byte, newResources pdfDict, budget *formRedactBudget) int {
 	// What the redaction changed in the form, for the structure tree and
 	// for the text of the form's own marked content.
 	m := budget.marksOf()
@@ -709,7 +761,7 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 	for k, v := range st.Dict {
 		newDict[k] = v
 	}
-	// newResources is redactFormXObject's own PRIVATE resources copy, not
+	// newResources is redactStreamContent's own PRIVATE resources copy, not
 	// st.Dict's original /Resources reference: if redacting the form's
 	// content redirected a NESTED Do to a clone, that clone's name was
 	// registered into newResources, not into the (possibly shared with
@@ -730,21 +782,10 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 		Data:    newData,
 		Decoded: true,
 	}}
-
-	budget.storeClone(key, newID)
-
-	xobjDict, ok := resolveRefToDict(doc.objects, resources["/XObject"])
-	if !ok {
-		return contentOp{}, fmt.Errorf("asposepdf: ApplyRedactions: internal error: Form XObject resolved but its /XObject resources dict did not")
-	}
 	if m != nil {
-		form, _ := xobjDict[doName(original)].(pdfRef)
-		m.clone(doc.objects, newID, form.Num, st, ch.ids, ch.touched)
+		m.clone(doc.objects, newID, num, st, ch.ids, ch.touched)
 	}
-	newName := nextFormXObjectResourceName(xobjDict, budget)
-	xobjDict[newName] = pdfRef{Num: newID}
-
-	return contentOp{Operator: "Do", Operands: []pdfValue{pdfName(newName)}}, nil
+	return newID
 }
 
 // nextFormXObjectResourceName returns the next available /Fm* resource
@@ -848,21 +889,25 @@ func redactFormXObject(doc *Document, st *pdfStream, parentResources pdfDict, ct
 		objects = doc.objects
 	}
 
-	formMatrix := identityMatrix()
-	if mv := shFloats(objects, st.Dict["/Matrix"]); len(mv) == 6 {
-		formMatrix = [6]float64{mv[0], mv[1], mv[2], mv[3], mv[4], mv[5]}
-	}
-	composed := matMul(formMatrix, ctm)
-	inv, ok := invertMatrix(composed)
-	if !ok {
+	base := matMul(streamMatrix(objects, st), ctm)
+	if _, ok := invertMatrix(base); !ok {
 		return nil, nil, false, fmt.Errorf("asposepdf: ApplyRedactions: a Form XObject's placement matrix is not invertible; cannot map a redaction region into its content")
 	}
+	return redactStreamContent(doc, st, parentResources, base, regions, depth, budget, inherited)
+}
 
-	localRegions := make([]QuadPoint, len(regions))
-	for i, q := range regions {
-		localRegions[i] = transformQuad(q, inv)
+// redactStreamContent redacts into the content of a form, a cell or a group
+// that base maps to the space of the regions.
+//
+// The regions stay where they are on the page, and the content is read as it
+// lies there. Mapped into the content the regions would lean where it does,
+// and everything is compared with the box around a region. A copy made for one
+// place is also told from the one for another by the matrix alone.
+func redactStreamContent(doc *Document, st *pdfStream, parentResources pdfDict, base [6]float64, regions []QuadPoint, depth int, budget *formRedactBudget, inherited *textGState) (newData []byte, newResources pdfDict, changed bool, err error) {
+	var objects map[int]*pdfObject
+	if doc != nil {
+		objects = doc.objects
 	}
-
 	formOwnResources := parentResources
 	if resVal, ok := st.Dict["/Resources"]; ok {
 		if rd, ok := resolveRefToDict(objects, resVal); ok {
@@ -883,21 +928,27 @@ func redactFormXObject(doc *Document, st *pdfStream, parentResources pdfDict, ct
 
 	original := decodedStreamData(st)
 	fontMap := resolveFontResources(objects, formResources)
+	textOnly := budget != nil && budget.textOnly
+	bound := streamBox(objects, st, base)
 
-	data, err := rewriteTextOperatorsInStream(original, localRegions, fontMap, objects, formResources, inherited)
+	data := original
+	if !textOnly {
+		// First, for it looks at what is painted before any of it is cut.
+		data, err = redactPaintSources(doc, data, base, regions, formResources, bound, depth, budget)
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+	// The rewriters begin with the space of the regions: for them the content
+	// starts with the matrix that leads there.
+	data = append(serializeContentOps([]contentOp{matrixOp(base)}), data...)
+	data, err = rewriteTextOperatorsInStream(data, regions, fontMap, objects, formResources, inherited)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	// The paths before the images, as in redactPageContent.
-	if budget == nil || !budget.textOnly {
-		var bound *Rectangle
-		if b := shFloats(objects, st.Dict["/BBox"]); len(b) >= 4 {
-			bound = &Rectangle{
-				LLX: math.Min(b[0], b[2]), LLY: math.Min(b[1], b[3]),
-				URX: math.Max(b[0], b[2]), URY: math.Max(b[1], b[3]),
-			}
-		}
-		data, err = rewritePathOperatorsInStream(data, localRegions, objects, formResources, bound)
+	if !textOnly {
+		data, err = rewritePathOperatorsInStream(data, regions, objects, formResources, bound)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -911,15 +962,38 @@ func redactFormXObject(doc *Document, st *pdfStream, parentResources pdfDict, ct
 	// below, but if this form's content itself draws no Tj of its own
 	// before reaching that nested Do, the chain traces back to the SAME
 	// inherited state this form itself started from.
-	data, err = rewriteXObjectDoOperatorsInStream(data, localRegions, doc, formResources, depth, budget, nil, inherited)
+	data, err = rewriteXObjectDoOperatorsInStream(data, regions, doc, formResources, depth, budget, nil, inherited)
 	if err != nil {
 		return nil, nil, false, err
 	}
+	place, data, _ := bytes.Cut(data, []byte("\n")) // each operator is on a line of its own
+	if !bytes.HasSuffix(place, []byte(" cm")) {
+		return nil, nil, false, fmt.Errorf("asposepdf: ApplyRedactions: internal error: the matrix of a placement was rewritten")
+	}
 
-	if string(data) == string(original) {
+	if bytes.Equal(data, original) {
 		return nil, nil, false, nil
 	}
+	if ops, err := parseContentStream(original); err == nil && bytes.Equal(data, serializeContentOps(ops)) {
+		return nil, nil, false, nil // written anew, and the same
+	}
 	return data, formResources, true, nil
+}
+
+// streamBox returns the box around the /BBox of a form, a cell or a group
+// under m, nil without a /BBox.
+func streamBox(objects map[int]*pdfObject, st *pdfStream, m [6]float64) *Rectangle {
+	b := shFloats(objects, st.Dict["/BBox"])
+	if len(b) < 4 {
+		return nil
+	}
+	r := rectUnder(Rectangle{LLX: b[0], LLY: b[1], URX: b[2], URY: b[3]}, m)
+	return &r
+}
+
+// matrixOp is the cm operator for a matrix.
+func matrixOp(m [6]float64) contentOp {
+	return contentOp{Operator: "cm", Operands: []pdfValue{m[0], m[1], m[2], m[3], m[4], m[5]}}
 }
 
 // transformQuad maps every corner of q through the affine matrix m.
@@ -1098,13 +1172,35 @@ func unsafeFormXObjectName(ops []contentOp, regions []QuadPoint, objects map[int
 	if len(regions) == 0 {
 		return "", false
 	}
-	return unsafeFormXObjectNameDepth(ops, regions, objects, resources, 0, &formRedactBudget{}, nil)
+	return unsafeFormXObjectNameDepth(ops, identityMatrix(), regions, objects, resources, nil, 0, &formRedactBudget{}, nil)
 }
 
 // unsafeFormXObjectNameDepth also has images, when it is not nil, look at
-// every image on the way.
-func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects map[int]*pdfObject, resources pdfDict, depth int, budget *formRedactBudget, images *imageCheck) (string, bool) {
-	ctm := identityMatrix()
+// every image on the way, and tell what is wrong with a pattern or a soft
+// mask. base maps the content to the space of the regions, and bound is as for
+// redactPaintSources.
+func unsafeFormXObjectNameDepth(ops []contentOp, base [6]float64, regions []QuadPoint, objects map[int]*pdfObject, resources pdfDict, bound *Rectangle, depth int, budget *formRedactBudget, images *imageCheck) (string, bool) {
+	if images != nil && hasPaintSources(objects, resources) {
+		sources, err := findPaintSources(ops, base, regions, objects, resources, bound, budget)
+		if err != nil {
+			images.fail(err)
+			return "", false
+		}
+		for _, s := range sources {
+			inner, err := parseContentStream(decodedStreamData(s.st))
+			if err != nil || depth+1 >= maxFormRedactDepth || budget.consume() != nil {
+				return s.name, true
+			}
+			own := resources
+			if rd, ok := resolveRefToDict(objects, s.st.Dict["/Resources"]); ok {
+				own = rd
+			}
+			if name, unsafe := unsafeFormXObjectNameDepth(inner, s.base, s.regions, objects, own, streamBox(objects, s.st, s.base), depth+1, budget, images); unsafe {
+				return name, true
+			}
+		}
+	}
+	ctm := base
 	var stack [][6]float64
 	for _, op := range ops {
 		switch op.Operator {
@@ -1154,18 +1250,9 @@ func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects ma
 				return name, true
 			}
 
-			formMatrix := identityMatrix()
-			if mv := shFloats(objects, st.Dict["/Matrix"]); len(mv) == 6 {
-				formMatrix = [6]float64{mv[0], mv[1], mv[2], mv[3], mv[4], mv[5]}
-			}
-			inv, invOK := invertMatrix(matMul(formMatrix, ctm))
-			if !invOK {
+			formBase := matMul(streamMatrix(objects, st), ctm)
+			if _, ok := invertMatrix(formBase); !ok {
 				return name, true
-			}
-
-			localRegions := make([]QuadPoint, len(regions))
-			for i, q := range regions {
-				localRegions[i] = transformQuad(q, inv)
 			}
 			formResources := resources
 			if resVal, ok := st.Dict["/Resources"]; ok {
@@ -1177,7 +1264,7 @@ func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects ma
 			if err != nil {
 				return name, true
 			}
-			if innerName, unsafe := unsafeFormXObjectNameDepth(innerOps, localRegions, objects, formResources, depth+1, budget, images); unsafe {
+			if innerName, unsafe := unsafeFormXObjectNameDepth(innerOps, formBase, regions, objects, formResources, streamBox(objects, st, formBase), depth+1, budget, images); unsafe {
 				return innerName, true
 			}
 		case "BI":

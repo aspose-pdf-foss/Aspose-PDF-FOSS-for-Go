@@ -24,10 +24,11 @@ package asposepdf
 //
 // Scope: the /Resources/Pattern of the page, and of each copy redaction makes
 // of a Form XObject or an appearance stream. A shape only PARTLY inside a
-// region keeps its pattern; the cell repeats the same content everywhere, so
-// what is clipped away is also visible outside the region. Other resources
-// may list a pattern nothing paints with any more, a dictionary several pages
-// share above all: see removed_listed.go.
+// region is painted with a copy of the pattern, without what the region hides
+// (redact_apply_source.go). The same goes for the graphics states that set a
+// soft mask, whose group is content as well. Other resources may list a pattern
+// nothing paints with any more, a dictionary several pages share above all: see
+// removed_listed.go.
 
 // patternPaintOps are the operators that paint with the current fill
 // and/or stroke colour. Do and BI are included because a Form XObject
@@ -46,7 +47,7 @@ var patternPaintOps = map[string]bool{
 // prunePagePaints is prunePaints for a page: its annotations' appearance
 // streams that have no /Resources paint with its patterns and shadings too.
 func prunePagePaints(p *Page, data []byte, resources pdfDict) {
-	if resources["/Pattern"] == nil && resources["/Shading"] == nil {
+	if resources["/Pattern"] == nil && resources["/Shading"] == nil && resources["/ExtGState"] == nil {
 		return
 	}
 	var heirs []*pdfStream
@@ -61,7 +62,8 @@ func prunePagePaints(p *Page, data []byte, resources pdfDict) {
 }
 
 // prunePaints removes from the /Pattern and the /Shading of resources every
-// entry that nothing paints with any more: not the final content (data), not a Form
+// entry that nothing paints with any more, and from the /ExtGState the states
+// with a soft mask that nothing sets: not the final content (data), not a Form
 // XObject or a Type3 glyph that inherits these resources, not one of others,
 // streams that may inherit them too. It installs a fresh, pruned copy of the
 // dict rather than editing the original in place — the original may
@@ -71,7 +73,14 @@ func prunePagePaints(p *Page, data []byte, resources pdfDict) {
 func prunePaints(d *Document, data []byte, resources pdfDict, others []*pdfStream) {
 	patterns, _ := resolveRefToDict(d.objects, resources["/Pattern"])
 	shadings, _ := resolveRefToDict(d.objects, resources["/Shading"])
-	if len(patterns) == 0 && len(shadings) == 0 {
+	states, _ := resolveRefToDict(d.objects, resources["/ExtGState"])
+	masked := pdfDict{}
+	for name, v := range states {
+		if group, _ := maskGroup(d.objects, v); group != nil {
+			masked[name] = v
+		}
+	}
+	if len(patterns) == 0 && len(shadings) == 0 && len(masked) == 0 {
 		return
 	}
 	w := newDrawnWalk(d.objects)
@@ -83,6 +92,10 @@ func prunePaints(d *Document, data []byte, resources pdfDict, others []*pdfStrea
 	prune := func(kind string, entries pdfDict) {
 		pruned := make(pdfDict, len(entries))
 		for name, v := range entries {
+			if _, ok := masked[name]; kind == "/ExtGState" && !ok {
+				pruned[name] = v
+				continue
+			}
 			if key, ok := keyOfEntry(v); ok {
 				if _, drawn := w.drawn[key]; drawn {
 					pruned[name] = v
@@ -90,8 +103,14 @@ func prunePaints(d *Document, data []byte, resources pdfDict, others []*pdfStrea
 				}
 			}
 			d.unlist(v)
-			if cell, ok := resolveRef(d.objects, v).(*pdfStream); ok && kind == "/Pattern" {
-				d.unlistDrawn(cell, resources)
+			switch kind {
+			case "/Pattern":
+				if cell, ok := resolveRef(d.objects, v).(*pdfStream); ok {
+					d.unlistDrawn(cell, resources)
+				}
+			case "/ExtGState":
+				group, _ := maskGroup(d.objects, v)
+				d.unlistDrawn(group, resources)
 			}
 		}
 		if len(pruned) < len(entries) {
@@ -100,4 +119,7 @@ func prunePaints(d *Document, data []byte, resources pdfDict, others []*pdfStrea
 	}
 	prune("/Pattern", patterns)
 	prune("/Shading", shadings)
+	if len(masked) > 0 {
+		prune("/ExtGState", states)
+	}
 }
