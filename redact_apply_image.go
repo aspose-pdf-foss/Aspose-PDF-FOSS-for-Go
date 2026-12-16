@@ -92,9 +92,27 @@ type formRedactBudget struct {
 	// clones created on one page.
 	fmCursor int
 
+	// imCursor is the same for the "/ImN" names of copies of images.
+	imCursor int
+
+	// images makes the copies of images that lose samples.
+	images *imageRedactor
+
 	// marks records what is changed that the structure tree may stand for;
 	// nil outside ApplyRedactions and for a document that is not tagged.
 	marks *redactMarks
+}
+
+// imagesOf returns what makes the copies of images; a budget made without it
+// gets its own.
+func (b *formRedactBudget) imagesOf() *imageRedactor {
+	if b == nil {
+		return newImageRedactor()
+	}
+	if b.images == nil {
+		b.images = newImageRedactor()
+	}
+	return b.images
 }
 
 func (b *formRedactBudget) consume() error {
@@ -394,14 +412,31 @@ func rewriteXObjectDoOperatorsInStream(data []byte, regions []QuadPoint, doc *Do
 			}
 			was := len(out)
 			out = emitClassifiedImageOp(out, op, ctm, regions)
-			if m := budget.marksOf(); m != nil && len(out) > was+1 && st != nil {
-				// Cut: an element that refers to the image stands for
-				// it. One taken whole is told by the page no longer
-				// drawing it; drawn again elsewhere, it is still shown.
-				xobjDict, _ := resolveRefToDict(objects, resources["/XObject"])
-				if ref, ok := xobjDict[name].(pdfRef); ok {
-					m.object(objects, ref.Num, st.Dict, nil)
+			if len(out) <= was+1 || st == nil || dictGetName(st.Dict, "/Subtype") != "/Image" {
+				continue // of another kind, or of none: nothing draws it
+			}
+			// Cut: what the clip hides leaves the image too, in a copy
+			// for this placement.
+			xobjDict, _ := resolveRefToDict(objects, resources["/XObject"])
+			ref, _ := xobjDict[name].(pdfRef)
+			id, err := budget.imagesOf().xobject(doc, st, newSampleCover(ctm, regions), false)
+			if err != nil {
+				return nil, imageNotRedacted(name, err)
+			}
+			m := budget.marksOf()
+			if id != 0 {
+				newName := nextImageResourceName(xobjDict, budget)
+				xobjDict[newName] = pdfRef{Num: id}
+				// The image is followed by the Q that ends the clip.
+				out[len(out)-2].Operands = []pdfValue{pdfName(newName)}
+				if m != nil {
+					m.clone(objects, id, ref.Num, st, nil, true)
 				}
+			} else if m != nil {
+				// An element that refers to the image stands for it. One
+				// taken whole is told by the page no longer drawing it;
+				// drawn again elsewhere, it is still shown.
+				m.object(objects, ref.Num, st.Dict, nil)
 			}
 		case "BI":
 			// An inline image (BI ... ID ... EI, ISO 32000-1 §8.9.7) paints
@@ -422,7 +457,15 @@ func rewriteXObjectDoOperatorsInStream(data []byte, regions []QuadPoint, doc *Do
 				out = append(out, op)
 				continue
 			}
+			was := len(out)
 			out = emitClassifiedImageOp(out, op, ctm, regions)
+			if len(out) > was+1 && doc != nil {
+				operands, err := budget.imagesOf().inline(doc, op, newSampleCover(ctm, regions), resources)
+				if err != nil {
+					return nil, imageNotRedacted("drawn inline", err)
+				}
+				out[len(out)-2].Operands = operands
+			}
 		default:
 			out = append(out, op)
 		}
@@ -717,19 +760,34 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 // own pre-existing "/FmN" entries, or a different resources dict than the
 // one the cursor last advanced against, could still collide.
 func nextFormXObjectResourceName(xobjDict pdfDict, budget *formRedactBudget) string {
-	start := 0
-	if budget != nil {
-		start = budget.fmCursor
+	if budget == nil {
+		return nextResourceName(xobjDict, "/Fm", new(int))
 	}
-	for i := start; ; i++ {
-		name := fmt.Sprintf("/Fm%d", i)
+	return nextResourceName(xobjDict, "/Fm", &budget.fmCursor)
+}
+
+// nextImageResourceName is the same for the copy of an image, "/ImN".
+func nextImageResourceName(xobjDict pdfDict, budget *formRedactBudget) string {
+	if budget == nil {
+		return nextResourceName(xobjDict, "/Im", new(int))
+	}
+	return nextResourceName(xobjDict, "/Im", &budget.imCursor)
+}
+
+func nextResourceName(xobjDict pdfDict, prefix string, cursor *int) string {
+	for ; ; *cursor++ {
+		name := fmt.Sprintf("%s%d", prefix, *cursor)
 		if _, exists := xobjDict[name]; !exists {
-			if budget != nil {
-				budget.fmCursor = i + 1
-			}
+			*cursor++
 			return name
 		}
 	}
+}
+
+// imageNotRedacted is the refusal to redact an image that cannot be read: it
+// would stay in the file with what the redaction hides.
+func imageNotRedacted(name string, err error) error {
+	return fmt.Errorf("asposepdf: image %s lies partly under a redaction, and what it shows there cannot be taken out of it (a redaction over the whole image removes it): %w", name, err)
 }
 
 // redactFormXObject recurses a redaction pass into a Form XObject's own
@@ -1040,10 +1098,12 @@ func unsafeFormXObjectName(ops []contentOp, regions []QuadPoint, objects map[int
 	if len(regions) == 0 {
 		return "", false
 	}
-	return unsafeFormXObjectNameDepth(ops, regions, objects, resources, 0, &formRedactBudget{})
+	return unsafeFormXObjectNameDepth(ops, regions, objects, resources, 0, &formRedactBudget{}, nil)
 }
 
-func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects map[int]*pdfObject, resources pdfDict, depth int, budget *formRedactBudget) (string, bool) {
+// unsafeFormXObjectNameDepth also has images, when it is not nil, look at
+// every image on the way.
+func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects map[int]*pdfObject, resources pdfDict, depth int, budget *formRedactBudget, images *imageCheck) (string, bool) {
 	ctm := identityMatrix()
 	var stack [][6]float64
 	for _, op := range ops {
@@ -1066,6 +1126,9 @@ func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects ma
 			name := operandName(op.Operands[0])
 			st := resolveXObjectStream(objects, resources, name)
 			if st == nil || dictGetName(st.Dict, "/Subtype") != "/Form" {
+				if st != nil && dictGetName(st.Dict, "/Subtype") == "/Image" {
+					images.operator(op, st, ctm, regions, resources)
+				}
 				continue
 			}
 			minX, minY, maxX, maxY, ok := formPlacementBbox(objects, st, ctm)
@@ -1114,9 +1177,11 @@ func unsafeFormXObjectNameDepth(ops []contentOp, regions []QuadPoint, objects ma
 			if err != nil {
 				return name, true
 			}
-			if innerName, unsafe := unsafeFormXObjectNameDepth(innerOps, localRegions, objects, formResources, depth+1, budget); unsafe {
+			if innerName, unsafe := unsafeFormXObjectNameDepth(innerOps, localRegions, objects, formResources, depth+1, budget, images); unsafe {
 				return innerName, true
 			}
+		case "BI":
+			images.operator(op, nil, ctm, regions, resources)
 		}
 	}
 	return "", false

@@ -163,6 +163,12 @@ func annotationsForRedaction(p *Page) []Annotation {
 // {minX, minY, maxX, maxY}: one of them holds it, or the cells their edges
 // cut it into each lie in one.
 func rectUnderRegions(r [4]float64, regions []QuadPoint) bool {
+	return shapeUnderRegions(r, regions, nil)
+}
+
+// shapeUnderRegions is the same for a shape inside the rectangle: the cells
+// it does not reach do not matter. With nil it is the rectangle.
+func shapeUnderRegions(r [4]float64, regions []QuadPoint, reaches func(cell [4]float64) bool) bool {
 	var over [][4]float64
 	for _, q := range regions {
 		x0, y0, x1, y1 := boundsOfQuad(q)
@@ -198,7 +204,7 @@ func rectUnderRegions(r [4]float64, regions []QuadPoint) bool {
 		}
 		x := (xs[i] + xs[i+1]) / 2
 		for j := 0; j+1 < len(ys); j++ {
-			if ys[j] == ys[j+1] {
+			if ys[j] == ys[j+1] || reaches != nil && !reaches([4]float64{xs[i], ys[j], xs[i+1], ys[j+1]}) {
 				continue
 			}
 			y, in := (ys[j]+ys[j+1])/2, false

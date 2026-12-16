@@ -19,8 +19,10 @@ import (
 // way (unsafeAnnotationAppearance; pdf-go-xp2u) — an annotation's
 // placement matrix is always invertible by construction (it comes from
 // ISO 32000-1 §12.5.5's scale+translate algorithm, not an arbitrary `cm`),
-// so only a missing/malformed /BBox can make one unsafe here. Returns the
-// first problem found, or nil if every redact-bearing page is safe to
+// so only a missing/malformed /BBox can make one unsafe here. An image a
+// region covers in part is decoded, as one that cannot be read cannot be
+// redacted (imageCheck), so this takes about as long as redacting. Returns
+// the first problem found, or nil if every redact-bearing page is safe to
 // process. Pages without redact annotations are not inspected.
 //
 // Callers should invoke this before ApplyRedactions to surface problems
@@ -28,6 +30,8 @@ import (
 // partial state on failure.
 func (d *Document) ValidateRedactions() error {
 	defer d.holdDecoded().release()
+	images := &imageCheck{doc: d, images: newImageRedactor()}
+	images.images.dry = true
 	for _, page := range d.Pages() {
 		if !pageHasRedact(page) {
 			continue
@@ -46,11 +50,14 @@ func (d *Document) ValidateRedactions() error {
 			return fmt.Errorf("ValidateRedactions: page %d content stream: %w", page.Number(), err)
 		}
 		resources := page.pageResources()
-		if name, found := unsafeFormXObjectName(ops, regions, d.objects, resources); found {
+		if name, found := unsafeFormXObjectNameDepth(ops, regions, d.objects, resources, 0, &formRedactBudget{}, images); found {
 			return fmt.Errorf("ValidateRedactions: page %d: Form XObject %q cannot be safely redacted into (missing/malformed /BBox, a non-invertible placement matrix, or nesting/work beyond the redaction depth/work limits); flatten it into page content first, or keep redaction regions clear of it", page.Number(), name)
 		}
-		if found := unsafeAnnotationAppearance(page, d.objects, regions); found {
+		if found := unsafeAnnotationAppearance(page, d.objects, regions, images); found {
 			return fmt.Errorf("ValidateRedactions: page %d: an annotation's /AP appearance stream overlapping a redaction region cannot be safely redacted into (missing/malformed /BBox)", page.Number())
+		}
+		if images.err != nil {
+			return fmt.Errorf("ValidateRedactions: page %d: %w", page.Number(), images.err)
 		}
 	}
 	return nil
@@ -82,7 +89,7 @@ func collectRedactRegions(p *Page) []QuadPoint {
 }
 
 // ApplyRedactions destructively removes content (text glyphs, image
-// XObjects, paths) inside every /Redact annotation's /QuadPoints (or
+// samples, paths) inside every /Redact annotation's /QuadPoints (or
 // /Rect if /QuadPoints is empty). Renders /OverlayText if set, then
 // removes the redact annotations from the page. A glyph's page-space
 // position correctly accounts for the graphics-state CTM a "cm" sets,
@@ -210,6 +217,15 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // uses) and mutation-tested (temporarily disabling the pruning's delete
 // call reproduces exactly the leak the ticket described).
 //
+// An image partly inside a region is drawn under a clip that leaves the
+// region out, and drawn from a copy without what the clip hides
+// (imageRedactor, redact_apply_samples.go): the samples the regions cover
+// are overwritten in the image and in its masks. The other places the image
+// is drawn at keep the image itself. An image whose samples cannot be read
+// cannot lose some of them, and is an error; a region over the whole image
+// takes it out all the same. A sample that shows outside the region in part
+// stays: it shows its value there.
+//
 // Two more content paths this method's rewriters never reached are now
 // closed too (pdf-go-xp2u). First, every OTHER annotation's own /AP
 // appearance stream(s) overlapping a redaction region are now redacted
@@ -314,6 +330,7 @@ func (d *Document) ApplyRedactions() error {
 	// anything unused is swept: the sweep prunes the tree of the annotations
 	// deleted here, by which their elements are found.
 	done := d.recordRemovals()
+	images := newImageRedactor()
 	redacted := 0
 	sweep := func() {
 		if redacted > 0 {
@@ -325,7 +342,7 @@ func (d *Document) ApplyRedactions() error {
 		if !pageHasRedact(page) {
 			continue
 		}
-		if err := applyRedactionsToPage(page); err != nil {
+		if err := applyRedactionsToPage(page, images); err != nil {
 			// Any EARLIER page in this loop that already redacted
 			// successfully still has its pre-redaction content stream
 			// sitting unreferenced in d.objects (replacePageContents
@@ -356,7 +373,7 @@ func (d *Document) ApplyRedactions() error {
 // applyRedactionsToPage collects regions from every RedactAnnotation on the
 // page, runs the three content-stream rewriters, replaces the page content,
 // and removes the redact annotations from the collection.
-func applyRedactionsToPage(p *Page) error {
+func applyRedactionsToPage(p *Page, images *imageRedactor) error {
 	// 1. Collect regions and redact annotation pointers.
 	regions := collectRedactRegions(p)
 	coll := p.Annotations()
@@ -374,7 +391,7 @@ func applyRedactionsToPage(p *Page) error {
 	// would be redacted into.
 	removeCoveredAnnotations(p, regions)
 
-	if err := redactPageContent(p, regions, true); err != nil {
+	if err := redactPageContent(p, regions, true, images); err != nil {
 		return err
 	}
 
@@ -399,7 +416,7 @@ func applyRedactionsToPage(p *Page) error {
 // content (steps 2-5 of applyRedactionsToPage). With annotations, the
 // appearance streams of the page's annotations are redacted into as well.
 // The streams the page drew before are left for the caller to reclaim.
-func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
+func redactPageContent(p *Page, regions []QuadPoint, annotations bool, images *imageRedactor) error {
 	// 2. Get decoded page content stream bytes.
 	data, err := p.contentStreams()
 	if err != nil {
@@ -433,7 +450,7 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// ApplyRedactions call). pagePreservedXObjectNames reuses it for its
 	// own (bounded) scan of annotation appearance streams, rather than
 	// building a second, unbounded one.
-	budget := &formRedactBudget{marks: p.doc.redacting}
+	budget := &formRedactBudget{marks: p.doc.redacting, images: images}
 	if budget.marks != nil {
 		budget.marks.cur = p.pageObj().Num
 	}
