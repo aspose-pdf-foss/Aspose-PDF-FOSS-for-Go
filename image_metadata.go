@@ -42,20 +42,9 @@ func stripImageFile(st *pdfStream) {
 	default:
 		return
 	}
-	data := st.Data
-	var parms pdfDict
-	if last > 0 {
-		outer, inner := pdfArray{}, pdfArray{}
-		list := toParamsList(st.Dict["/DecodeParms"], len(filters))
-		for i, f := range filters[:last] {
-			outer = append(outer, pdfName(f))
-			inner = append(inner, list[i])
-		}
-		unpacked, err := decodeStream(pdfDict{"/Filter": outer, "/DecodeParms": inner}, data)
-		if err != nil {
-			return // no reader gets to the image either
-		}
-		data, parms = unpacked, list[last]
+	data, parms, err := unwrapImageFile(st.Dict, st.Data, filters)
+	if err != nil {
+		return // no reader gets to the image either
 	}
 	out := strip(data)
 	if bytes.Equal(out, data) {
@@ -70,6 +59,23 @@ func stripImageFile(st *pdfStream) {
 			st.Dict["/DecodeParms"] = parms
 		}
 	}
+}
+
+// unwrapImageFile undoes the filters around the last one, which is the image
+// file's own, and gives that one's parameters.
+func unwrapImageFile(dict pdfDict, data []byte, filters []string) ([]byte, pdfDict, error) {
+	last := len(filters) - 1
+	list := toParamsList(dict["/DecodeParms"], len(filters))
+	if last == 0 {
+		return data, list[0], nil
+	}
+	outer, inner := pdfArray{}, pdfArray{}
+	for i, f := range filters[:last] {
+		outer = append(outer, pdfName(f))
+		inner = append(inner, list[i])
+	}
+	data, err := decodeStream(pdfDict{"/Filter": outer, "/DecodeParms": inner}, data)
+	return data, list[last], err
 }
 
 // stripJPEG returns a JPEG file without its comments, its application

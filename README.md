@@ -927,9 +927,12 @@ stays free of network code.
 - Border styles (`Solid`/`Dashed`/`Beveled`/`Inset`/`Underline`) and 10 line-ending shapes are
   available on the drawing types; every property setter immediately regenerates the annotation's
   `/AP/N` appearance stream, so no `/NeedAppearances` flag is needed.
-- `Document.ApplyRedactions()` removes text glyphs, image XObjects, paths, and shadings inside a
-  `Redact` annotation's `/QuadPoints`; `ValidateRedactions()` is a recommended pre-flight
-  parseability check. An annotation lying wholly under the redaction is deleted with its pop-up
+- `Document.ApplyRedactions()` removes text glyphs, images, paths, and shadings inside a
+  `Redact` annotation's `/QuadPoints`; `ValidateRedactions()` is a recommended pre-flight check.
+  An image covered only in part, as a scanned page is, keeps its place and loses the pixels under
+  the redaction, in its masks too; elsewhere it is as it was (a JPEG stays one, with the same
+  sampling and quantization). An image that cannot be decoded is an error then, which
+  `ValidateRedactions()` reports; a redaction over all of it removes it. An annotation lying wholly under the redaction is deleted with its pop-up
   and replies, and a form field all of whose widgets are under it loses its value; one covered
   only in part keeps its data (what it draws under the redaction is removed). The text a document
   carries for redacted content goes with it: a structure element of a tagged document whose

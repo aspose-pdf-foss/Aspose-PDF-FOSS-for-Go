@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+)
 
 // redactAnnotationAppearances rewrites, in place, every non-/Redact
 // annotation's /AP appearance stream(s) whose placement (/Rect, ISO
@@ -178,7 +181,9 @@ func redactAnnotationAPEntry(doc *Document, v pdfValue, rect [4]float64, regions
 // with an ApplyRedactions call's own per-page budget, since it never
 // mutates anything. An annotation applying the regions deletes
 // (coveredAnnotations) is not looked at: nothing is redacted into it.
-func unsafeAnnotationAppearance(p *Page, objects map[int]*pdfObject, regions []QuadPoint) bool {
+// What an appearance draws is looked through for forms and, by images, for
+// images that cannot be redacted into.
+func unsafeAnnotationAppearance(p *Page, objects map[int]*pdfObject, regions []QuadPoint, images *imageCheck) bool {
 	items := annotationsForRedaction(p)
 	going, _ := coveredAnnotations(objects, items, regions)
 	for _, a := range items {
@@ -208,6 +213,20 @@ func unsafeAnnotationAppearance(p *Page, objects map[int]*pdfObject, regions []Q
 					return true
 				}
 				if _, _, _, _, ok := formPlacementBbox(objects, st, m); !ok {
+					return true
+				}
+				// The stream as a form the page draws under that matrix.
+				form := &pdfStream{Dict: maps.Clone(st.Dict), Data: st.Data, Decoded: st.Decoded}
+				form.Dict["/Subtype"] = pdfName("/Form")
+				if _, own := form.Dict["/Resources"]; !own {
+					form.Dict["/Resources"] = p.pageResources()
+				}
+				draw := []contentOp{
+					{Operator: "cm", Operands: []pdfValue{m[0], m[1], m[2], m[3], m[4], m[5]}},
+					{Operator: "Do", Operands: []pdfValue{pdfName("/AP")}},
+				}
+				res := pdfDict{"/XObject": pdfDict{"/AP": form}}
+				if _, unsafe := unsafeFormXObjectNameDepth(draw, regions, objects, res, -1, &formRedactBudget{}, images); unsafe {
 					return true
 				}
 			}

@@ -132,7 +132,7 @@ func TestRedactionLeavesNothingPaintedInTheRegionsAndTheRestOutside(t *testing.T
 			if in == 0 || out == 0 {
 				t.Fatalf("the page has nothing to take (%d) or nothing to keep (%d)", in, out)
 			}
-			if err := redactPageContent(p, quadsOf(c.regions), false); err != nil {
+			if err := redactPageContent(p, quadsOf(c.regions), false, nil); err != nil {
 				t.Fatal(err)
 			}
 			gotIn, gotOut := darkness(t, p, c.regions)
@@ -169,7 +169,7 @@ func TestRedactionClipsInsideAForm(t *testing.T) {
 			if in == 0 || out == 0 {
 				t.Fatal("the form draws nothing")
 			}
-			if err := redactPageContent(p, quadsOf(left), false); err != nil {
+			if err := redactPageContent(p, quadsOf(left), false, nil); err != nil {
 				t.Fatal(err)
 			}
 			if gotIn, gotOut := darkness(t, p, left); gotIn != 0 || gotOut != out {
@@ -199,7 +199,7 @@ func TestRedactionDropsPaintWholeUnderTheRegions(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, p := paintedPage(t, c.content)
-			if err := redactPageContent(p, quadsOf(half), false); err != nil {
+			if err := redactPageContent(p, quadsOf(half), false, nil); err != nil {
 				t.Fatal(err)
 			}
 			data, err := p.contentStreams()
@@ -228,7 +228,7 @@ func TestRedactionDropsPaintWholeUnderTheRegions(t *testing.T) {
 // when the regions cover that.
 func TestRedactionDropsAShadingOverThePageOrForm(t *testing.T) {
 	_, p := paintedPage(t, "/Sh0 sh")
-	if err := redactPageContent(p, quadsOf([]Rectangle{{LLX: 0, LLY: 0, URX: 300, URY: 300}}), false); err != nil {
+	if err := redactPageContent(p, quadsOf([]Rectangle{{LLX: 0, LLY: 0, URX: 300, URY: 300}}), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := p.contentStreams(); strings.Contains(string(data), "sh") {
@@ -244,7 +244,7 @@ func TestRedactionDropsAShadingOverThePageOrForm(t *testing.T) {
 		"/Resources": pdfDict{"/Shading": res["/Shading"]},
 	}, Data: []byte("/Sh0 sh"), Decoded: true}}
 	res["/XObject"].(pdfDict)["/Fm9"] = pdfRef{Num: num}
-	if err := redactPageContent(p, quadsOf([]Rectangle{{LLX: 90, LLY: 90, URX: 210, URY: 210}}), false); err != nil {
+	if err := redactPageContent(p, quadsOf([]Rectangle{{LLX: 90, LLY: 90, URX: 210, URY: 210}}), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range p.pageResources()["/XObject"].(pdfDict) {
@@ -266,7 +266,7 @@ func TestRedactionKeepsALineBetweenTwoRegions(t *testing.T) {
 	} {
 		_, p := paintedPage(t, c.content)
 		_, out := darkness(t, p, c.regions)
-		if err := redactPageContent(p, quadsOf(c.regions), false); err != nil {
+		if err := redactPageContent(p, quadsOf(c.regions), false, nil); err != nil {
 			t.Fatal(err)
 		}
 		if gotIn, gotOut := darkness(t, p, c.regions); gotIn != 0 || gotOut != out || out == 0 {
@@ -288,7 +288,7 @@ func TestRedactionCutsOutOnlyWhatIsReached(t *testing.T) {
 		"q 100 100 100 100 re W n Q":         0,
 	} {
 		_, p := paintedPage(t, content)
-		if err := redactPageContent(p, quadsOf(regions), false); err != nil {
+		if err := redactPageContent(p, quadsOf(regions), false, nil); err != nil {
 			t.Fatal(err)
 		}
 		data, err := p.contentStreams()
@@ -332,7 +332,7 @@ func TestRedactionLeavesNoOutlineUnderTheRegions(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			_, p := paintedPage(t, c.content)
 			_, out := darkness(t, p, c.regions)
-			if err := redactPageContent(p, quadsOf(c.regions), false); err != nil {
+			if err := redactPageContent(p, quadsOf(c.regions), false, nil); err != nil {
 				t.Fatal(err)
 			}
 			data, err := p.contentStreams()
@@ -365,7 +365,7 @@ func TestRedactionLeavesOtherPaintAsItIs(t *testing.T) {
 		"250 100 m 250 249.8 l S",
 	} {
 		_, p := paintedPage(t, content)
-		if err := redactPageContent(p, quadsOf(far), false); err != nil {
+		if err := redactPageContent(p, quadsOf(far), false, nil); err != nil {
 			t.Fatal(err)
 		}
 		data, err := p.contentStreams()

@@ -91,7 +91,7 @@ func removeTableContent(t *AbsorbedTable) error {
 	// marked content, are in the resources the page had.
 	p.doc.unlink(p.pageDict()["/Resources"])
 	done := p.doc.recordRemovals()
-	err := redactPageContent(p, []QuadPoint{region}, false)
+	err := redactPageContent(p, []QuadPoint{region}, false, nil)
 	done(false, func() {
 		if err == nil {
 			p.doc.dropUnreachable(old)
