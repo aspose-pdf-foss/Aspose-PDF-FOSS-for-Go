@@ -22,6 +22,10 @@ import (
 // what of that is still in the document: when nothing draws it, it is taken
 // out of every resources dictionary that lists it. Another page that does
 // draw it keeps it.
+//
+// A page or an annotation deleted whole leaves the same behind. Of them only
+// the dictionary is recorded, and dropUndrawn looks at what they leave before
+// the next save.
 
 // entryKey says what an entry of a resources dictionary holds: an object, by
 // its number, or a dictionary written in place, by itself.
@@ -45,8 +49,20 @@ func keyOfEntry(v pdfValue) (entryKey, bool) {
 func dictID(d pdfDict) uintptr { return reflect.ValueOf(d).Pointer() }
 
 // listedIn are the entries of a resources dictionary whose values a content
-// stream draws or takes text from by name.
-var listedIn = []string{"/XObject", "/Pattern", "/Properties"}
+// stream draws or takes text from by name. Of the fonts that is the Type3
+// ones, whose glyphs are content (see holdsContent).
+var listedIn = []string{"/XObject", "/Pattern", "/Properties", "/ExtGState", "/Shading", "/Font"}
+
+// holdsContent reports whether an entry of listedIn may be dropped when
+// nothing draws it. A font of another type is left where it is listed: the
+// /DA of an annotation may name it too.
+func holdsContent(objects map[int]*pdfObject, kind string, v pdfValue) bool {
+	if kind != "/Font" {
+		return true
+	}
+	font, _ := resolveRefToDict(objects, v)
+	return dictGetName(font, "/Subtype") == "/Type3"
+}
 
 // unlist records values that content a call rewrites named in its resources
 // and does not name now.
@@ -100,10 +116,7 @@ func (d *Document) dropListed(gone map[entryKey]pdfValue, sweep bool) {
 	if len(gone) == 0 {
 		return
 	}
-	takeEntries(d.objects, d.catalog, gone, 0)
-	for _, obj := range d.objects {
-		takeEntries(d.objects, obj.Value, gone, 0)
-	}
+	d.takeListed(gone)
 	if sweep {
 		d.sweepUnused()
 		return
@@ -112,6 +125,197 @@ func (d *Document) dropListed(gone map[entryKey]pdfValue, sweep bool) {
 		if held[key.num] == nil {
 			d.unlink(v)
 		}
+	}
+}
+
+// takeListed takes what is in gone out of every resources dictionary.
+func (d *Document) takeListed(gone map[entryKey]pdfValue) {
+	takeEntries(d.objects, d.catalog, gone, 0)
+	for _, obj := range d.objects {
+		takeEntries(d.objects, obj.Value, gone, 0)
+	}
+}
+
+// takenOut is the dictionary of a page or an annotation a call deleted, and
+// the number the document's next object was to have at the time (see
+// Document.unlinked).
+type takenOut struct {
+	dict  pdfDict
+	limit int
+}
+
+// dropUndrawn looks at the pages and annotations deleted since the last time.
+// What the resources of the pages listed and the appearances of the
+// annotations drew, and nothing in the document draws, it takes out of the
+// resources that list it still, and records as taken out (unlink), for the
+// caller to drop. inUse are the objects the document uses; the result tells
+// whether they are fewer now.
+//
+// One look before a save serves for all the calls before it: it may take
+// reading the content of every page.
+func (d *Document) dropUndrawn(inUse map[int]bool) bool {
+	// Resources in place on a node of the page tree are one dictionary that
+	// all its pages have.
+	shared := map[uintptr]bool{}
+	for _, p := range d.pages {
+		dict, _ := p.Value.(pdfDict)
+		if res, ok := dict["/Resources"].(pdfDict); ok {
+			shared[dictID(res)] = true
+		}
+	}
+	walk := func() *listedWalk {
+		return &listedWalk{objects: d.objects, inUse: inUse, listed: map[entryKey]takenEntry{}, seen: map[int]bool{}}
+	}
+	// The last page first: an object numbered between two calls is something
+	// the second page could list and the first one could not.
+	w := walk()
+	for _, p := range slices.Backward(d.unlinkedPages) {
+		res := p.dict["/Resources"]
+		own, _ := res.(pdfDict)
+		w.value(res, p.limit, shared[dictID(own)], 0)
+		w.value(p.dict["/Annots"], p.limit, false, 0)
+	}
+	for _, a := range d.unlinkedAnnots {
+		aw := walk()
+		drawn := d.drawnByAnnotation(a, aw)
+		for key, e := range aw.listed {
+			if _, ok := drawn[key]; ok {
+				w.add(key, e)
+			}
+		}
+	}
+	d.unlinkedPages, d.unlinkedAnnots = nil, nil
+	if len(w.listed) == 0 {
+		return false
+	}
+	gone := make(map[entryKey]pdfValue, len(w.listed))
+	for key, e := range w.listed {
+		gone[key] = e.value
+	}
+	// A form the caller holds is dropped with the page that drew it, shared
+	// resources or not. Another one may still be placed, and draws what it did.
+	held, canvases := d.heldForms()
+	for num := range held {
+		if _, ok := gone[entryKey{num: num}]; ok {
+			delete(held, num)
+		}
+	}
+	d.forgetDrawn(gone, inUse, held, canvases)
+	if len(gone) == 0 {
+		return false
+	}
+	d.takeListed(gone)
+	for key, v := range gone {
+		d.unlinkBelow(v, w.listed[key].limit, 0)
+	}
+	return true
+}
+
+// drawnByAnnotation returns what the appearances of a deleted annotation draw,
+// and has w collect what their resources list. An appearance the document
+// still uses is left aside: a flattened annotation's is drawn by its page now.
+func (d *Document) drawnByAnnotation(a takenOut, w *listedWalk) map[entryKey]pdfValue {
+	page, _ := resolveRefToDict(d.objects, a.dict["/P"])
+	inherited, _ := resolveRefToDict(d.objects, page["/Resources"])
+	var gone []*pdfStream
+	add := func(v pdfValue) {
+		ref, _ := v.(pdfRef)
+		if st, ok := resolveRef(d.objects, ref).(*pdfStream); ok && !w.inUse[ref.Num] {
+			gone = append(gone, st)
+			if st.Dict["/Resources"] == nil {
+				w.value(page["/Resources"], a.limit, true, 0)
+			}
+			w.value(ref, a.limit, false, 0)
+		}
+	}
+	ap, _ := resolveRefToDict(d.objects, a.dict["/AP"])
+	for _, v := range ap {
+		add(v)
+		states, _ := resolveRefToDict(d.objects, v)
+		for _, st := range states {
+			add(st)
+		}
+	}
+	if len(w.listed) == 0 {
+		return nil
+	}
+	dw := newDrawnWalk(d.objects)
+	for _, st := range gone {
+		dw.stream(st, inherited, 0)
+	}
+	return dw.drawn
+}
+
+// listedWalk collects the entries of the resources of something taken out of
+// the document that the document still has: a page's, those of its
+// annotations' appearances, and those of the forms, patterns, fonts and
+// graphics states listed there.
+type listedWalk struct {
+	objects map[int]*pdfObject
+	inUse   map[int]bool
+	listed  map[entryKey]takenEntry
+	seen    map[int]bool
+}
+
+// takenEntry is an entry of resources, with the limit of what listed it.
+type takenEntry struct {
+	value pdfValue
+	limit int
+}
+
+func (w *listedWalk) add(key entryKey, e takenEntry) {
+	e.limit = max(e.limit, w.listed[key].limit)
+	w.listed[key] = e
+}
+
+// value goes through a value of what was taken out. used tells whether the
+// document still has the value, being part of an object in use.
+func (w *listedWalk) value(v pdfValue, limit int, used bool, depth int) {
+	if depth > maxDirectDepth {
+		return
+	}
+	switch val := v.(type) {
+	case pdfRef:
+		obj := w.objects[val.Num]
+		if obj == nil || val.Num >= limit || w.seen[val.Num] {
+			return
+		}
+		w.seen[val.Num] = true
+		w.value(obj.Value, limit, w.inUse[val.Num], 0)
+	case pdfDict:
+		// A link leads to the pages that stay.
+		if dictGetName(val, "/Type") == "/Page" {
+			return
+		}
+		// The /Shading and /ExtGState of a shading pattern are not lists.
+		pattern := val["/PatternType"] != nil
+		for key, inner := range val {
+			if key == "/Parent" {
+				continue // of a form field, which leads to the other fields
+			}
+			if pattern || !slices.Contains(listedIn, key) {
+				w.value(inner, limit, used, depth+1)
+				continue
+			}
+			entries, _ := resolveRefToDict(w.objects, inner)
+			usedHere := used
+			if ref, ok := inner.(pdfRef); ok {
+				usedHere = w.inUse[ref.Num]
+			}
+			for _, entry := range entries {
+				id, ok := keyOfEntry(entry)
+				if ok && id.num < limit && (id.num == 0 && usedHere || w.inUse[id.num]) && holdsContent(w.objects, key, entry) {
+					w.add(id, takenEntry{entry, limit})
+				}
+				w.value(entry, limit, usedHere, depth+1)
+			}
+		}
+	case pdfArray:
+		for _, inner := range val {
+			w.value(inner, limit, used, depth+1)
+		}
+	case *pdfStream:
+		w.value(val.Dict, limit, used, depth+1)
 	}
 }
 
@@ -160,6 +364,9 @@ func takeEntries(objects map[int]*pdfObject, v pdfValue, gone map[entryKey]pdfVa
 	switch val := v.(type) {
 	case pdfDict:
 		for _, kind := range listedIn {
+			if val[kind] == nil {
+				continue
+			}
 			entries, _ := resolveRefToDict(objects, val[kind])
 			for name, entry := range entries {
 				if key, ok := keyOfEntry(entry); ok {
@@ -373,8 +580,11 @@ func (w *drawnWalk) content(data []byte, res pdfDict, depth int) {
 	var saved []colours
 	pattern := func(v pdfValue) {
 		w.use(v)
-		if cell, ok := resolveRef(w.objects, v).(*pdfStream); ok {
-			w.stream(cell, res, depth)
+		switch p := resolveRef(w.objects, v).(type) {
+		case *pdfStream:
+			w.stream(p, res, depth)
+		case pdfDict:
+			w.state(p["/ExtGState"], res, depth)
 		}
 	}
 	for _, op := range ops {
@@ -403,6 +613,8 @@ func (w *drawnWalk) content(data []byte, res pdfDict, depth int) {
 			now.fill = nil
 		case "SC", "CS", "G", "RG", "K":
 			now.stroke = nil
+		case "sh":
+			w.use(entry("/Shading", last))
 		case "BDC", "DP":
 			w.use(entry("/Properties", last))
 		case "Tf":
@@ -432,6 +644,7 @@ func (w *drawnWalk) font(v pdfValue, res pdfDict, depth int) {
 	if dictGetName(font, "/Subtype") != "/Type3" {
 		return
 	}
+	w.use(v)
 	if own, ok := resolveRefToDict(w.objects, font["/Resources"]); ok {
 		res = own
 	}
@@ -446,6 +659,7 @@ func (w *drawnWalk) font(v pdfValue, res pdfDict, depth int) {
 // state reads what a graphics state brings in: the group of a soft mask, and
 // a font.
 func (w *drawnWalk) state(v pdfValue, res pdfDict, depth int) {
+	w.use(v)
 	state, _ := resolveRefToDict(w.objects, v)
 	mask, _ := resolveRefToDict(w.objects, state["/SMask"])
 	if group, ok := resolveRef(w.objects, mask["/G"]).(*pdfStream); ok {

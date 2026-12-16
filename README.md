@@ -855,7 +855,8 @@ stays free of network code.
   numbers are de-duplicated and validated before anything is removed, so a call that would remove
   every page returns an error and leaves the document unchanged; `Document.DeletePage(n)` is the
   single-page convenience form. A deleted page is not saved, and neither is what only it used
-  (its content, its annotations, the images and fonts of no other page); a bookmark, link or named
+  (its content, its annotations, the images and fonts of no other page), also when pages share one
+  resources dictionary: what no remaining page draws leaves it on save. A bookmark, link or named
   destination that pointed at it is left pointing at nothing. The same holds for whatever else a
   call removes (`ClearXMP`, `ImageInfo.Remove`, a deleted or flattened annotation, a removed
   attachment, form field or bookmark): no `RemoveUnusedObjects` is needed for it to be gone from
