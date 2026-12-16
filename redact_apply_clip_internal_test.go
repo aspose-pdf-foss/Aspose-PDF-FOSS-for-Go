@@ -301,6 +301,58 @@ func TestRedactionCutsOutOnlyWhatIsReached(t *testing.T) {
 	}
 }
 
+// The outline of what was painted under the regions is not left in the
+// content: not as the clip a shading was painted through, nor as a part of a
+// path that goes on outside.
+func TestRedactionLeavesNoOutlineUnderTheRegions(t *testing.T) {
+	region := []Rectangle{{LLX: 90, LLY: 90, URX: 160, URY: 210}}
+	two := []Rectangle{{LLX: 90, LLY: 90, URX: 160, URY: 210}, {LLX: 190, LLY: 90, URX: 260, URY: 210}}
+	const (
+		inside  = "101 101 m 141 101 l 121 151 l h "
+		outside = "171 101 m 181 101 l 181 151 l 171 151 l h "
+		other   = "201 101 m 241 101 l 221 151 l h "
+	)
+	for _, c := range []struct {
+		name, content string
+		regions       []Rectangle
+		gone, kept    string
+	}{
+		{"clip of a shading", "q " + inside + "W n /Sh0 sh Q", region, "121", "W n"},
+		{"clip that paints", "q " + inside + "W* f /Im0 Do Q", region, "121", "W* n"},
+		{"clip partly inside", "q " + inside + outside + "W n /Sh0 sh Q", region, "121", "171 151 l h W n"},
+		{"painted clip partly inside", "q " + inside + outside + "W f /Sh0 sh Q", region, "121", "171 151 l h W n"},
+		{"path partly inside", inside + outside + "f", region, "121", "171 151 l h f"},
+		{"path partly inside, last", outside + inside + "f", region, "121", "171 151 l h f"},
+		{"rectangles", "101 101 21 21 re 171 101 9 9 re f", region, "21 21 re", "171 101 9 9 re f"},
+		{"line that goes on after the end of a subpath", inside + "181 101 l S", region, "", "121 151 l h 181 101 l S"},
+		{"each part in a region of its own", "q " + inside + other + "W f Q", two, "21 151", "W n"},
+		{"each part in a region of its own, no clip", "q " + inside + other + "f Q", two, "f", "q Q"},
+		{"nothing painted", inside + outside + "n", region, "121", "171 151 l h n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, p := paintedPage(t, c.content)
+			_, out := darkness(t, p, c.regions)
+			if err := redactPageContent(p, quadsOf(c.regions), false); err != nil {
+				t.Fatal(err)
+			}
+			data, err := p.contentStreams()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(strings.Fields(string(data)), " ")
+			if c.gone != "" && strings.Contains(got, c.gone) {
+				t.Errorf("%q is still there: %s", c.gone, got)
+			}
+			if !strings.Contains(got, c.kept) {
+				t.Errorf("%q is gone: %s", c.kept, got)
+			}
+			if gotIn, gotOut := darkness(t, p, c.regions); gotIn != 0 || gotOut != out {
+				t.Errorf("dark pixels inside and outside: %d, %d; want 0, %d", gotIn, gotOut, out)
+			}
+		})
+	}
+}
+
 // What lies outside the regions is written as it was.
 func TestRedactionLeavesOtherPaintAsItIs(t *testing.T) {
 	far := []Rectangle{{LLX: 250, LLY: 250, URX: 290, URY: 290}}
@@ -311,8 +363,6 @@ func TestRedactionLeavesOtherPaintAsItIs(t *testing.T) {
 		"100 100 m 200 200 l S",
 		// A thin line along the edge of a region is the edge of what is kept.
 		"250 100 m 250 249.8 l S",
-		// A clip with nothing in it.
-		"q 10 10 20 20 re W n 260 260 10 10 re W n /Sh0 sh Q",
 	} {
 		_, p := paintedPage(t, content)
 		if err := redactPageContent(p, quadsOf(far), false); err != nil {
