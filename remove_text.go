@@ -5,7 +5,9 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 )
 
@@ -14,8 +16,10 @@ import (
 // (pdf-go-7ukm). Every text-showing operator goes — in the page content and in
 // the Form XObjects it draws — while graphics, images and text state stay, and
 // /ActualText, which extraction reports in place of the glyphs, goes with the
-// text it stood for. Unlike ApplyRedactions over the whole page it needs no
-// glyph geometry, so text in a font whose widths are unknown is removed too.
+// text it stood for, as does what else marked content and the structure tree
+// have for that text (redact_structure.go). Unlike ApplyRedactions over the
+// whole page it needs no glyph geometry, so text in a font whose widths are
+// unknown is removed too.
 //
 // A Form XObject holding text is cloned, not edited, so another page drawing
 // the same form keeps it; within one call a form is cloned once however many
@@ -23,6 +27,10 @@ import (
 // procedures are left as they are.
 
 // RemoveAllText removes every text-showing operator from the page content.
+// What the document carries for that text goes with it: marked content that
+// held text loses /ActualText, /Alt and /E, and in a tagged document the
+// structure elements it was the content of, with every element above them,
+// lose /ActualText, /Alt, /E and /T, as after ApplyRedactions.
 func (p *Page) RemoveAllText() error {
 	defer p.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
@@ -32,7 +40,8 @@ func (p *Page) RemoveAllText() error {
 	return p.doc.removeAllText([]*Page{p})
 }
 
-// RemoveAllText removes every text-showing operator from all pages.
+// RemoveAllText removes every text-showing operator from all pages, with
+// what the document carries for that text; see (*Page).RemoveAllText.
 func (d *Document) RemoveAllText() error {
 	defer d.holdDecoded().release()
 	// Pending text edits are drawn first: this rewrites page content.
@@ -45,18 +54,23 @@ func (d *Document) RemoveAllText() error {
 func (d *Document) removeAllText(pages []*Page) error {
 	r := &textRemover{d: d, clones: map[formKey]formResult{}}
 	var dropped []int
+	var failed error
+	scrub := d.recordRemovals()
 	for _, p := range pages {
 		ids, err := r.page(p)
 		if err != nil {
-			return fmt.Errorf("remove text: page %d: %w", p.Number(), err)
+			failed = fmt.Errorf("remove text: page %d: %w", p.Number(), err)
+			break // what the pages before it held goes all the same
 		}
 		dropped = append(dropped, ids...)
 	}
+	d.redacting.shareMoved(pages) // a form is copied once for all of them
+	scrub()
 	// The streams the pages and clones replaced, and the property lists
 	// replaced by copies without /ActualText, where nothing else uses them,
 	// so the removed text does not stay in the saved file.
 	d.dropUnreachable(append(append(dropped, r.replaced...), r.scrubbed...))
-	return nil
+	return failed
 }
 
 const maxTextRemoveDepth = 32
@@ -124,9 +138,17 @@ func (r *textRemover) page(p *Page) ([]int, error) {
 	}
 	edits.merge(swept)
 	pd := p.pageDict()
+	own := maps.Clone(res)
 	if !edits.empty() {
+		own = r.editResources(res, edits)
+	}
+	if changed {
+		out = r.d.redacting.pageChange(p, data, out, res, own)
+	}
+	r.dropTextLists(own, out, p)
+	if r.listsReplaced(res, own) || !edits.empty() {
 		r.replacedRef(pd["/Resources"])
-		pd["/Resources"] = r.editResources(res, edits)
+		pd["/Resources"] = own
 	}
 	if !changed {
 		return nil, nil
@@ -174,6 +196,58 @@ func (r *textRemover) sweepResources(res pdfDict, depth int) (resEdits, error) {
 		}
 	}
 	return edits, nil
+}
+
+// dropTextLists takes out of res, the private copy a content stream names
+// things in, the property lists that hold text and that nothing names there:
+// the lists of text that went, and in a dictionary shared between pages those
+// of the other pages. p is the page of page content, whose annotations may
+// name lists too. A list the content names still holds text for what is no
+// text, and stays.
+func (r *textRemover) dropTextLists(res pdfDict, data []byte, p *Page) {
+	lists, _ := resolveRefToDict(r.d.objects, res["/Properties"])
+	var texts []string
+	for name, v := range lists {
+		list, _ := resolveRefToDict(r.d.objects, v)
+		if slices.ContainsFunc(markedText, func(key string) bool { return list[key] != nil }) {
+			texts = append(texts, name)
+		}
+	}
+	if len(texts) == 0 {
+		return
+	}
+	named := map[string]bool{}
+	ops, err := parseContentStream(data)
+	if err != nil || !listsNamed(r.d.objects, res, ops, named, 0, map[*pdfStream]bool{}) ||
+		(p != nil && !appearanceLists(p, res, named)) {
+		return // not known: they stay
+	}
+	kept := maps.Clone(lists)
+	for _, name := range texts {
+		if !named[name] {
+			delete(kept, name)
+		}
+	}
+	if len(kept) != len(lists) {
+		res["/Properties"] = kept
+	}
+}
+
+// listsReplaced reports whether now, the resources made from was, has other
+// property lists, and records the ones it no longer has.
+func (r *textRemover) listsReplaced(was, now pdfDict) bool {
+	old, _ := resolveRefToDict(r.d.objects, was["/Properties"])
+	lists, _ := resolveRefToDict(r.d.objects, now["/Properties"])
+	if len(lists) == len(old) {
+		return false
+	}
+	for name, v := range old {
+		if _, has := lists[name]; !has {
+			r.replacedRef(v)
+		}
+	}
+	r.replacedRef(was["/Properties"])
+	return true
 }
 
 // contentStreamIDs lists the object numbers a /Contents value refers to.
@@ -321,7 +395,8 @@ func (r *textRemover) form(res pdfDict, name string, depth int) (int, resEdits, 
 		return 0, none, fmt.Errorf("form XObjects nested deeper than %d", maxTextRemoveDepth)
 	}
 	r.clones[key] = formResult{} // a form drawing itself stops here
-	out, changed, edits, err := r.stream(decodedStreamData(st), formRes, depth+1)
+	data := decodedStreamData(st)
+	out, changed, edits, err := r.stream(data, formRes, depth+1)
 	if err != nil {
 		return 0, none, err
 	}
@@ -336,6 +411,33 @@ func (r *textRemover) form(res pdfDict, name string, depth int) (int, resEdits, 
 		edits.merge(swept)
 		changed = changed || !swept.empty()
 	}
+	// The resources the form's names are found in from here on. Those of a
+	// form with none are its caller's, which installs the edits itself.
+	var resAfter pdfDict
+	switch {
+	case !hasOwn:
+		resAfter = redirectXObjects(r.d.objects, res, edits.xobj)
+	case !edits.empty():
+		resAfter = r.editResources(own, edits)
+	default:
+		resAfter = maps.Clone(own)
+	}
+	m := r.d.redacting
+	var ch contentChange
+	if changed {
+		ch = m.changes(r.d.objects, data, out, formRes, resAfter)
+		if ch.data != nil {
+			out = ch.data
+		}
+	}
+	if hasOwn {
+		r.dropTextLists(resAfter, out, nil)
+		if r.listsReplaced(own, resAfter) {
+			changed = true
+		} else if edits.empty() {
+			resAfter = nil // as they were
+		}
+	}
 	if !changed {
 		return 0, none, nil
 	}
@@ -346,18 +448,19 @@ func (r *textRemover) form(res pdfDict, name string, depth int) (int, resEdits, 
 		}
 	}
 	var bubbled resEdits
-	if hasOwn {
-		if !edits.empty() {
-			r.replacedRef(st.Dict["/Resources"])
-			dict["/Resources"] = r.editResources(own, edits)
-		}
-	} else {
+	if !hasOwn {
 		bubbled = edits
+	} else if resAfter != nil {
+		r.replacedRef(st.Dict["/Resources"])
+		dict["/Resources"] = resAfter
 	}
 	num := r.d.nextID
 	r.d.nextID++
 	dict["/Length"] = len(out)
 	r.d.objects[num] = &pdfObject{Num: num, Value: &pdfStream{Dict: dict, Data: out, Decoded: true}}
+	if m != nil {
+		m.clone(r.d.objects, num, ref.Num, st, ch.ids, ch.touched)
+	}
 	r.clones[key] = formResult{num: num, bubbled: bubbled}
 	r.replaced = append(r.replaced, ref.Num)
 	return num, bubbled, nil
@@ -379,6 +482,9 @@ func (r *textRemover) replacedRef(v pdfValue) {
 // list it replaces is recorded, to be dropped once nothing uses it.
 func (r *textRemover) editResources(res pdfDict, edits resEdits) pdfDict {
 	out := redirectXObjects(r.d.objects, res, edits.xobj)
+	if len(edits.xobj) > 0 {
+		r.replacedRef(res["/XObject"])
+	}
 	if !edits.props {
 		return out
 	}

@@ -1073,7 +1073,11 @@ stays free of network code.
   match carrying one segment per line; `SearchForTextRelatedGraphics` also reports the
   colour of the highlight or cell shading each match is drawn over.
   `RemoveAllText` on a page or a document removes every text operator, in Form XObjects too,
-  and keeps graphics and images.
+  and keeps graphics and images. What a document carries for text goes with the text when it is
+  removed or replaced, by these calls, `ApplyTextChanges`, `MarkupParagraph.SetText` and
+  `TableAbsorber.Remove`, as in `ApplyRedactions`: marked content loses `/ActualText`, `/Alt` and
+  `/E`, and in a tagged document the structure element of the text, with every element above it,
+  loses those and `/T`; what still holds of them is yours to set again.
 - `Document.ExtractImages()`/`Page.ExtractImages()` decode every image on all pages (or one page)
   as JPEG (DCTDecode passthrough) or PNG, across DeviceRGB/DeviceGray/DeviceCMYK/Indexed/ICCBased
   color spaces with soft masks applied as PNG alpha; `Document.ImageInfos()`/`Page.ImageInfos()`

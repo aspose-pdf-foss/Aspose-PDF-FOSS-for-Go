@@ -184,6 +184,14 @@ func replaceAdjustment(opts []ReplaceOptions) (ReplaceAdjustment, *replaceLayout
 // stay), so other placements of the same form are left unchanged. The
 // ShiftRestOfLine adjustment moves page-level text only.
 //
+// The text a document carries for the replaced text goes with it, since it
+// has the old wording: the marked content a match lay in loses /ActualText,
+// /Alt and /E, and in a tagged document the structure element it was part
+// of, with every element above it, loses /ActualText, /Alt, /E and /T. What
+// still holds of them is the caller's to set again. An element that names
+// the page but no content on it loses them only when they share text with
+// what was replaced.
+//
 // Removing the old text reuses the SAME content-stream rewriter
 // ApplyRedactions does (rewriteTextOperatorsInStream), so it shares that
 // function's one hard limit: a match drawn with a font this pipeline
@@ -214,7 +222,9 @@ func (p *Page) ReplaceText(old, replacement string, opts ...ReplaceOptions) (int
 	if err != nil {
 		return 0, err
 	}
+	scrub := p.doc.recordRemovals()
 	n, err := applyReplaceToPage(p, re, replacement, adj, lay, newReplaceFonts(opts), replaceToSearchOptions(opts).Regex)
+	scrub()
 	if n > 0 {
 		p.doc.sweepUnused()
 	}
@@ -240,6 +250,7 @@ func (d *Document) ReplaceText(old, replacement string, opts ...ReplaceOptions) 
 	}
 	total := 0
 	fonts := newReplaceFonts(opts)
+	scrub := d.recordRemovals()
 	for i := range d.pages {
 		p := &Page{doc: d, index: i}
 		n, err := applyReplaceToPage(p, re, replacement, adj, lay, fonts, replaceToSearchOptions(opts).Regex)
@@ -250,12 +261,14 @@ func (d *Document) ReplaceText(old, replacement string, opts ...ReplaceOptions) 
 			// stream dead but still in d.objects — sweep whatever
 			// succeeded before surfacing the error, so it doesn't end
 			// up written to the file anyway on the caller's next Save.
+			scrub()
 			if total > 0 {
 				d.sweepUnused()
 			}
 			return total, fmt.Errorf("replace text: page %d: %w", i+1, err)
 		}
 	}
+	scrub()
 	if total > 0 {
 		d.sweepUnused()
 	}
@@ -264,6 +277,7 @@ func (d *Document) ReplaceText(old, replacement string, opts ...ReplaceOptions) 
 
 // replaceMatch is a located match plus the appearance needed to redraw it.
 type replaceMatch struct {
+	text  string    // the text replaced
 	rect  Rectangle // bounding box of the matched glyphs (for removal)
 	x, y  float64   // baseline start position of the replacement
 	size  float64   // font size in points
@@ -391,6 +405,11 @@ func applyReplaceToPage(p *Page, re *regexp.Regexp, replacement string, adj Repl
 		}
 	}
 
+	// What the structure tree has of the text goes with it.
+	for i := range matches {
+		p.doc.redacting.replaces(p.pageObj().Num, matches[i].text)
+	}
+
 	if lay != nil && lay.reflow {
 		return applyReflowToPage(p, matches, replacement, lay, fonts)
 	}
@@ -491,30 +510,46 @@ func applyReplaceToPage(p *Page, re *regexp.Regexp, replacement string, adj Repl
 // rewriter, limited to text, clones each form a region reaches into and
 // redirects that one placement to the clone. That adds resource names, so
 // the page gets its own copy of /Resources first, as ApplyRedactions does
-// (another page may share them). The caller installs the content.
+// (another page may share them). The text marked content has for the glyphs
+// goes with them, and what changed is recorded for the structure tree
+// (recordRemovals). The caller installs the content.
 func stripTextInRegions(p *Page, regions, hiddenOnly, keepSpace []QuadPoint) ([]byte, error) {
 	data, err := p.contentStreams()
 	if err != nil {
 		return nil, err
 	}
+	return stripText(p, data, regions, hiddenOnly, keepSpace, false)
+}
+
+// stripText is stripTextInRegions for content the caller has. redrawn is for
+// text that is drawn again as it was, in another colour or place: nothing is
+// lost, and the structure keeps its text.
+func stripText(p *Page, data []byte, regions, hiddenOnly, keepSpace []QuadPoint, redrawn bool) ([]byte, error) {
 	if data == nil {
 		data = []byte{}
 	}
-	resources := privateXObjectResources(p.doc.objects, p.pageResources())
+	before, resBefore := data, p.pageResources()
+	resources := privateXObjectResources(p.doc.objects, resBefore)
 	p.pageDict()["/Resources"] = resources
 	fontMap := resolveFontResources(p.doc.objects, resources)
-	data, err = rewriteTextOperatorsHidden(data, regions, hiddenOnly, keepSpace, fontMap, p.doc.objects, resources, nil)
+	data, err := rewriteTextOperatorsHidden(data, regions, hiddenOnly, keepSpace, fontMap, p.doc.objects, resources, nil)
 	if err != nil {
 		return nil, fmt.Errorf("remove matched text: %w", err)
 	}
-	budget := &formRedactBudget{textOnly: true}
+	budget := &formRedactBudget{textOnly: true, redrawn: redrawn, marks: p.doc.redacting}
+	if budget.marks != nil {
+		budget.marks.cur = p.pageObj().Num
+	}
 	preserve := pagePreservedXObjectNames(p, p.doc.objects, resources, budget)
 	formRegions := append(append([]QuadPoint(nil), regions...), keepSpace...)
 	data, err = rewriteXObjectDoOperatorsInStream(data, formRegions, p.doc, resources, 0, budget, preserve, nil)
 	if err != nil {
 		return nil, fmt.Errorf("remove matched text in form: %w", err)
 	}
-	return data, nil
+	if redrawn {
+		return data, nil
+	}
+	return budget.marks.pageChange(p, before, data, resBefore, resources), nil
 }
 
 // collectReplaceMatchesLine finds matches on one line and captures, for each,
@@ -539,6 +574,7 @@ func collectReplaceMatchesLine(line *TextLine, re *regexp.Regexp) []replaceMatch
 		r0 := sort.SearchInts(m.runeByte, b0)
 		r1 := sort.SearchInts(m.runeByte, b1)
 		if rm, ok := replaceMatchAt(line, m, r0, r1, rtlLine); ok {
+			rm.text = string(m.text[b0:b1])
 			out = append(out, rm)
 		}
 	}
@@ -556,6 +592,7 @@ func collectReplaceMatchesAcrossLines(page int, lines []TextLine, re *regexp.Reg
 		if !ok {
 			continue
 		}
+		rm.text = sm.text
 		if n := len(sm.spans); n > 1 {
 			rm.pitch = (first.line.Y - sm.spans[n-1].line.Y) / float64(n-1)
 		}

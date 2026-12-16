@@ -430,10 +430,7 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 	// ApplyRedactions call). pagePreservedXObjectNames reuses it for its
 	// own (bounded) scan of annotation appearance streams, rather than
 	// building a second, unbounded one.
-	budget := &formRedactBudget{}
-	if annotations {
-		budget.marks = p.doc.redacting // nil for a caller that is not ApplyRedactions
-	}
+	budget := &formRedactBudget{marks: p.doc.redacting}
 	if budget.marks != nil {
 		budget.marks.cur = p.pageObj().Num
 	}
@@ -460,16 +457,7 @@ func redactPageContent(p *Page, regions []QuadPoint, annotations bool) error {
 		return fmt.Errorf("path rewriter: %w", err)
 	}
 
-	ch := budget.marks.changes(p.doc.objects, before, data, resBefore, resources)
-	budget.marks.page(p.doc.objects, p.pageObj(), ch.ids, ch.paints)
-	if ch.touched {
-		budget.marks.touch(p.pageObj().Num)
-	}
-	budget.marks.noLongerDraws(ch.undrawn)
-	if ch.data != nil {
-		data = ch.data
-	}
-	dropUnnamedLists(p.doc.objects, resources, ch, false, !appearanceLists(p, resources, ch.listsNow))
+	data = budget.marks.pageChange(p, before, data, resBefore, resources)
 
 	// 5. Replace the page's /Contents with a single new stream.
 	if err := replacePageContents(p, data); err != nil {
