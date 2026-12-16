@@ -5,7 +5,9 @@ package asposepdf
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 )
 
 // Replace replaces the image data with a new image from a file.
@@ -13,6 +15,9 @@ import (
 // Position and size on the page remain unchanged.
 // The image is replaced wherever the document draws it: one that several pages
 // share, a logo for example, changes on all of them.
+// Nothing of the old image is applied to the new one, its masks included, and
+// nothing of it is saved. In a tagged document the structure element that
+// stands for the image keeps its alternate text.
 func (info *ImageInfo) Replace(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -30,8 +35,13 @@ func (info *ImageInfo) ReplaceFromStream(r io.Reader) error {
 	return info.replaceFromBytes(data)
 }
 
+// imagePlaceEntries are the entries of an image's dictionary that hold for
+// whatever image is in its place: its name, the layer it is on, the structure
+// element it belongs to, and how to bring it to the page.
+var imagePlaceEntries = []string{"/Name", "/OC", "/StructParent", "/Interpolate", "/Intent"}
+
 func (info *ImageInfo) replaceFromBytes(data []byte) error {
-	if info.stream == nil {
+	if info.stream == nil || info.page == nil {
 		return fmt.Errorf("image info: no image data")
 	}
 	if len(data) == 0 {
@@ -48,40 +58,23 @@ func (info *ImageInfo) replaceFromBytes(data []byte) error {
 		return err
 	}
 
-	// What only the old image used goes with it: its soft mask, a colour
-	// space or decode parameters held as objects.
-	if info.page != nil {
-		info.page.doc.unlink(info.stream.Dict["/SMask"], info.stream.Dict["/ColorSpace"], info.stream.Dict["/DecodeParms"])
+	// The dictionary gets the entries of the new image. Those of the old one
+	// go, except for what is said of its place in the document: a mask or a
+	// decoding would be applied to the new samples, and a description, another
+	// version or a mask held as an object would stay in the file.
+	d, dict := info.page.doc, info.stream.Dict
+	for key := range dict {
+		if !slices.Contains(imagePlaceEntries, key) {
+			d.takeOut(dict, key)
+		}
 	}
-
-	// Update existing stream in place.
+	maps.Copy(dict, newStream.Dict)
+	if newSmask != nil {
+		dict["/SMask"] = pdfRef{Num: d.nextID}
+		d.objects[d.nextID] = &pdfObject{Num: d.nextID, Value: newSmask}
+		d.nextID++
+	}
 	info.stream.Data = newStream.Data
 	info.stream.Decoded = newStream.Decoded
-
-	// Replace dict fields from new stream.
-	info.stream.Dict["/Width"] = newStream.Dict["/Width"]
-	info.stream.Dict["/Height"] = newStream.Dict["/Height"]
-	info.stream.Dict["/BitsPerComponent"] = newStream.Dict["/BitsPerComponent"]
-	info.stream.Dict["/ColorSpace"] = newStream.Dict["/ColorSpace"]
-
-	// Handle /Filter transition.
-	if f, ok := newStream.Dict["/Filter"]; ok {
-		info.stream.Dict["/Filter"] = f
-	} else {
-		delete(info.stream.Dict, "/Filter")
-	}
-	delete(info.stream.Dict, "/DecodeParms")
-
-	// Handle SMask transition.
-	if newSmask != nil {
-		// Register new SMask in document objects.
-		smaskID := info.page.doc.nextID
-		info.page.doc.nextID++
-		info.page.doc.objects[smaskID] = &pdfObject{Num: smaskID, Value: newSmask}
-		info.stream.Dict["/SMask"] = pdfRef{Num: smaskID}
-	} else {
-		delete(info.stream.Dict, "/SMask")
-	}
-
 	return nil
 }
