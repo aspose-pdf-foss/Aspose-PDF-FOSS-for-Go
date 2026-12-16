@@ -110,10 +110,12 @@ func serializeOperand(buf *bytes.Buffer, v pdfValue) {
 
 // Remove removes the image from the page.
 // Deletes the XObject reference from page resources and the drawing
-// operators from the content stream. The image itself is not saved either,
-// unless something else in the document still uses it.
-// Images inside Form XObjects are not supported; only page-level images
-// can be removed.
+// operators from the content stream. Other pages that draw the image keep it,
+// also when they share their resources with this one. When nothing in the
+// document draws it any more, the image itself is not saved either.
+// An image the page draws in several places under one name goes from all of
+// them. An inline image, and one drawn by a Form XObject of the page, cannot
+// be removed: that is an error, and nothing changes.
 func (info *ImageInfo) Remove() error {
 	if info.page == nil || info.stream == nil {
 		return fmt.Errorf("image info: no image data")
@@ -125,121 +127,105 @@ func (info *ImageInfo) Remove() error {
 	if info.Name == "" {
 		return fmt.Errorf("remove image: inline images cannot be removed")
 	}
-
-	// 1. Remove from page resources.
-	resources := info.page.pageResources()
-	if resources != nil {
-		xobjVal := resolveRef(info.page.doc.objects, resources["/XObject"])
-		if xobjDict, ok := xobjVal.(pdfDict); ok {
-			info.page.doc.unlink(xobjDict[info.Name])
-			delete(xobjDict, info.Name)
-		}
+	if info.inForm {
+		// Its name is one of the form's resources: the page may have none of
+		// that name, or another image.
+		return fmt.Errorf("remove image: %s is drawn by a form XObject of the page and cannot be removed", info.Name)
 	}
 
-	// 2. Remove drawing operators from content stream.
-	data, err := info.page.contentStreams()
+	p, d := info.page, info.page.doc
+	pageDict, resBefore := p.pageDict(), p.pageResources()
+	names, _ := resolveRefToDict(d.objects, resBefore["/XObject"])
+	image, ok := names[info.Name]
+	if !ok {
+		return nil // removed already: one drawn twice is listed twice
+	}
+	if image != info.formVal {
+		return fmt.Errorf("remove image: %s is another image now", info.Name)
+	}
+
+	// 1. The content without the operators that draw it.
+	data, err := p.contentStreams()
 	if err != nil {
 		return fmt.Errorf("remove image: %w", err)
 	}
-
 	ops, err := parseContentStream(data)
 	if err != nil {
 		return fmt.Errorf("remove image: %w", err)
 	}
+	data = serializeContentOps(removeImageOps(ops, info.Name))
 
-	filtered := removeImageOps(ops, info.Name)
-	newData := serializeContentOps(filtered)
-
-	// 3. Replace content stream.
-	newStream := &pdfStream{
-		Dict:    pdfDict{},
-		Data:    newData,
-		Decoded: true,
+	// 2. Resources of the page's own without its name: other pages may have
+	// the dictionaries the page had. A form the page draws and an appearance
+	// with no resources name things in the page's, and what these name stays.
+	resources := privateXObjectResources(d.objects, resBefore)
+	budget := &formRedactBudget{}
+	needed := pagePreservedXObjectNames(p, d.objects, resources, budget)
+	neededXObjectNames(data, d.objects, resources, 0, budget, needed, map[*pdfStream]bool{})
+	if !needed[info.Name] {
+		delete(resources["/XObject"].(pdfDict), info.Name)
+		d.unlinkListed(image)
 	}
-	newID := info.page.doc.nextID
-	info.page.doc.nextID++
-	info.page.doc.objects[newID] = &pdfObject{Num: newID, Value: newStream}
 
-	pageDict := info.page.pageDict()
-	info.page.doc.unlink(pageDict["/Contents"]) // it still draws the image
-	pageDict["/Contents"] = pdfRef{Num: newID}
-	info.page.bumpContentGen()
-
-	return nil
+	// 3. Install both. The content the page had still draws the image.
+	d.unlink(pageDict["/Contents"])
+	for _, v := range []pdfValue{pageDict["/Resources"], resBefore["/XObject"], resBefore["/Font"]} {
+		if ref, ok := v.(pdfRef); ok {
+			d.unlink(ref)
+		}
+	}
+	pageDict["/Resources"] = resources
+	return replacePageContents(p, data)
 }
 
-// removeImageOps removes the q...Do...Q block containing a Do for the given image name.
-// Note: the entire enclosing q/Q block is removed. If other operators share the same
-// block, they are removed too. This matches typical PDF structure where each image
-// draw is wrapped in its own q/Q pair.
+// removeImageOps removes the operators that draw the image of the given name:
+// each Do, with the q ... Q it is in when that has nothing but the image. The
+// rest of a block that draws something else too stays, the matrix set for the
+// image included, since what follows it was drawn with that matrix.
 func removeImageOps(ops []contentOp, name string) []contentOp {
-	// Find all Do operators for this name.
-	var doIndices []int
+	// block is a q whose Q has not come yet.
+	type block struct {
+		at     int  // the place of the q
+		image  bool // the image is drawn directly in it
+		other  bool // it does something a removed block would take with it
+		marked int  // marked-content sequences open since the q
+	}
+	removed := make([]bool, len(ops))
+	var open []block
 	for i, op := range ops {
-		if op.Operator == "Do" && len(op.Operands) >= 1 {
-			if operandName(op.Operands[0]) == name {
-				doIndices = append(doIndices, i)
-			}
+		var in *block
+		if n := len(open); n > 0 {
+			in = &open[n-1]
 		}
-	}
-	if len(doIndices) == 0 {
-		return ops
-	}
-
-	// For each Do, find the enclosing q...Q block.
-	type removeRange struct {
-		start, end int
-	}
-	var ranges []removeRange
-
-	for _, doIdx := range doIndices {
-		// Walk backward to find the matching q.
-		qIdx := -1
-		depth := 0
-		for i := doIdx - 1; i >= 0; i-- {
-			if ops[i].Operator == "Q" {
-				depth++
-			} else if ops[i].Operator == "q" {
-				if depth == 0 {
-					qIdx = i
-					break
+		switch {
+		case op.Operator == "q":
+			open = append(open, block{at: i})
+		case op.Operator == "Q" && in != nil:
+			b := *in
+			open = open[:len(open)-1]
+			// A sequence that opens or closes outside keeps its other half.
+			b.other = b.other || b.marked != 0
+			if b.image && !b.other {
+				for k := b.at; k <= i; k++ {
+					removed[k] = true
 				}
-				depth--
 			}
-		}
-
-		// Walk forward to find the matching Q.
-		qEndIdx := -1
-		depth = 0
-		for i := doIdx + 1; i < len(ops); i++ {
-			if ops[i].Operator == "q" {
-				depth++
-			} else if ops[i].Operator == "Q" {
-				if depth == 0 {
-					qEndIdx = i
-					break
-				}
-				depth--
+			if n := len(open); n > 0 && b.other {
+				open[n-1].other = true
 			}
-		}
-
-		if qIdx >= 0 && qEndIdx >= 0 {
-			ranges = append(ranges, removeRange{qIdx, qEndIdx})
-		} else {
-			// No enclosing q/Q — remove just the cm before Do and the Do itself.
-			start := doIdx
-			if doIdx > 0 && ops[doIdx-1].Operator == "cm" {
-				start = doIdx - 1
-			}
-			ranges = append(ranges, removeRange{start, doIdx})
-		}
-	}
-
-	// Build result excluding the remove ranges.
-	removed := make(map[int]bool)
-	for _, r := range ranges {
-		for i := r.start; i <= r.end; i++ {
+		case op.Operator == "Do" && len(op.Operands) > 0 && operandName(op.Operands[0]) == name:
 			removed[i] = true
+			if in != nil {
+				in.image = true
+			}
+		case in == nil:
+		case paintingOperators[op.Operator]:
+			in.other = true
+		case op.Operator == "BMC" || op.Operator == "BDC":
+			in.marked++
+		case op.Operator == "EMC":
+			in.marked--
+			in.other = in.other || in.marked < 0
 		}
 	}
 

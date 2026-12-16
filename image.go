@@ -71,6 +71,7 @@ type ImageInfo struct {
 	rawData []byte  // inline: raw image bytes
 	ctm     [6]float64
 	page    *Page // page this image belongs to (for Replace/Remove)
+	inForm  bool  // drawn by a Form XObject, whose resources have its name
 }
 
 // Save writes the image data to a file.
@@ -1304,6 +1305,7 @@ func formXObjectImageInfos(objects map[int]*pdfObject, resources pdfDict, name s
 	infos := collectImageInfosGuarded(objects, ops, formResources, g)
 	g.depth--
 	for i := range infos {
+		infos[i].inForm = true
 		infos[i].X += formCTM[4]
 		infos[i].Y += formCTM[5]
 	}

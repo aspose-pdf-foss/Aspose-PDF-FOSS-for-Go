@@ -107,6 +107,66 @@ func TestRemoveImageNestedQ(t *testing.T) {
 	}
 }
 
+// The image goes, and nothing else the content draws.
+func TestRemoveImageOps(t *testing.T) {
+	cases := []struct{ name, content, want string }{
+		{"a block of its own", "q 1 0 0 1 5 5 cm /Im0 Do Q 1 0 0 rg", "1 0 0 rg"},
+		{"with a clip and a graphics state", "q 0 0 9 9 re W n /GS0 gs /Im0 Do Q", ""},
+		{"drawn twice in a block", "q /Im0 Do 1 0 0 1 5 5 cm /Im0 Do Q", ""},
+		{"two blocks", "q /Im0 Do Q q /Im1 Do Q q /Im0 Do Q", "q /Im1 Do Q"},
+		{"a block inside a block", "q q /Im0 Do Q (a) Tj Q", "q (a) Tj Q"},
+		{"a block without a picture inside", "q q 0 0 9 9 re n Q /Im0 Do Q", ""},
+		{"text before it", "q (a) Tj 2 0 0 2 0 0 cm /Im0 Do Q", "q (a) Tj 2 0 0 2 0 0 cm Q"},
+		{"text after it", "q 2 0 0 2 0 0 cm /Im0 Do (a) Tj Q", "q 2 0 0 2 0 0 cm (a) Tj Q"},
+		{"a block beside it", "q 0 0 9 9 re W n Q q /Im0 Do Q", "q 0 0 9 9 re W n Q"},
+		{"another image", "q /Im0 Do /Im1 Do Q", "q /Im1 Do Q"},
+		{"a path", "q 0 0 9 9 re f /Im0 Do Q", "q 0 0 9 9 re f Q"},
+		{"text in a block inside", "q q (a) Tj Q /Im0 Do Q", "q q (a) Tj Q Q"},
+		{"no block", "2 0 0 2 0 0 cm /Im0 Do (a) Tj", "2 0 0 2 0 0 cm (a) Tj"},
+		{"a block nothing closes", "q 2 0 0 2 0 0 cm /Im0 Do (a) Tj", "q 2 0 0 2 0 0 cm (a) Tj"},
+		{"a Q nothing opens", "Q /Im0 Do Q (a) Tj", "Q Q (a) Tj"},
+		{"marked content in the block", "q /Figure BMC /Im0 Do EMC Q", ""},
+		{"marked content around the block", "/Figure BMC q /Im0 Do Q EMC", "/Figure BMC EMC"},
+		{"marked content that opens in the block", "q /P <</MCID 1>> BDC /Im0 Do Q (a) Tj EMC", "q /P <</MCID 1>> BDC Q (a) Tj EMC"},
+		{"marked content that closes in the block", "/P BMC (a) Tj q /Im0 Do EMC Q", "/P BMC (a) Tj q EMC Q"},
+		{"one closes and another opens", "/P BMC q EMC /Im0 Do /P BMC Q EMC", "/P BMC q EMC /P BMC Q EMC"},
+		{"one that opens in a block inside", "q q /P BMC Q /Im0 Do Q EMC", "q q /P BMC Q Q EMC"},
+	}
+	for _, c := range cases {
+		ops, err := parseContentStream([]byte(c.content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(strings.Fields(string(serializeContentOps(removeImageOps(ops, "/Im0")))), " ")
+		wantOps, err := parseContentStream([]byte(c.want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Join(strings.Fields(string(serializeContentOps(wantOps))), " "); got != want {
+			t.Errorf("%s: %q became %q, want %q", c.name, c.content, got, want)
+		}
+	}
+}
+
+// Content added to a page puts what was there between q and Q: an image drawn
+// in no block of its own is then in one with the whole page.
+func TestRemoveImageKeepsTheRestOfThePage(t *testing.T) {
+	doc := createDocWithImage()
+	page, _ := doc.Page(1)
+	page.pageDict()["/Contents"] = asObject(doc, &pdfStream{Dict: pdfDict{}, Decoded: true,
+		Data: []byte("0 0 1 rg 100 100 50 50 re f 10 0 0 10 5 5 cm /Im0 Do")})
+	mustT(t, page.AddText("added", TextStyle{Font: FontHelvetica, Size: 12}, Rectangle{LLX: 10, LLY: 200, URX: 190, URY: 250}))
+	infos, err := page.ImageInfos()
+	mustT(t, err)
+	mustT(t, infos[0].Remove())
+	if !paintedAt(t, doc, 1, 125, 125) {
+		t.Error("the rectangle went with the image")
+	}
+	if text, err := page.ExtractText(); err != nil || !strings.Contains(text, "added") {
+		t.Errorf("text %q, %v", text, err)
+	}
+}
+
 func TestRemoveImageInvalidInfo(t *testing.T) {
 	info := &ImageInfo{}
 	err := info.Remove()

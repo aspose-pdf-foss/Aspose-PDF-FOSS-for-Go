@@ -144,7 +144,21 @@ type takenOut struct {
 	limit int
 }
 
-// dropUndrawn looks at the pages and annotations deleted since the last time.
+// unlinkListed is unlink for an entry a call took out of the resources of a
+// page and may take out of others: those that list it and do not draw it are
+// no reason to keep it.
+func (d *Document) unlinkListed(v pdfValue) {
+	d.unlink(v)
+	if key, ok := keyOfEntry(v); ok {
+		if d.unlinkedEntries == nil {
+			d.unlinkedEntries = map[entryKey]takenEntry{}
+		}
+		d.unlinkedEntries[key] = takenEntry{v, d.nextID}
+	}
+}
+
+// dropUndrawn looks at the pages and annotations deleted since the last time,
+// and at the entries of unlinkListed.
 // What the resources of the pages listed and the appearances of the
 // annotations drew, and nothing in the document draws, it takes out of the
 // resources that list it still, and records as taken out (unlink), for the
@@ -184,7 +198,12 @@ func (d *Document) dropUndrawn(inUse map[int]bool) bool {
 			}
 		}
 	}
-	d.unlinkedPages, d.unlinkedAnnots = nil, nil
+	for key, e := range d.unlinkedEntries {
+		if inUse[key.num] {
+			w.add(key, e)
+		}
+	}
+	d.unlinkedPages, d.unlinkedAnnots, d.unlinkedEntries = nil, nil, nil
 	if len(w.listed) == 0 {
 		return false
 	}

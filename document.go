@@ -118,6 +118,9 @@ type Document struct {
 	// since then: what they drew may be listed for other pages too. See
 	// dropUndrawn.
 	unlinkedPages, unlinkedAnnots []takenOut
+	// unlinkedEntries is what a call took out of the resources of one page,
+	// and other resources may list (see unlinkListed).
+	unlinkedEntries map[entryKey]takenEntry
 	// gone is what the pages deleted since the structure tree was last
 	// pruned had that the tree may name. See unlinked_pages.go.
 	gone *pagesGone
