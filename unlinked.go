@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 )
 
@@ -86,6 +87,33 @@ func (d *Document) unlinkPage(page *pdfObject) {
 		if k != "/Parent" {
 			d.unlink(v)
 		}
+	}
+}
+
+// unlinkPageContent takes what a page draws out of the document, for a call
+// that puts a picture of the page in its place. It is unlinkPage for a page
+// that stays, with its annotations: what other resources still list of what
+// it drew goes, and what the structure tree holds for it, and its thumbnail,
+// a picture of the page as it was.
+//
+// The caller gives the page its new /Resources and /Contents.
+func (d *Document) unlinkPageContent(page *pdfObject) {
+	dict, ok := page.Value.(pdfDict)
+	if !ok {
+		return
+	}
+	was := maps.Clone(dict)
+	delete(was, "/Annots")
+	d.unlinkedPages = append(d.unlinkedPages, takenOut{was, d.nextID})
+	if gone := d.goneRecord(); gone != nil {
+		gone.pages[page.Num] = true
+		if key, ok := resolveRef(d.objects, dict["/StructParents"]).(int); ok {
+			gone.keys[key] = true
+		}
+	}
+	for _, key := range []string{"/Contents", "/Resources", "/Group", "/Thumb", "/StructParents"} {
+		d.unlink(dict[key])
+		delete(dict, key)
 	}
 }
 

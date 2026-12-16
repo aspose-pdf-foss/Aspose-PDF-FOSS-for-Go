@@ -383,6 +383,58 @@ func (tc *TaggedContent) forget(gone *pagesGone) {
 	tc.rebuildParentTree()
 }
 
+// dropStructure takes the logical structure out of the document, for a call
+// that left no marked content on any page.
+func (d *Document) dropStructure() {
+	if d.catalog["/StructTreeRoot"] == nil && d.catalog["/MarkInfo"] == nil {
+		return
+	}
+	d.unlink(d.catalog["/StructTreeRoot"], d.catalog["/MarkInfo"])
+	delete(d.catalog, "/StructTreeRoot")
+	delete(d.catalog, "/MarkInfo")
+	d.tagged, d.gone = nil, nil
+	// The keys of the parent tree: an annotation that stays had one, and a
+	// tree made later would give the same key to something else.
+	drop := func(v pdfValue) {
+		dict, _ := v.(pdfDict)
+		if st, ok := v.(*pdfStream); ok {
+			dict = st.Dict
+		}
+		delete(dict, "/StructParent")
+		delete(dict, "/StructParents")
+	}
+	elements := map[int]bool{}
+	for num, obj := range d.objects {
+		if dict, ok := obj.Value.(pdfDict); ok && d.isStructElement(dict) {
+			elements[num] = true
+			continue
+		}
+		drop(obj.Value)
+	}
+	d.dropElements(elements)
+	for _, p := range d.pages {
+		dict, _ := p.Value.(pdfDict)
+		annots, _ := resolveRefToArray(d.objects, dict["/Annots"])
+		for _, a := range annots {
+			drop(a) // one written in place
+		}
+	}
+}
+
+// isStructElement tells a structure element from other dictionaries. Its
+// /Type may be left out; it has a structure type, and /P names its parent.
+// An action has an /S too, and a page label /S with a prefix in /P.
+func (d *Document) isStructElement(dict pdfDict) bool {
+	if typ := dictGetName(dict, "/Type"); typ != "" {
+		return typ == "/StructElem"
+	}
+	if dictGetName(dict, "/S") == "" {
+		return false
+	}
+	_, parent := resolveRefToDict(d.objects, dict["/P"])
+	return parent
+}
+
 // rebuildParentTree writes the /ParentTree /Nums, keyed by /StructParents (a
 // page's MCID array) or /StructParent (a single annotation's direct owning
 // element, from AddObjectReference) index, in ascending order — the two

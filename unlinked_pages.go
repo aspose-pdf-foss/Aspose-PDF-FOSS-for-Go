@@ -17,7 +17,9 @@ package asposepdf
 // before a save).
 
 // pagesGone is what the pages and annotations deleted since the structure
-// tree was last pruned had that the tree may name.
+// tree was last pruned had that the tree may name. A page replaced by a
+// picture of it (unlinkPageContent) is among the pages too, though its object
+// and its annotations stay.
 type pagesGone struct {
 	pages  map[int]bool // the page objects
 	annots map[int]bool // the annotations: the pages' and those deleted by themselves
@@ -142,6 +144,7 @@ func (d *Document) pruneStructure() {
 		pr.fixed = dictIdentity(d.tagged.root.dict)
 	}
 	pr.kids(root, false, 0)
+	d.dropElements(pr.removed)
 
 	if d.tagged != nil {
 		d.tagged.forget(gone)
@@ -180,6 +183,30 @@ func (d *Document) pruneStructure() {
 			ref, ok := v.(pdfRef)
 			return !ok || !pr.removed[ref.Num]
 		}, map[string]bool{}, 0)
+	}
+}
+
+// dropElements deletes the objects of structure elements that are out of the
+// tree. A bookmark (/SE) or a structure destination (/SD) may still name one,
+// and through it the element stayed in use, with its text and, by its /P, the
+// tree above it. The bookmark loses its /SE; any other reference is written
+// as one to no object, as one to a deleted page is.
+func (d *Document) dropElements(nums map[int]bool) {
+	if len(nums) == 0 {
+		return
+	}
+	for num := range nums {
+		if obj, ok := d.objects[num]; ok {
+			d.unlink(obj.Value)
+			delete(d.objects, num)
+		}
+	}
+	for _, obj := range d.objects {
+		if item, ok := obj.Value.(pdfDict); ok {
+			if e, ok := item["/SE"].(pdfRef); ok && nums[e.Num] {
+				delete(item, "/SE")
+			}
+		}
 	}
 }
 
@@ -257,7 +284,7 @@ func (pr *structPruner) kidGone(kid pdfValue, onGone bool, depth int) bool {
 			return true
 		}
 		if onGone {
-			delete(dict, "/Pg") // it names no object any more
+			pr.dropPage(dict)
 		}
 		return false
 	}
@@ -280,9 +307,17 @@ func (pr *structPruner) kidGone(kid pdfValue, onGone bool, depth int) bool {
 		return true
 	}
 	if onGone {
-		delete(dict, "/Pg") // it names no object any more
+		pr.dropPage(dict)
 	}
 	return false
+}
+
+// dropPage deletes the /Pg of a kid that stays when it names no object any
+// more. A page replaced by its picture is still there.
+func (pr *structPruner) dropPage(dict pdfDict) {
+	if page, ok := dict["/Pg"].(pdfRef); ok && pr.d.objects[page.Num] == nil {
+		delete(dict, "/Pg")
+	}
 }
 
 // setEntry stores v as dict's entry, in the object the entry names when it
