@@ -49,7 +49,10 @@ type HiddenDataSanitizationOptions struct {
 	FlattenLayers bool
 	// ConvertPagesToImages replaces every page's content with a single
 	// rasterized image at ImageDPI, discarding whatever vector/text
-	// content survived every option above as a last line of defense. It
+	// content survived every option above as a last line of defense. The
+	// logical structure goes as a whole, since its elements carry text
+	// for the content that is gone (alternate and replacement text), and
+	// so do the page thumbnails: the document is not tagged any more. It
 	// does not touch annotations (a sticky note's /Contents, an
 	// attachment's bytes, an annotation's own /AA JavaScript) — combine
 	// with RemoveAnnotations/RemoveAttachments/RemoveJavaScriptsAndActions
@@ -222,6 +225,7 @@ func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanit
 			}
 		}
 		res.PagesRasterized = len(pages)
+		d.dropStructure()
 		didWork = true
 	} else if ico := opts.ImageCompressionOptions; ico != nil && (ico.ResizeImages || ico.CompressImages) {
 		maxDPI := 0.0

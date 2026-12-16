@@ -37,8 +37,9 @@ type FlattenTransparencyOptions struct {
 
 	// NoTextLayer leaves a rasterized page with only its image. By default the
 	// page's text stays over it as an invisible layer, so it can still be searched
-	// and copied. Text in a Type3 font is not kept: its glyphs would paint over the
-	// image, since the invisible rendering mode does not apply to them.
+	// and copied. What else held the page's content goes with the text: its
+	// thumbnail, and the elements of the structure tree that stood for that content
+	// alone, with their alternate and replacement text.
 	NoTextLayer bool
 }
 
@@ -272,6 +273,11 @@ func (p *Page) flattenTransparency(dpi float64, keepText bool) error {
 		ops += "q\n" + string(layer) + "\nQ\n"
 	}
 
+	if !keepText {
+		// Nothing of the page stays but its picture. With the text kept, what
+		// the structure says of it stays too.
+		p.doc.unlinkPageContent(p.pageObj())
+	}
 	pageDict["/Resources"] = res
 	delete(pageDict, "/Group")
 	return replacePageContents(p, []byte(ops))
