@@ -385,6 +385,36 @@ type rawDocument struct {
 	// at its offset is another object's header, or none. Nothing is read
 	// for them (see getObject).
 	misplaced map[int]bool
+	// lengths holds the numbers indirect /Length entries lead to, -1 for
+	// none; inLength is set while one is looked up (lengthOf).
+	lengths  map[int]int
+	inLength bool
+}
+
+// lengthOf returns the number an indirect /Length leads to, -1 for none. An
+// object is asked for once, whether it can be read or not, and not on the way
+// to another length: a file may have a million streams, each with its length in
+// the next.
+func (d *rawDocument) lengthOf(ref pdfRef) int {
+	if n, ok := d.lengths[ref.Num]; ok {
+		return n
+	}
+	if d.inLength {
+		return -1
+	}
+	d.inLength = true
+	defer func() { d.inLength = false }()
+	length := -1
+	if obj, err := d.getObject(ref.Num); err == nil {
+		if n, ok := obj.Value.(int); ok {
+			length = n
+		}
+	}
+	if d.lengths == nil {
+		d.lengths = map[int]int{}
+	}
+	d.lengths[ref.Num] = length
+	return length
 }
 
 func (d *rawDocument) getObject(num int) (*pdfObject, error) {
@@ -429,7 +459,7 @@ func (d *rawDocument) getObject(num int) (*pdfObject, error) {
 			}
 			return nil, fmt.Errorf("entry %d is at object %d", num, at)
 		}
-		obj, err = parseIndirectObjectBudget(d.data, entry.Offset, d.eager)
+		obj, err = parseIndirectObjectIn(d.data, entry.Offset, d.eager, d.lengthOf)
 		if err == nil && d.encState != nil && num != d.encryptObjNum {
 			d.encState.eager = d.eager
 			if err := decryptObject(obj, d.encState); err != nil {
