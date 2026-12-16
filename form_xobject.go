@@ -164,7 +164,7 @@ func (p *Page) Forms() []*XForm {
 	return out
 }
 
-// ImportForm copies a Form XObject (and its whole resource graph: fonts,
+// ImportForm copies a Form XObject (and the resources it draws with: fonts,
 // images, nested forms, …) from another document into this one, returning a new
 // XForm ready to place with Page.AddForm. A form already belonging to this
 // document is returned unchanged.
@@ -182,8 +182,12 @@ func (d *Document) ImportForm(form *XForm) (*XForm, error) {
 	if err != nil {
 		return nil, err
 	}
-	idMap := map[int]int{}
-	remapped := d.importGraph(form.doc.objects, pdfRef{Num: srcID}, idMap)
+	w := newDrawnWalk(form.doc.objects)
+	if st, ok := resolveRef(form.doc.objects, pdfRef{Num: srcID}).(*pdfStream); ok {
+		w.stream(st, nil, 0)
+	}
+	view := form.doc.importView(w, pdfRef{Num: srcID})
+	remapped := d.importGraph(view.objects, pdfRef{Num: srcID}, map[int]int{})
 	d.version = max(d.version, form.doc.version)
 	ref, ok := remapped.(pdfRef)
 	if !ok {

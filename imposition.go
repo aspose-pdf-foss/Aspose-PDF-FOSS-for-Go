@@ -223,7 +223,9 @@ func makePlacement(xobjID int, box, cell Rectangle, border bool) placement {
 // returning the per-page XObject IDs and their BBox rectangles. Objects shared
 // between pages are copied once (tracked through idMap).
 func (result *Document) importAllPages(src *Document, idMap map[int]int) ([]int, []Rectangle, error) {
+	defer src.holdDecoded().release()
 	n := len(src.pages)
+	view := src.importPagesView(src.Pages()...)
 	xobjIDs := make([]int, n)
 	boxes := make([]Rectangle, n)
 	for i := 0; i < n; i++ {
@@ -231,7 +233,7 @@ func (result *Document) importAllPages(src *Document, idMap map[int]int) ([]int,
 		if err != nil {
 			return nil, nil, err
 		}
-		id, box, err := result.importPageAsXObject(src, pg, idMap)
+		id, box, err := result.importPageAsXObject(view, pg, idMap)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -240,14 +242,15 @@ func (result *Document) importAllPages(src *Document, idMap map[int]int) ([]int,
 	return xobjIDs, boxes, nil
 }
 
-// importPageAsXObject copies srcPage's resource graph into result (remapping
+// importPageAsXObject copies srcPage's resource graph, as far as view shows
+// it (see importPagesView), into result (remapping
 // object IDs through idMap) and builds a Form XObject whose content is the
 // page's content stream and whose /BBox is the page's visible area (CropBox
 // intersected with MediaBox, else MediaBox). For a page with /Rotate 90, 180
 // or 270 the form's /Matrix turns it into its displayed orientation. Returns
 // the new XObject's object ID and the displayed box (the box after /Matrix,
 // with its lower-left corner at the origin when rotated).
-func (result *Document) importPageAsXObject(src *Document, srcPage *Page, idMap map[int]int) (int, Rectangle, error) {
+func (result *Document) importPageAsXObject(view *importView, srcPage *Page, idMap map[int]int) (int, Rectangle, error) {
 	content, err := srcPage.contentStreams()
 	if err != nil {
 		return 0, Rectangle{}, err
@@ -263,8 +266,8 @@ func (result *Document) importPageAsXObject(src *Document, srcPage *Page, idMap 
 			resVal = rv
 		}
 	}
-	remappedRes := result.importGraph(src.objects, resVal, idMap)
-	result.version = max(result.version, src.version)
+	remappedRes := result.importGraph(view.objects, view.root(resVal), idMap)
+	result.version = max(result.version, srcPage.doc.version)
 
 	dict := pdfDict{
 		"/Type":      pdfName("/XObject"),
@@ -279,7 +282,7 @@ func (result *Document) importPageAsXObject(src *Document, srcPage *Page, idMap 
 	// composited straight onto the target (GitHub issue #26 point 5).
 	if pd := srcPage.pageDict(); pd != nil {
 		if g, ok := pd["/Group"]; ok {
-			dict["/Group"] = result.importGraph(src.objects, g, idMap)
+			dict["/Group"] = result.importGraph(view.objects, g, idMap)
 		}
 	}
 	xobjID := result.nextID

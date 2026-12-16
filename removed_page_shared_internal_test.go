@@ -166,18 +166,20 @@ func TestExtractOfEveryPageAfterDeletePage(t *testing.T) {
 	checkOthers(t, saved(t, part), nil, nil)
 }
 
-// Each kind of resource that holds content, drawn by the deleted page alone
-// and by the other page too.
-func TestDeletedPageResourcesOfEveryKind(t *testing.T) {
+// contentKind is a kind of resource that holds content: the entry of the
+// resources that lists it, what draws it by name, and one with a mark in it.
+type contentKind struct {
+	kind, draw string
+	make       func(d *Document, mark string) pdfValue
+}
+
+func contentKinds() map[string]contentKind {
 	const text = "BT /F1 12 Tf 0 2 Td (%s) Tj ET"
 	stream := func(dict pdfDict, data string) *pdfStream {
 		return &pdfStream{Dict: dict, Data: []byte(data), Decoded: true}
 	}
 	font := pdfDict{"/Font": pdfDict{"/F1": pdfDict{"/Type": pdfName("/Font"), "/Subtype": pdfName("/Type1"), "/BaseFont": pdfName("/Helvetica")}}}
-	kinds := map[string]struct {
-		kind, draw string
-		make       func(d *Document, mark string) pdfValue
-	}{
+	return map[string]contentKind{
 		"form": {"/XObject", "/%s Do", func(_ *Document, mark string) pdfValue { return plainForm(font, fmt.Sprintf(text, mark)) }},
 		"tiling pattern": {"/Pattern", "/Pattern cs /%s scn 0 0 9 9 re f", func(_ *Document, mark string) pdfValue {
 			return stream(pdfDict{"/PatternType": 1, "/PaintType": 1, "/TilingType": 1, "/BBox": pdfArray{0, 0, 9, 9}, "/XStep": 9, "/YStep": 9,
@@ -197,7 +199,12 @@ func TestDeletedPageResourcesOfEveryKind(t *testing.T) {
 				"/CharProcs": pdfDict{"/a": asObject(d, stream(pdfDict{}, "9 0 d0 0 0 9 9 re f % "+mark))}}
 		}},
 	}
-	for name, k := range kinds {
+}
+
+// Each kind of resource that holds content, drawn by the deleted page alone
+// and by the other page too.
+func TestDeletedPageResourcesOfEveryKind(t *testing.T) {
+	for name, k := range contentKinds() {
 		for _, how := range []string{"objects", "in place", "in a dictionary in place", "inherited"} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				d := NewDocument(595, 842)
@@ -224,7 +231,7 @@ func TestDeletedPageResourcesOfEveryKind(t *testing.T) {
 					}
 					page := d.pages[i].Value.(pdfDict)
 					page["/Resources"] = shared // "inherited": one dictionary in place, as a file with it on the page tree is read
-					page["/Contents"] = asObject(d, stream(pdfDict{}, content.String()))
+					page["/Contents"] = asObject(d, &pdfStream{Dict: pdfDict{}, Data: []byte(content.String()), Decoded: true})
 				}
 				part, err := d.Extract(PageRange{2, 2})
 				mustT(t, err)

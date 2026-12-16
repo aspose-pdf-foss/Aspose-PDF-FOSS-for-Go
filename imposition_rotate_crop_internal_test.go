@@ -80,7 +80,7 @@ func TestImportPageDisplayedBox(t *testing.T) {
 	_ = src.SetRotation(Rotate90, 1)
 	pg, _ := src.Page(1)
 	dst := NewDocument(100, 100)
-	_, box, err := dst.importPageAsXObject(src, pg, map[int]int{})
+	_, box, err := dst.importPageAsXObject(src.importPagesView(pg), pg, map[int]int{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestPageStampHonoursCropBox(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := NewDocument(100, 100)
-	_, box, err := dst.importPageAsXObject(src, sp, map[int]int{})
+	_, box, err := dst.importPageAsXObject(src.importPagesView(sp), sp, map[int]int{})
 	if err != nil || box != crop {
 		t.Fatalf("box = %+v err=%v", box, err)
 	}
@@ -123,7 +123,7 @@ func TestPageStampCropBoxOutsideMediaBoxFallsBack(t *testing.T) {
 	sp, _ := src.Page(1)
 	_ = sp.SetCropBox(Rectangle{LLX: -100, LLY: 400, URX: 700, URY: 900})
 	dst := NewDocument(100, 100)
-	_, box, err := dst.importPageAsXObject(src, sp, map[int]int{})
+	_, box, err := dst.importPageAsXObject(src.importPagesView(sp), sp, map[int]int{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestPageStampDisjointCropBoxFallsBackToMediaBox(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := NewDocument(100, 100)
-	_, box, err := dst.importPageAsXObject(src, sp, map[int]int{})
+	_, box, err := dst.importPageAsXObject(src.importPagesView(sp), sp, map[int]int{})
 	if err != nil {
 		t.Fatal(err)
 	}
