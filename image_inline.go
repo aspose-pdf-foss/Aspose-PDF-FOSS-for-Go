@@ -195,22 +195,47 @@ func parseInlineImage(l *lexer) (pdfDict, []byte) {
 	// (/A85) filter the data ends with the '>' EOD marker and "EI" follows it
 	// directly (e.g. "...3F>EI"). Accept '>' as a terminator too, otherwise the
 	// scan overruns the image and swallows every glyph up to the next
-	// whitespace-delimited EI.
-	start := l.pos
-	for l.pos < len(l.data)-2 {
-		if (isWhitespace(l.data[l.pos]) || l.data[l.pos] == '>') &&
-			l.data[l.pos+1] == 'E' && l.data[l.pos+2] == 'I' &&
-			(l.pos+3 >= len(l.data) || isDelimiter(l.data[l.pos+3])) {
-			end := l.pos
-			if l.data[l.pos] == '>' {
-				end++ // keep the '>' EOD marker in the filtered data
+	// whitespace-delimited EI. Compressed samples can hold all of that by
+	// chance (48571_p27.pdf), and then more samples follow it and not content:
+	// such an EI ends the image only when no other does.
+	start, ei := l.pos, -1
+	for at := start; at < len(l.data)-2; at++ {
+		if (isWhitespace(l.data[at]) || l.data[at] == '>') &&
+			l.data[at+1] == 'E' && l.data[at+2] == 'I' &&
+			(at+3 >= len(l.data) || isDelimiter(l.data[at+3])) {
+			good := contentFollows(l.data[at+3:])
+			if good || ei < 0 {
+				ei = at
 			}
-			data := l.data[start:end]
-			l.pos += 3
-			return normalizeInlineDict(dict), data
+			if good || l.noInlineEnd {
+				break
+			}
 		}
-		l.pos++
 	}
-	l.pos = len(l.data)
-	return nil, nil
+	if ei < 0 {
+		l.pos = len(l.data)
+		return nil, nil
+	}
+	if !contentFollows(l.data[ei+3:]) {
+		// Nor will the next image find one: searching to the end of the
+		// content for each would take time by the square of its length.
+		l.noInlineEnd = true
+	}
+	end := ei
+	if l.data[ei] == '>' {
+		end++ // keep the '>' EOD marker in the filtered data
+	}
+	l.pos = ei + 3
+	return normalizeInlineDict(dict), l.data[start:end]
+}
+
+// contentFollows reports whether what comes after the EI of an inline image
+// reads as content: its next bytes are text.
+func contentFollows(data []byte) bool {
+	for _, b := range data[:min(len(data), 10)] {
+		if (b < ' ' || b > '~') && b != '\n' && b != '\r' && b != '\t' {
+			return false
+		}
+	}
+	return true
 }

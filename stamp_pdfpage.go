@@ -11,7 +11,8 @@ import (
 // stamp — the source page is imported once per target document as a Form
 // XObject (the one Document.ImportPage gives) and drawn into the
 // stamp's Rect, scaled to fit while preserving aspect ratio, positioned by
-// HAlign/VAlign, and honoring Opacity, RotateAngle and Background. Mirrors
+// HAlign/VAlign, and honoring Opacity (of the page as a whole), RotateAngle and
+// Background. Mirrors
 // Aspose.PDF for .NET's PdfPageStamp. Construct with NewPdfPageStamp.
 type PdfPageStamp struct {
 	stampBase
@@ -48,25 +49,50 @@ func (s *PdfPageStamp) applyToPage(p *Page) error {
 	if err != nil {
 		return err
 	}
-	name := p.registerFormXObject(pdfRef{Num: xobjID})
-	return p.drawFormStamp(name, box, rect, s.HAlign, s.VAlign, s.RotateAngle, s.opacity(), s.Background)
-}
-
-// drawFormStamp draws the Form XObject named name (whose bounding box is box)
-// into rect: scaled to fit preserving aspect, aligned by ha/va, rotated CCW by
-// rotateDeg about rect's centre, at the given opacity, in front of or behind the
-// existing page content.
-func (p *Page) drawFormStamp(name string, box, rect Rectangle, ha HAlign, va VAlign, rotateDeg, opacity float64, behind bool) error {
-	bw, bh := box.URX-box.LLX, box.URY-box.LLY
-	if bw <= 0 || bh <= 0 {
+	if box.URX <= box.LLX || box.URY <= box.LLY {
 		return fmt.Errorf("draw page stamp: source page has an empty box")
 	}
+	return p.drawFormStamp(xobjID, box, rect, &s.stampBase)
+}
+
+// groupOfForm returns the form num as a transparency group: itself when it is
+// one, else a form that draws it and is. A graphics state in effect at a Do
+// reaches each thing a plain form draws by itself, so that what overlaps in a
+// translucent stamp showed through; a group is composited as a whole (ISO
+// 32000-1 §11.6.6). The form itself is left as it is, for its other uses.
+func (d *Document) groupOfForm(num int, box Rectangle) int {
+	if st, ok := d.objects[num].Value.(*pdfStream); ok {
+		if _, group := transparencyGroup(d.objects, st); group {
+			return num
+		}
+	}
+	if id, ok := d.formGroups[num]; ok && d.objects[id] != nil {
+		return id
+	}
+	group := makeFormXObjectWithResources([]byte("/Fm0 Do"), box, pdfDict{"/XObject": pdfDict{"/Fm0": pdfRef{Num: num}}})
+	group.Dict["/Group"] = pdfDict{"/Type": pdfName("/Group"), "/S": pdfName("/Transparency")}
+	id := d.nextID
+	d.nextID++
+	d.objects[id] = &pdfObject{Num: id, Value: group}
+	if d.formGroups == nil {
+		d.formGroups = map[int]int{}
+	}
+	d.formGroups[num] = id
+	return id
+}
+
+// drawFormStamp draws the Form XObject xobjID, whose box is box, as the stamp b
+// into rect: scaled to fit preserving aspect, aligned, rotated about rect's
+// centre, at the stamp's opacity as a whole, in front of or behind the existing
+// page content.
+func (p *Page) drawFormStamp(xobjID int, box, rect Rectangle, b *stampBase) error {
+	bw, bh := box.URX-box.LLX, box.URY-box.LLY
 	rw, rh := rect.URX-rect.LLX, rect.URY-rect.LLY
 	scale := math.Min(rw/bw, rh/bh)
 	sw, sh := bw*scale, bh*scale
 
 	var x0, y0 float64
-	switch ha {
+	switch b.HAlign {
 	case HAlignCenter:
 		x0 = rect.LLX + (rw-sw)/2
 	case HAlignRight:
@@ -74,7 +100,7 @@ func (p *Page) drawFormStamp(name string, box, rect Rectangle, ha HAlign, va VAl
 	default: // HAlignLeft
 		x0 = rect.LLX
 	}
-	switch va {
+	switch b.VAlign {
 	case VAlignMiddle:
 		y0 = rect.LLY + (rh-sh)/2
 	case VAlignBottom:
@@ -89,9 +115,9 @@ func (p *Page) drawFormStamp(name string, box, rect Rectangle, ha HAlign, va VAl
 
 	// Rotation about the rect centre.
 	final := place
-	if rotateDeg != 0 {
+	if b.RotateAngle != 0 {
 		cx, cy := rect.LLX+rw/2, rect.LLY+rh/2
-		th := rotateDeg * math.Pi / 180
+		th := b.RotateAngle * math.Pi / 180
 		cos, sin := math.Cos(th), math.Sin(th)
 		rot := matMul(matMul(
 			translateMatrix(-cx, -cy),
@@ -101,20 +127,22 @@ func (p *Page) drawFormStamp(name string, box, rect Rectangle, ha HAlign, va VAl
 	}
 
 	gs := ""
-	if opacity < 1 {
+	if opacity := b.opacity(); opacity < 1 {
 		gsName, err := p.ensureExtGState(opacity)
 		if err != nil {
 			return err
 		}
 		gs = gsName + " gs\n"
+		xobjID = p.doc.groupOfForm(xobjID, box)
 	}
+	name := p.registerFormXObject(pdfRef{Num: xobjID})
 
 	ops := fmt.Sprintf("\nq\n%s%s %s %s %s %s %s cm\n%s Do\nQ\n",
 		gs,
 		formatFloat(final[0]), formatFloat(final[1]), formatFloat(final[2]),
 		formatFloat(final[3]), formatFloat(final[4]), formatFloat(final[5]), name)
 
-	if behind {
+	if b.Background {
 		return p.prependToContentStream([]byte(ops))
 	}
 	return p.appendToContentStream([]byte(ops))

@@ -41,6 +41,9 @@ type lexer struct {
 	// eager, when set, is the budget a stream is decoded within at parse
 	// time (eagerBudget); nil leaves the per-stream limit alone.
 	eager *eagerBudget
+	// noInlineEnd says that no EI past pos has content after it
+	// (parseInlineImage).
+	noInlineEnd bool
 }
 
 // maxValueNesting bounds how deeply arrays and dictionaries may nest in one

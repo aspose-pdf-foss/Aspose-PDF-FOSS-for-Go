@@ -276,6 +276,11 @@ func (p *Page) setBox(name string, rect Rectangle) error {
 // contentStreams returns the concatenated decoded content stream bytes for this page.
 // /Contents may be a single stream reference or an array of references.
 func (p *Page) contentStreams() ([]byte, error) {
+	return p.contentStreamsRead(decodedStreamData)
+}
+
+// contentStreamsRead is contentStreams with each stream read by read.
+func (p *Page) contentStreamsRead(read func(*pdfStream) []byte) ([]byte, error) {
 	d := p.pageDict()
 	if d == nil {
 		return nil, fmt.Errorf("page %d has no dict", p.Number())
@@ -290,7 +295,7 @@ func (p *Page) contentStreams() ([]byte, error) {
 
 	switch cv := contentsVal.(type) {
 	case *pdfStream:
-		return decodedStreamData(cv), nil
+		return read(cv), nil
 	case pdfNull, nil, pdfRef:
 		// A /Contents reference resolving to null, or naming an object the
 		// document does not have (resolveRef leaves such a reference as it
@@ -309,7 +314,7 @@ func (p *Page) contentStreams() ([]byte, error) {
 			if s, ok := resolved.(*pdfStream); ok {
 				data, seen := decoded[s]
 				if !seen {
-					data = decodedStreamData(s)
+					data = read(s)
 					decoded[s] = data
 				}
 				if len(buf)+len(data)+1 > maxDecodedStream {

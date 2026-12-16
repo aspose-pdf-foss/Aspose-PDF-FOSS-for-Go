@@ -1468,10 +1468,15 @@ func nextFontName(fontDict pdfDict) string {
 }
 
 // ensureExtGState registers an ExtGState with the given opacity for both
-// stroke (/CA) and fill (/ca) — same value for both, matching the common
-// case of "draw this entire shape semi-transparent". For per-property
-// transparency, a future helper can split.
+// stroking (/CA) and everything else (/ca).
 func (p *Page) ensureExtGState(alpha float64) (string, error) {
+	return p.ensureExtGStateAlpha(alpha, alpha)
+}
+
+// ensureExtGStateAlpha registers an ExtGState with the opacity stroke for
+// stroking (/CA) and fill for everything else (/ca), or returns the name of
+// the one the page has.
+func (p *Page) ensureExtGStateAlpha(stroke, fill float64) (string, error) {
 	pageDict := p.pageDict()
 	if pageDict == nil {
 		return "", fmt.Errorf("add text: page has no dict")
@@ -1509,14 +1514,14 @@ func (p *Page) ensureExtGState(alpha float64) (string, error) {
 			return false
 		}
 		bigCA, err := toFloat(dict["/CA"])
-		return err == nil && ca == alpha && bigCA == alpha
+		return err == nil && ca == fill && bigCA == stroke
 	}); ok {
 		return name, nil
 	}
 
 	gsObjDict := pdfDict{
-		"/ca": alpha,
-		"/CA": alpha,
+		"/ca": fill,
+		"/CA": stroke,
 	}
 	gsID := p.doc.nextID
 	p.doc.nextID++

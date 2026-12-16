@@ -201,7 +201,8 @@ flowchart TD
   `SaveMarkdown` re-assembles a PDF as GFM Markdown.
 - **Stamps and watermarks** — `Document.AddTextWatermark`/`AddSVGWatermark` overlay a text or SVG
   watermark across selected pages (or every page); `(*Page).AddStamp`/`(*Document).AddStamp` place
-  a `TextStamp`, `ImageStamp`, or `PageNumberStamp` on one or more pages.
+  a `TextStamp`, `ImageStamp`, `PageNumberStamp`, `PdfPageStamp`, or `FormStamp` (a form of the
+  document itself, rotated and translucent) on one or more pages.
 - **Table detection and Office/eBook conversion** — `TableAbsorber` (`Visit(page)` then
   `TableList()`) recognizes ruled and borderless tables directly from a page's vector geometry (no
   rasterization), with conservative guards so ordinary prose, lists, TOCs, and code listings are
@@ -572,6 +573,7 @@ stays free of network code.
 | `FontStyle` | FontStyle is a bit set of font style flags. |
 | `Form` | Form is the document's AcroForm view. |
 | `FormFieldType` | FormFieldType identifies the kind of form field. |
+| `FormStamp` | FormStamp overlays (or underlays) a Form XObject of the document itself, such as a seal or a watermark of several parts drawn once on the canvas of CreateForm. |
 | `FreeTextAnnotation` | FreeTextAnnotation displays text directly on the page, rendered into /AP/N using an embedded font. |
 | `FreeTextIntent` | FreeTextIntent per ISO 32000-1 §12.5.6.6 /IT entry. |
 | `GenericAnnotation` | GenericAnnotation is the catch-all surface for /Subtype values this release does not yet model (Stamp, FreeText, Ink, etc.). |
@@ -705,7 +707,7 @@ stays free of network code.
 | `SignatureVerification` | SignatureVerification is the result of verifying one digital signature. |
 | `SquareAnnotation` | SquareAnnotation draws a rectangular annotation with stroked border and optional interior fill. |
 | `SquigglyAnnotation` | SquigglyAnnotation draws a wavy underline under text (typically used for spell-check style hints). |
-| `Stamp` | Stamp is content overlaid on (or behind) a page: a TextStamp, an ImageStamp, or a PageNumberStamp. |
+| `Stamp` | Stamp is content overlaid on (or behind) a page: a TextStamp, an ImageStamp, a PageNumberStamp, a PdfPageStamp or a FormStamp. |
 | `StampAnnotation` | StampAnnotation is a rubber-stamp annotation. |
 | `StampName` | StampName names per ISO 32000-1 §12.5.6.13 Table 184. |
 | `StrikeOutAnnotation` | StrikeOutAnnotation draws a horizontal line through text. |
@@ -940,9 +942,11 @@ stays free of network code.
 
 ### Stamps
 
-- `TextStamp`, `ImageStamp`, `PageNumberStamp`, and `PdfPageStamp` (which stamps in a page from
-  another PDF) overlay or underlay content via `(*Page/*Document).AddStamp`, with `Opacity`,
-  centre-pivot `RotateAngle`, alignment, and a `Background` behind-content flag;
+- `TextStamp`, `ImageStamp`, `PageNumberStamp`, `PdfPageStamp` (which stamps in a page from
+  another PDF), and `FormStamp` (a form of the document, from `CreateForm`, `ImportForm`,
+  `ImportPage` or `Page.Forms`) overlay or underlay content via `(*Page/*Document).AddStamp`, with
+  `Opacity` (of a page or form as a whole), centre-pivot `RotateAngle`, alignment, and a
+  `Background` behind-content flag; a NaN or infinite value in them is an error.
   `PageNumberStamp.Format` uses `{0}`/`{1}` placeholders for the page number and total (e.g.
   `"Page {0} of {1}"`).
 
@@ -968,7 +972,8 @@ stays free of network code.
   (`PAGE_SIZE_OUT_OF_RANGE`). PDF/A-4 sets none of these limits. From PDF/A-2 on, a DeviceN
   colour space in use needs a `/Colorants` entry for each of its spot colourants
   (`DEVICEN_COLORANT_MISSING`), and Separation spaces of one name must share their alternate space
-  and tint transform (`SEPARATION_INCONSISTENT`). A stream past the
+  and tint transform (`SEPARATION_INCONSISTENT`). An operator PDF does not define, in anything the
+  pages draw, is reported in every part (`UNDEFINED_OPERATOR`), between `BX` and `EX` too. A stream past the
   decoding limits (1 GiB for a stream; for a call 1 GiB and 2,048 bytes for each byte of the file)
   is not read, and the report then carries `STREAM_NOT_DECODED` and is not conformant, as nothing
   in that stream was checked; `ValidatePDFUA` does the same with `UA_STREAM_NOT_DECODED`.

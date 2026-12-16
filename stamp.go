@@ -12,7 +12,7 @@ import (
 )
 
 // Stamp is content overlaid on (or behind) a page: a TextStamp, an ImageStamp,
-// or a PageNumberStamp. Apply it with (*Page).AddStamp or (*Document).AddStamp.
+// a PageNumberStamp, a PdfPageStamp or a FormStamp. Apply it with (*Page).AddStamp or (*Document).AddStamp.
 // Mirrors Aspose.PDF for .NET's Aspose.Pdf.Stamp class hierarchy.
 //
 // Every stamp shares the placement and appearance fields of stampBase
@@ -23,6 +23,9 @@ type Stamp interface {
 	// applyToPage draws the stamp onto p. Unexported so only this package's
 	// stamp types satisfy the interface.
 	applyToPage(p *Page) error
+	// checkValues rejects numbers that cannot be drawn with. Every stamp has
+	// it from stampBase.
+	checkValues() error
 }
 
 // stampBase holds the placement and appearance common to every stamp. Its
@@ -40,13 +43,26 @@ type stampBase struct {
 	// Opacity in [0,1]; 1 = fully opaque. The zero value is treated as 1, so a
 	// stamp built with a struct literal is still visible. Mirrors Aspose Opacity.
 	Opacity float64
-	// RotateAngle rotates the content counter-clockwise about the lower-left
-	// corner of Rect, in degrees. Mirrors Aspose RotateAngle.
+	// RotateAngle rotates the content counter-clockwise about the centre of
+	// Rect, in degrees. Mirrors Aspose RotateAngle.
 	RotateAngle float64
 	// Background, when true, draws the stamp behind existing page content
 	// (a watermark). When false (default) it draws on top. Mirrors Aspose
 	// Stamp.Background.
 	Background bool
+}
+
+// checkValues reports a placement, angle or opacity that is NaN or infinite.
+// Such an angle reached the content stream as "NaN NaN NaN NaN NaN NaN cm",
+// and a NaN opacity was taken for 1 (GitHub issue #37).
+func (b *stampBase) checkValues() error {
+	if err := checkFinite("add stamp", "Rect coordinates", b.Rect.LLX, b.Rect.LLY, b.Rect.URX, b.Rect.URY); err != nil {
+		return err
+	}
+	if err := checkFinite("add stamp", "RotateAngle", b.RotateAngle); err != nil {
+		return err
+	}
+	return checkFinite("add stamp", "Opacity", b.Opacity)
 }
 
 func (b *stampBase) opacity() float64 {
@@ -199,7 +215,7 @@ func (s *ImageStamp) applyToPage(p *Page) error {
 }
 
 // drawImageStamp places image data into rect, rotated CCW by rotateDeg about
-// rect's lower-left corner, at the given opacity, in front of (or behind) the
+// rect's centre, at the given opacity, in front of (or behind) the
 // existing page content.
 func (p *Page) drawImageStamp(data []byte, rect Rectangle, rotateDeg, opacity float64, behind bool) error {
 	if len(data) == 0 {
@@ -274,6 +290,9 @@ func (p *Page) AddStamp(s Stamp) error {
 	if err := p.checkCanvasNotFrozen(); err != nil {
 		return err
 	}
+	if err := s.checkValues(); err != nil {
+		return err
+	}
 	return s.applyToPage(p)
 }
 
@@ -287,6 +306,9 @@ func (d *Document) AddStamp(s Stamp, pageNums ...int) error {
 	indices, err := resolvePageIndices(len(d.pages), pageNums)
 	if err != nil {
 		return fmt.Errorf("add stamp: %w", err)
+	}
+	if err := s.checkValues(); err != nil {
+		return err
 	}
 	for _, i := range indices {
 		page := &Page{doc: d, index: i}
