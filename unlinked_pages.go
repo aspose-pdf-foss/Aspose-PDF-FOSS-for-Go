@@ -71,6 +71,9 @@ func (d *Document) dropAnnotation(num int) {
 			gone.keys[key] = true
 		}
 	}
+	if dict, ok := obj.Value.(pdfDict); ok && dict["/AP"] != nil {
+		d.unlinkedAnnots = append(d.unlinkedAnnots, takenOut{dict, d.nextID})
+	}
 	d.unlink(obj.Value)
 	delete(d.objects, num)
 }

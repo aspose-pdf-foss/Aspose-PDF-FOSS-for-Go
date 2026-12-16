@@ -104,7 +104,9 @@ func (d *Document) DeletePage(n int) error {
 // would leave an unusable zero-page document).
 //
 // A removed page is not saved, and neither is what only it used: its
-// content, its annotations, the images and fonts of no other page. A
+// content, its annotations, the images and fonts of no other page. Where
+// pages share a resources dictionary, what it lists and no page that stays
+// draws leaves it when the document is saved, fonts aside. A
 // bookmark, a link or a named destination that pointed at it is left
 // pointing at nothing. A form field shown only on removed pages leaves the
 // form with them, value included; one with widgets on other pages keeps
@@ -143,7 +145,8 @@ func (d *Document) DeletePages(pageNums ...int) error {
 	return nil
 }
 
-// Split returns each page of the document as a separate *Document.
+// Split returns each page of the document as a separate *Document, with what
+// the page draws: what its resources list for other pages is left out.
 //
 // Example:
 //
@@ -168,12 +171,16 @@ func (d *Document) Split() ([]*Document, error) {
 			version:    d.version,
 			versionSet: d.versionSet,
 		}).ownStreams(0)
+		if !d.holdsOnly(d.pages[i : i+1]) {
+			result[i].dropListedForOthers()
+		}
 	}
 	return result, nil
 }
 
 // Extract returns a new Document containing only the pages in the specified ranges.
 // Ranges are 1-based and inclusive. Pages appear in the order the ranges are listed.
+// What the resources of the pages list for pages left behind is left out.
 //
 // Example:
 //
@@ -207,11 +214,48 @@ func (d *Document) Extract(ranges ...PageRange) (*Document, error) {
 	for i, p := range selected {
 		clonedPages[i] = merged[p.Num]
 	}
-	return (&Document{
+	out := (&Document{
 		objects:    merged,
 		pages:      clonedPages,
 		nextID:     maxObjectID(merged) + 1,
 		version:    d.version,
 		versionSet: d.versionSet,
-	}).ownStreams(0), nil
+	}).ownStreams(0)
+	if !d.holdsOnly(selected) {
+		out.dropListedForOthers()
+	}
+	return out, nil
+}
+
+// holdsOnly reports whether pages are all the pages the document has, none
+// having been deleted since the last save: a resources dictionary then lists
+// nothing for another page.
+func (d *Document) holdsOnly(pages []*pdfObject) bool {
+	if d.tookOut() {
+		return false
+	}
+	taken := make(map[*pdfObject]bool, len(pages))
+	for _, p := range pages {
+		taken[p] = true
+	}
+	for _, p := range d.pages {
+		if !taken[p] {
+			return false
+		}
+	}
+	return true
+}
+
+// dropListedForOthers takes out of a document just made of some pages of
+// another what their resources list and they do not draw: one dictionary may
+// serve many pages, and lists for each what the others draw.
+func (d *Document) dropListedForOthers() {
+	for _, p := range d.pages {
+		if dict, ok := p.Value.(pdfDict); ok {
+			d.unlinkedPages = append(d.unlinkedPages, takenOut{dict, d.nextID})
+		}
+	}
+	if d.dropUndrawn(d.reachableIDs(false)) {
+		d.dropUnlinked()
+	}
 }

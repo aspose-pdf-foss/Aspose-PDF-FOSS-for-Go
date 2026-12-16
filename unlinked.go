@@ -31,14 +31,16 @@ import (
 // the next save.
 func (d *Document) unlink(values ...pdfValue) {
 	for _, v := range values {
-		d.unlinkValue(v, 0)
+		d.unlinkBelow(v, d.nextID, 0)
 	}
 }
 
 // unlinkDepth bounds the nesting of a value written in place.
 const unlinkDepth = 64
 
-func (d *Document) unlinkValue(v pdfValue, depth int) {
+// unlinkBelow is unlink of a value taken out when the document's next object
+// was to have the number limit.
+func (d *Document) unlinkBelow(v pdfValue, limit, depth int) {
 	if depth > unlinkDepth {
 		return
 	}
@@ -47,17 +49,17 @@ func (d *Document) unlinkValue(v pdfValue, depth int) {
 		if d.unlinked == nil {
 			d.unlinked = map[int]int{}
 		}
-		d.unlinked[val.Num] = d.nextID
+		d.unlinked[val.Num] = max(limit, d.unlinked[val.Num])
 	case pdfDict:
 		for _, dv := range val {
-			d.unlinkValue(dv, depth+1)
+			d.unlinkBelow(dv, limit, depth+1)
 		}
 	case pdfArray:
 		for _, av := range val {
-			d.unlinkValue(av, depth+1)
+			d.unlinkBelow(av, limit, depth+1)
 		}
 	case *pdfStream:
-		d.unlinkValue(val.Dict, depth+1)
+		d.unlinkBelow(val.Dict, limit, depth+1)
 	}
 }
 
@@ -77,6 +79,7 @@ func (d *Document) unlinkPage(page *pdfObject) {
 		d.unlink(page.Value)
 		return
 	}
+	d.unlinkedPages = append(d.unlinkedPages, takenOut{dict, d.nextID})
 	// Not /Parent: it names the page-tree node of the file, which is not
 	// among the objects, and whose number a new object may have taken.
 	for k, v := range dict {
@@ -177,14 +180,27 @@ func (d *Document) unlinkRebuilt() {
 	}
 }
 
+// tookOut reports whether a call has taken something out of the document that
+// dropUnlinked has not dropped yet.
+func (d *Document) tookOut() bool {
+	return len(d.unlinked)+len(d.unlinkedPages)+len(d.unlinkedAnnots) > 0
+}
+
 // dropUnlinked deletes the objects that only what calls have taken out of
 // the document (unlink) still used. It returns how many.
 func (d *Document) dropUnlinked() int {
 	d.dropGoneFields()
 	d.pruneStructure()
 	d.unlinkRebuilt()
-	if len(d.unlinked) == 0 {
+	if !d.tookOut() {
 		return 0
+	}
+	// A font loaded in this session that only a removed page drew with goes
+	// too, with the characters recorded for it; the next text drawn with it
+	// embeds it again. One not used yet is not reached from what was removed.
+	live := d.reachableIDs(false)
+	if d.dropUndrawn(live) {
+		live = d.reachableIDs(false)
 	}
 	pending := d.unlinked
 	d.unlinked = nil
@@ -201,10 +217,6 @@ func (d *Document) dropUnlinked() int {
 		}
 		return nums[i] < nums[j]
 	})
-	// A font loaded in this session that only a removed page drew with goes
-	// too, with the characters recorded for it; the next text drawn with it
-	// embeds it again. One not used yet is not reached from what was removed.
-	live := d.reachableIDs(false)
 	dead := map[int]bool{}
 	for _, num := range nums {
 		d.markUnlinked(pdfRef{Num: num}, pending[num], live, dead)

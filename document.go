@@ -111,6 +111,10 @@ type Document struct {
 	// each object named by a removed value, and the next object number at
 	// the time. See unlinked.go.
 	unlinked map[int]int
+	// unlinkedPages and unlinkedAnnots are the pages and annotations deleted
+	// since then: what they drew may be listed for other pages too. See
+	// dropUndrawn.
+	unlinkedPages, unlinkedAnnots []takenOut
 	// gone is what the pages deleted since the structure tree was last
 	// pruned had that the tree may name. See unlinked_pages.go.
 	gone *pagesGone
@@ -698,6 +702,9 @@ func (d *Document) removeUnused(keepSessionFonts bool) int {
 	d.dropGoneFields()
 	d.pruneStructure()
 	d.unlinkRebuilt()
+	if d.tookOut() {
+		d.dropUndrawn(d.reachableIDs(false))
+	}
 	reachable := d.reachableIDs(keepSessionFonts)
 	// Everything not in use goes, what calls have taken out included.
 	d.unlinked = nil
