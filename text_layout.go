@@ -132,8 +132,9 @@ func groupFragmentsIntoLines(frags []textFragment) []TextLine {
 		return lines
 	}
 
-	// Sort by Y descending (top first), then X ascending (left first).
-	sort.Slice(frags, func(i, j int) bool {
+	// Sort by Y descending (top first), then X ascending (left first). What
+	// starts at one point stays in the order it was drawn.
+	sort.SliceStable(frags, func(i, j int) bool {
 		if math.Abs(frags[i].y-frags[j].y) > 0.5 {
 			return frags[i].y > frags[j].y
 		}
@@ -363,7 +364,7 @@ func fragmentGap(prevEndX, prevEndY, prevRot, x, y, rot float64) float64 {
 
 // assembleLine builds a TextLine from fragments on the same line.
 func assembleLine(frags []textFragment) TextLine {
-	sort.Slice(frags, func(i, j int) bool {
+	sort.SliceStable(frags, func(i, j int) bool {
 		return frags[i].x < frags[j].x
 	})
 	return lineFromOrdered(frags)

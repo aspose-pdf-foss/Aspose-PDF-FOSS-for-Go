@@ -1453,8 +1453,7 @@ func (d *Document) isStandardFontResource(val pdfValue, pdfFontName string) bool
 	if !ok {
 		return false
 	}
-	bf, ok := dict["/BaseFont"].(pdfName)
-	return ok && string(bf) == pdfFontName && d.standardFontEncodingMatches(dict, pdfFontName)
+	return fontBaseName(d.objects, dict) == pdfFontName && d.standardFontEncodingMatches(dict, pdfFontName)
 }
 
 // nextFontName returns the next available font resource name.

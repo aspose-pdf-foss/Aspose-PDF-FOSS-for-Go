@@ -95,7 +95,7 @@ func (fs *htmlFontSet) collectFromResources(res pdfDict, m map[string]*htmlFont,
 			if !ok {
 				continue
 			}
-			key := cleanFontName(dictGetName(fd, "/BaseFont"))
+			key := cleanFontName(fontBaseName(objects, fd))
 			if key == "" {
 				continue
 			}

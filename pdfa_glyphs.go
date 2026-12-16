@@ -118,7 +118,7 @@ func fontDescriptorOf(objects map[int]*pdfObject, font pdfDict) (descriptor, cid
 // newGlyphFont resolves a font for the walk.
 func newGlyphFont(objects map[int]*pdfObject, num int, dict pdfDict) *glyphFont {
 	gf := &glyphFont{num: num, dict: dict, fi: resolveFont(objects, dict), seen: map[uint32]bool{}, seenTr3: map[uint32]bool{}}
-	gf.name = dictGetName(dict, "/BaseFont")
+	gf.name = fontBaseName(objects, dict)
 	if gf.name == "" {
 		gf.name = fmt.Sprintf("object %d", num)
 	}
@@ -130,7 +130,7 @@ func newGlyphFont(objects map[int]*pdfObject, num int, dict pdfDict) *glyphFont 
 	case pdfName:
 		gf.winAnsi = e == "/WinAnsiEncoding"
 	case pdfDict:
-		gf.winAnsi = dictGetName(e, "/BaseEncoding") == "/WinAnsiEncoding"
+		gf.winAnsi = dictGetName(resolvedEntries(objects, e), "/BaseEncoding") == "/WinAnsiEncoding"
 	}
 	if dictGetName(dict, "/Subtype") == "/Type3" {
 		return gf
@@ -216,7 +216,7 @@ func (gf *glyphFont) dictWidth(objects map[int]*pdfObject, code uint32) (float64
 		return gf.fi.defaultW, true
 	}
 	if arr, ok := resolveRefToArray(objects, gf.dict["/Widths"]); ok {
-		if i := int(code) - dictGetInt(gf.dict, "/FirstChar"); i >= 0 && i < len(arr) {
+		if i := int(code) - resolvedInt(objects, gf.dict, "/FirstChar"); i >= 0 && i < len(arr) {
 			return operandFloat(resolveRef(objects, arr[i])), true
 		}
 	}
@@ -522,6 +522,7 @@ func (d *Document) cmapSystemInfo(font pdfDict) (registry, ordering string, supp
 			return "", "", 0, false
 		}
 		if info, isDict := resolveRefToDict(d.objects, v.Dict["/CIDSystemInfo"]); isDict {
+			info = resolvedEntries(d.objects, info)
 			reg, r := info["/Registry"].(string)
 			ord, o := info["/Ordering"].(string)
 			return reg, ord, dictGetInt(info, "/Supplement"), r && o
@@ -562,12 +563,12 @@ func (d *Document) fontDictIssues(part int) []fontIssue {
 			continue
 		}
 		if font, ok := obj.Value.(pdfDict); ok && dictGetName(font, "/Type") != "/Font" {
-			out = append(out, fontIssue{"FONT_NO_TYPE", fmt.Sprintf("font %s (object %d) has no /Type /Font", dictGetName(font, "/BaseFont"), id)})
+			out = append(out, fontIssue{"FONT_NO_TYPE", fmt.Sprintf("font %s (object %d) has no /Type /Font", fontBaseName(d.objects, font), id)})
 		}
 	}
 	fonts, cids := d.compositeFontsInUse()
 	for i, font := range fonts {
-		name := dictGetName(font, "/BaseFont")
+		name := fontBaseName(d.objects, font)
 		enc, isName := resolveRef(d.objects, font["/Encoding"]).(pdfName)
 		if part == 1 && isName && enc != "/Identity-H" && enc != "/Identity-V" {
 			out = append(out, fontIssue{"CMAP_NOT_EMBEDDED", fmt.Sprintf("font %s uses the CMap %s, which is not embedded; PDF/A-1 requires every CMap but Identity to be", name, enc)})
@@ -577,6 +578,7 @@ func (d *Document) fontDictIssues(part int) []fontIssue {
 			continue
 		}
 		info, _ := resolveRefToDict(d.objects, cids[i]["/CIDSystemInfo"])
+		info = resolvedEntries(d.objects, info)
 		fReg, _ := info["/Registry"].(string)
 		fOrd, _ := info["/Ordering"].(string)
 		if fReg != reg || fOrd != ord || (part > 1 && dictGetInt(info, "/Supplement") > sup) {
@@ -600,7 +602,7 @@ func (d *Document) fontDictIssues(part int) []fontIssue {
 func (d *Document) simpleFontIssues(font pdfDict, part int) []fontIssue {
 	var out []fontIssue
 	descriptor, _ := resolveRefToDict(d.objects, font["/FontDescriptor"])
-	name := dictGetName(font, "/BaseFont")
+	name := fontBaseName(d.objects, font)
 	switch dictGetName(font, "/Subtype") {
 	case "/Type1", "/MMType1":
 		if part == 4 || !reSubsetName.MatchString(strings.TrimPrefix(name, "/")) {
@@ -653,7 +655,7 @@ func (d *Document) plainTrueTypeEncoding(font pdfDict) bool {
 		return base(string(v))
 	case pdfDict:
 		_, diff := v["/Differences"]
-		return !diff && base(dictGetName(v, "/BaseEncoding"))
+		return !diff && base(dictGetName(resolvedEntries(d.objects, v), "/BaseEncoding"))
 	}
 	return false
 }
@@ -720,7 +722,7 @@ func (d *Document) fixFontDicts(part int) {
 			continue
 		}
 		descriptor, ok := resolveRefToDict(d.objects, font["/FontDescriptor"])
-		if !ok || !reSubsetName.MatchString(strings.TrimPrefix(dictGetName(font, "/BaseFont"), "/")) {
+		if !ok || !reSubsetName.MatchString(strings.TrimPrefix(fontBaseName(d.objects, font), "/")) {
 			continue
 		}
 		_, has := descriptor["/CharSet"]
@@ -738,6 +740,7 @@ func (d *Document) fixFontDicts(part int) {
 			continue
 		}
 		info, _ := resolveRefToDict(d.objects, cids[i]["/CIDSystemInfo"])
+		info = resolvedEntries(d.objects, info)
 		if info["/Registry"] == reg && info["/Ordering"] == ord && dictGetInt(info, "/Supplement") > sup {
 			// A font of a later supplement holds every CID of the earlier one.
 			cids[i]["/CIDSystemInfo"] = pdfDict{"/Registry": reg, "/Ordering": ord, "/Supplement": sup}
@@ -1096,12 +1099,12 @@ func (d *Document) pdfaCheckLimits(format PDFAFormat, r *PDFAValidationReport) {
 		if !ok {
 			continue
 		}
-		if n := dictGetName(font, "/BaseFont"); badName == "" && !utf8.ValidString(n) {
+		if n := fontBaseName(d.objects, font); badName == "" && !utf8.ValidString(n) {
 			badName = n
 		}
 		if cmap, ok := resolveRef(d.objects, font["/Encoding"]).(*pdfStream); ok && dictGetName(font, "/Subtype") == "/Type0" {
 			if cm := memoized(cmap, "cidcmap", parseEmbeddedCIDCMap); cm != nil && cm.maxCID > maxCID {
-				maxCID, cidFont = cm.maxCID, dictGetName(font, "/BaseFont")
+				maxCID, cidFont = cm.maxCID, fontBaseName(d.objects, font)
 			}
 		}
 	}

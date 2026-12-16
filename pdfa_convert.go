@@ -266,7 +266,7 @@ func (d *Document) buildEmbeddedSimpleFont(orig pdfDict, fi fontInfo, f *ttfFont
 			if _, hasBase := enc["/BaseEncoding"]; hasBase {
 				out["/Encoding"] = enc
 			} else {
-				out["/Encoding"] = fullDifferencesEncoding(enc, fi)
+				out["/Encoding"] = fullDifferencesEncoding(resolvedEntries(d.objects, enc), fi)
 			}
 		} else {
 			// No /Encoding means the font's own, StandardEncoding for these: 0xAE

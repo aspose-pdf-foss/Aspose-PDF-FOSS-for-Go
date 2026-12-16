@@ -274,7 +274,7 @@ func (d *Document) pdfaCheckFonts(r *PDFAValidationReport) {
 			continue // checked via the parent Type0 font
 		}
 		if !pdfaFontEmbedded(d.objects, dict) {
-			name := dictGetName(dict, "/BaseFont")
+			name := fontBaseName(d.objects, dict)
 			if name == "" {
 				name = fmt.Sprintf("object %d", obj.Num)
 			}
