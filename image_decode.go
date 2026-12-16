@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"image"
 	"image/color"
-	"image/jpeg"
 	"image/png"
 )
 
@@ -200,7 +199,7 @@ func cmykToRGB(pixels []byte, pixelCount int) []byte {
 
 // decodeJPEGToPixels decodes JPEG bytes to raw RGB pixel data.
 func decodeJPEGToPixels(data []byte) (pixels []byte, width, height int, err error) {
-	img, err := jpeg.Decode(bytes.NewReader(data))
+	img, err := decodeJPEG(data)
 	if err != nil {
 		return nil, 0, 0, err
 	}

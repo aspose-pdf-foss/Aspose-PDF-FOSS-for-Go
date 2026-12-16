@@ -55,6 +55,7 @@ type jpxPrecinct struct {
 	inclusionTree                  *jpxInclusionTree
 	zeroBitPlanesTree              *jpxTagTree
 	hasTrees                       bool
+	codeblocks                     []*jpxCodeblock
 }
 
 type jpxPacket struct {
@@ -136,7 +137,7 @@ func jpxBuildPrecincts(res *jpxResolution, d jpxBlocksDim) {
 
 func floorDivI(a, b int) int { return int(math.Floor(float64(a) / float64(b))) }
 
-func jpxBuildCodeblocks(sb *jpxSubband, d jpxBlocksDim) {
+func jpxBuildCodeblocks(work *codecWork, sb *jpxSubband, d jpxBlocksDim) {
 	xcb_, ycb_ := d.xcb_, d.ycb_
 	cbW := 1 << uint(xcb_)
 	cbH := 1 << uint(ycb_)
@@ -145,6 +146,10 @@ func jpxBuildCodeblocks(sb *jpxSubband, d jpxBlocksDim) {
 	cbx1 := (sb.tbx1 + cbW - 1) >> uint(xcb_)
 	cby1 := (sb.tby1 + cbH - 1) >> uint(ycb_)
 	pp := sb.resolution.precinct
+	work.need(jpxWorkBand, 1)
+	if cbx1 > cbx0 && cby1 > cby0 {
+		work.need((cbx1-cbx0)*(cby1-cby0), jpxWorkCodeblock)
+	}
 	sb.precincts = map[int]*jpxPrecinct{}
 	sb.cbWidthLog2, sb.cbHeightLog2 = xcb_, ycb_
 	for j := cby0; j < cby1; j++ {
@@ -186,6 +191,7 @@ func jpxBuildCodeblocks(sb *jpxSubband, d jpxBlocksDim) {
 				sb.precincts[precinctNumber] = pr
 			}
 			cb.precinct = pr
+			pr.codeblocks = append(pr.codeblocks, cb)
 		}
 	}
 }
@@ -208,7 +214,7 @@ func jpxBuildPackets(ctx *jpxContext) {
 			jpxBuildPrecincts(res, d)
 			if r == 0 {
 				sb := &jpxSubband{typ: "LL", tbx0: res.trx0, tby0: res.try0, tbx1: res.trx1, tby1: res.try1, resolution: res}
-				jpxBuildCodeblocks(sb, d)
+				jpxBuildCodeblocks(ctx.work, sb, d)
 				res.subbands = []*jpxSubband{sb}
 			} else {
 				bscale := float64(int(1) << uint(NL-r+1))
@@ -221,7 +227,7 @@ func jpxBuildPackets(ctx *jpxContext) {
 						tby1:       int(math.Ceil(float64(comp.tcy1)/bscale - oy)),
 						resolution: res,
 					}
-					jpxBuildCodeblocks(sb, d)
+					jpxBuildCodeblocks(ctx.work, sb, d)
 					return sb
 				}
 				res.subbands = []*jpxSubband{mk("HL", 0.5, 0), mk("LH", 0, 0.5), mk("HH", 0.5, 0.5)}
@@ -232,15 +238,15 @@ func jpxBuildPackets(ctx *jpxContext) {
 	tile.packets = newJPXPacketIterator(ctx)
 }
 
-func jpxCreatePacket(res *jpxResolution, precinctNumber, layerNumber int) *jpxPacket {
+func jpxCreatePacket(work *codecWork, res *jpxResolution, precinctNumber, layerNumber int) *jpxPacket {
 	var cbs []*jpxCodeblock
 	for _, sb := range res.subbands {
-		for _, cb := range sb.codeblocks {
-			if cb.precinctNumber == precinctNumber {
-				cbs = append(cbs, cb)
-			}
+		if pr := sb.precincts[precinctNumber]; pr != nil {
+			work.need(len(pr.codeblocks), 1)
+			cbs = append(cbs, pr.codeblocks...)
 		}
 	}
+	work.need(jpxWorkPacket, 1)
 	return &jpxPacket{layerNumber: layerNumber, codeblocks: cbs}
 }
 
@@ -271,13 +277,14 @@ func newJPXPacketIterator(ctx *jpxContext) *jpxPacketIterator {
 			for ; l < layers; l++ {
 				for ; r <= maxLevels; r++ {
 					for ; i < ncomp; i++ {
+						ctx.work.need(1, 1)
 						comp := tile.components[i]
 						if r > comp.coding.decompositionLevelsCount {
 							continue
 						}
 						res := comp.resolutions[r]
 						if k < res.precinct.numprecincts {
-							p := jpxCreatePacket(res, k, l)
+							p := jpxCreatePacket(ctx.work, res, k, l)
 							k++
 							return p
 						}
@@ -295,13 +302,14 @@ func newJPXPacketIterator(ctx *jpxContext) *jpxPacketIterator {
 			for ; r <= maxLevels; r++ {
 				for ; l < layers; l++ {
 					for ; i < ncomp; i++ {
+						ctx.work.need(1, 1)
 						comp := tile.components[i]
 						if r > comp.coding.decompositionLevelsCount {
 							continue
 						}
 						res := comp.resolutions[r]
 						if k < res.precinct.numprecincts {
-							p := jpxCreatePacket(res, k, l)
+							p := jpxCreatePacket(ctx.work, res, k, l)
 							k++
 							return p
 						}
@@ -319,13 +327,14 @@ func newJPXPacketIterator(ctx *jpxContext) *jpxPacketIterator {
 			for ; l < layers; l++ {
 				for ; r <= maxLevels; r++ {
 					for ; i < ncomp; i++ {
+						ctx.work.need(1, 1)
 						comp := tile.components[i]
 						if r > comp.coding.decompositionLevelsCount {
 							continue
 						}
 						res := comp.resolutions[r]
 						if k < res.precinct.numprecincts {
-							p := jpxCreatePacket(res, k, l)
+							p := jpxCreatePacket(ctx.work, res, k, l)
 							k++
 							return p
 						}

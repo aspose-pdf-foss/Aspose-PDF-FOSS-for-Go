@@ -69,6 +69,8 @@ type jpxContext struct {
 	tiles       []*jpxTile
 	currentTile *jpxTile
 	mainHeader  bool
+	stream      *pdfStream // whose document's calls the work is taken from, or nil
+	work        *codecWork
 }
 
 type jpxTile struct {
@@ -106,16 +108,31 @@ var jpxErr = fmt.Errorf("jpx: unsupported codestream feature")
 // jpxDecode decodes a /JPXDecode stream into interleaved 8-bit samples, the
 // component count and the size of the image: always w*h*comps samples.
 func jpxDecode(data []byte) (pixels []byte, comps int, w int, h int, err error) {
+	return jpxDecodeStream(nil, data)
+}
+
+// jpxDecodeStream is jpxDecode for data of the stream s: within a call that
+// reads content, what it takes is charged to the call (jpx_work.go).
+func jpxDecodeStream(s *pdfStream, data []byte) (pixels []byte, comps int, w int, h int, err error) {
+	ctx := &jpxContext{stream: s}
 	defer func() {
-		if r := recover(); r != nil {
+		r := recover()
+		ctx.work.settle(s)
+		switch {
+		case ctx.work.spent():
+			err = ctx.work.err()
+		case r != nil:
 			err = fmt.Errorf("jpx: decode panic: %v", r)
+		}
+		if err != nil {
+			pixels, comps, w, h = nil, 0, 0, 0
 		}
 	}()
 	cs := jpxParseBoxes(data)
 	if cs == nil {
 		return nil, 0, 0, 0, fmt.Errorf("jpx: no codestream")
 	}
-	out, e := jpxParseCodestream(cs)
+	out, e := jpxParseCodestream(ctx, cs)
 	if e != nil {
 		return nil, 0, 0, 0, e
 	}
@@ -170,8 +187,7 @@ func ru32(b []byte, p int) int { return int(int32(binary.BigEndian.Uint32(b[p:])
 
 // jpxParseCodestream walks the codestream markers, builds the context, decodes
 // the tile packets and returns the colour-transformed result.
-func jpxParseCodestream(data []byte) (*jpxImageOut, error) {
-	ctx := &jpxContext{}
+func jpxParseCodestream(ctx *jpxContext, data []byte) (*jpxImageOut, error) {
 	pos := 0
 	end := len(data)
 	for pos+1 < end {
@@ -199,6 +215,7 @@ func jpxParseCodestream(data []byte) (*jpxImageOut, error) {
 				return nil, err
 			}
 			ctx.SIZ = siz
+			ctx.work = codecWorkFor(ctx.stream, jpxWorkLimit(siz.samples(), len(data)))
 			j := pos + 38
 			for i := 0; i < siz.Csiz; i++ {
 				c := &jpxComp{
@@ -237,6 +254,9 @@ func jpxParseCodestream(data []byte) (*jpxImageOut, error) {
 			} else {
 				cqcc = ru16(data, j)
 				j += 2
+			}
+			if cqcc >= ctx.SIZ.Csiz {
+				break // of no component; a tile would copy a list this long
 			}
 			q := jpxReadQuant(data, j, pos+length)
 			if ctx.mainHeader {
@@ -277,6 +297,7 @@ func jpxParseCodestream(data []byte) (*jpxImageOut, error) {
 				t.dataEnd = psot + pos - 2
 			}
 			ctx.mainHeader = false
+			ctx.work.need(jpxWorkTilePart+8*len(ctx.QCC), 1)
 			if t.partIndex == 0 {
 				ctx.tiles[t.index].COD = ctx.COD
 				ctx.tiles[t.index].COC = append([]*jpxCOD(nil), ctx.COC...)
@@ -334,6 +355,10 @@ func (siz *jpxSIZ) check() error {
 		return fmt.Errorf("jpx: %dx%d tiles", siz.tilesWide(), siz.tilesHigh())
 	}
 	return nil
+}
+
+func (siz *jpxSIZ) samples() int {
+	return (siz.Xsiz - siz.XOsiz) * (siz.Ysiz - siz.YOsiz) * siz.Csiz
 }
 
 func (siz *jpxSIZ) tilesWide() int { return (siz.Xsiz-siz.XTOsiz-1)/siz.XTsiz + 1 }
@@ -436,6 +461,16 @@ func jpxReadCOD(data []byte, j, end int) (*jpxCOD, error) {
 			ps := int(data[j])
 			j++
 			cod.precinctsSizes = append(cod.precinctsSizes, jpxPP{PPx: ps & 0xf, PPy: ps >> 4})
+		}
+	}
+	// The limits of the standard (A.6.1, B.6, B.7): code-blocks of 4,096 samples
+	// and no side under 4, and above the lowest level precincts that halve.
+	if cod.decompositionLevelsCount > 32 || cod.xcb+cod.ycb > 12 {
+		return nil, fmt.Errorf("jpx: %d levels, code-blocks of 2^%d by 2^%d", cod.decompositionLevelsCount, cod.xcb, cod.ycb)
+	}
+	for r, pp := range cod.precinctsSizes {
+		if r > 0 && (pp.PPx == 0 || pp.PPy == 0) {
+			return nil, fmt.Errorf("jpx: precincts of one sample at level %d", r)
 		}
 	}
 	if cod.bypass || cod.termEachPass || cod.vertStripe || cod.predictableTerm {

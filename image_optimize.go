@@ -198,7 +198,7 @@ func optimizeImage(info *ImageInfo, opts OptimizeImageOptions, quality int) bool
 	// Decode pixels.
 	var img image.Image
 	if isJPEG {
-		decoded, err := jpeg.Decode(bytes.NewReader(stream.Data))
+		decoded, err := decodeJPEG(stream.Data)
 		if err != nil {
 			return false // skip corrupt
 		}

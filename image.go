@@ -277,7 +277,7 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		if err != nil {
 			return nil, err
 		}
-		pixels, comps, w, h, err := jpxDecode(jpxData)
+		pixels, comps, w, h, err := jpxDecodeStream(stream, jpxData)
 		if err != nil {
 			return nil, err
 		}

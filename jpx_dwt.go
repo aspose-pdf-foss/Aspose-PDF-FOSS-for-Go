@@ -13,7 +13,7 @@ import (
 
 // jpxCopyCoefficients decodes every code-block of a subband (tier-1) and writes
 // its dequantized coefficients into the resolution-level coefficient grid.
-func jpxCopyCoefficients(coefficients []float32, levelWidth, levelHeight int, sb *jpxSubband, delta float64, mb int, reversible, segmentationSymbolUsed, resetContextProbabilities bool) {
+func jpxCopyCoefficients(work *codecWork, coefficients []float32, levelWidth, levelHeight int, sb *jpxSubband, delta float64, mb int, reversible, segmentationSymbolUsed, resetContextProbabilities bool) {
 	x0 := sb.tbx0
 	y0 := sb.tby0
 	width := sb.tbx1 - sb.tbx0
@@ -35,7 +35,6 @@ func jpxCopyCoefficients(coefficients []float32, levelWidth, levelHeight int, sb
 		if blockWidth == 0 || blockHeight == 0 || len(cb.data) == 0 {
 			continue
 		}
-		bm := newJPXBitModel(blockWidth, blockHeight, cb.subbandType, cb.zeroBitPlanes)
 		currentCodingpassType := 2
 		totalLength := 0
 		codingpasses := 0
@@ -43,6 +42,8 @@ func jpxCopyCoefficients(coefficients []float32, levelWidth, levelHeight int, sb
 			totalLength += ch.end - ch.start
 			codingpasses += ch.codingpasses
 		}
+		work.need(jpxWorkModelState+codingpasses, blockWidth*blockHeight)
+		bm := newJPXBitModel(blockWidth, blockHeight, cb.subbandType, cb.zeroBitPlanes)
 		encoded := make([]byte, totalLength)
 		pos := 0
 		for _, ch := range cb.data {
@@ -124,6 +125,8 @@ func jpxTransformTile(ctx *jpxContext, tile *jpxTile, c int) *jpxSubbandCoeffs {
 	reversible := cod.reversibleTransformation
 	precision := ctx.components[c].precision
 
+	ctx.work.need(comp.width*comp.height, jpxWorkSample)
+
 	var subbandCoefficients []*jpxSubbandCoeffs
 	b := 0
 	for i := 0; i <= NL; i++ {
@@ -152,7 +155,7 @@ func jpxTransformTile(ctx *jpxContext, tile *jpxTile, c int) *jpxSubbandCoeffs {
 				delta = math.Pow(2, float64(precision+gainLog2-epsilon)) * (1 + float64(mu)/2048)
 			}
 			mb := q.guardBits + epsilon - 1
-			jpxCopyCoefficients(coeffs, width, height, sb, delta, mb, reversible, cod.segmentationSymbolUsed, cod.resetContextProbabilities)
+			jpxCopyCoefficients(ctx.work, coeffs, width, height, sb, delta, mb, reversible, cod.segmentationSymbolUsed, cod.resetContextProbabilities)
 		}
 		subbandCoefficients = append(subbandCoefficients, &jpxSubbandCoeffs{x0: res.trx0, y0: res.try0, width: width, height: height, items: coeffs})
 	}
@@ -178,6 +181,7 @@ func jpxTransformComponents(ctx *jpxContext) (*jpxImageOut, error) {
 			continue
 		}
 		if out == nil {
+			ctx.work.need(siz.samples(), 1)
 			out = make([]byte, width*height*ncomp)
 		}
 		planes := jpxTileSamples(ctx, tile)

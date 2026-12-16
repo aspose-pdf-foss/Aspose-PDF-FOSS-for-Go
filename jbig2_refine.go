@@ -27,7 +27,7 @@ var refinementTemplates = [2]jbig2RefTemplate{
 // decodeRefinement decodes a width×height bitmap refined from referenceBitmap
 // (offset by offsetX/offsetY), using refinement template templateIndex with the
 // adaptive pixels at (template 0 uses at[0] for coding and at[1] for reference).
-func decodeRefinement(wk *jbig2Work, width, height, templateIndex int, referenceBitmap jbig2Bitmap, offsetX, offsetY int, at []jbig2Point, dec *mqDecoder, cx []byte) jbig2Bitmap {
+func decodeRefinement(wk *codecWork, width, height, templateIndex int, referenceBitmap jbig2Bitmap, offsetX, offsetY int, at []jbig2Point, dec *mqDecoder, cx []byte) jbig2Bitmap {
 	bitmap := wk.bitmap(width, height)
 	if len(bitmap) != height {
 		return bitmap // size rejected (degenerate or too large)

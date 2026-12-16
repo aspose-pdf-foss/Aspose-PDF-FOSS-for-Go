@@ -3,7 +3,6 @@
 package asposepdf
 
 import (
-	"bytes"
 	"image"
 )
 
@@ -78,7 +77,7 @@ func (info *ImageInfo) samples() *image.NRGBA {
 	}
 	m := img.samples
 	if m == nil {
-		if m, _, err = image.Decode(bytes.NewReader(img.Data)); err != nil {
+		if m, err = decodeExtracted(img); err != nil {
 			return nil
 		}
 	}

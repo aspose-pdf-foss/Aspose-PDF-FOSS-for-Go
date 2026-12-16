@@ -28,7 +28,7 @@ type huffTextParams struct {
 // 35 four-bit run-code lengths build a run-code table, which then decodes the
 // per-symbol code lengths (with the 32/33/34 repeat codes); those lengths build
 // the final symbol-id table.
-func buildSymbolIDTable(wk *jbig2Work, r *jbig2Reader, numSyms int) *huffTable {
+func buildSymbolIDTable(wk *codecWork, r *jbig2Reader, numSyms int) *huffTable {
 	runLines := make([]huffLine, 0, 35)
 	for i := 0; i < 35; i++ {
 		runLines = append(runLines, huffLine{prefLen: r.readBits(4), rangeLow: i})
@@ -88,7 +88,7 @@ func buildSymbolIDTable(wk *jbig2Work, r *jbig2Reader, numSyms int) *huffTable {
 	return newHuffTable(lines)
 }
 
-func decodeHuffTextRegion(wk *jbig2Work, r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParams) jbig2Bitmap {
+func decodeHuffTextRegion(wk *codecWork, r *jbig2Reader, symbols []jbig2Bitmap, p huffTextParams) jbig2Bitmap {
 	bitmap := wk.bitmap(p.width, p.height)
 	if len(bitmap) != p.height || p.width <= 0 {
 		return bitmap
