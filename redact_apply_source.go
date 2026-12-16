@@ -433,6 +433,9 @@ func (u *tilingUse) within(box Rectangle, points [][2]float64, half float64) Rec
 // the cells the regions of one page hide. It is a variable for the tests.
 var maxTilingWork = 20_000_000
 
+// maxTilesCut bounds how many tiles that a region cuts are kept in memory.
+var maxTilesCut = 200_000
+
 // hidden returns what the regions hide of the cell, where its first tile lies:
 // the part that is under a region in one tile, and is not shown outside the
 // regions in any. nil when there is no such part.
@@ -455,10 +458,22 @@ func (u *tilingUse) hidden(regions []QuadPoint, work *int) ([]QuadPoint, error) 
 		return nil, nil
 	}
 
-	// The tiles that show in what is painted, and where. What lies wholly
-	// under the regions is not painted any more, and shows none.
-	shows := map[tileAt][]Rectangle{}
-	var tiles []tileAt
+	// over returns a box that lies over a tile as it lies over the first one.
+	over := func(at tileAt, r Rectangle) Rectangle {
+		dx, dy := at.i*u.xstep, at.j*u.ystep
+		return moved(r, -(dx*u.m[0] + dy*u.m[2]), -(dx*u.m[1] + dy*u.m[3]))
+	}
+	// The tiles that show in what is painted. What lies wholly under the
+	// regions is not painted any more, and shows none. There may be millions,
+	// so what none of them shows outside the regions is worked out on the way,
+	// and only those a region cuts are kept.
+	hidden := []Rectangle{rectUnder(*u.box, u.m)}
+	var first tileAt
+	count := 0 // of the tiles, 2 for any more than one
+	var cut []tileAt
+	isCut := map[tileAt]bool{}
+	wholly, tooMany := false, false // a tile lies under a region, more are cut than are kept
+
 	for _, beside := range []bool{true, false} { // first where a whole tile is soon found
 		for _, p := range u.paints {
 			if p.dropped || underAny(p.box, regions) == beside {
@@ -476,58 +491,58 @@ func (u *tilingUse) hidden(regions []QuadPoint, work *int) ([]QuadPoint, error) 
 					if !overlap(tile, p.lattice) || !overlap(whole, p.box) {
 						continue
 					}
-					if contains(p.lattice, tile) && contains(p.box, whole) && !underAny(whole, regions) {
+					if count == 0 {
+						first, count = at, 1
+					} else if at != first {
+						count = 2
+					}
+					if slices.ContainsFunc(regions, func(q QuadPoint) bool { return contains(rectOfQuad(q), whole) }) {
+						wholly = true
+						continue
+					}
+					if underAny(whole, regions) {
+						if !isCut[at] && len(cut) < maxTilesCut {
+							isCut[at] = true
+							cut = append(cut, at)
+						}
+						tooMany = tooMany || !isCut[at]
+					} else if contains(p.lattice, tile) && contains(p.box, whole) {
 						return nil, nil // a whole tile shows
 					}
-					if shows[at] == nil {
-						tiles = append(tiles, at)
-					}
 					// A viewer paints the pixels at the rim of a shape too.
-					shows[at] = append(shows[at], widened(intersectRects(p.box, rectUnder(intersectRects(tile, p.lattice), u.m)), 1, 1))
+					shown := []Rectangle{widened(intersectRects(p.box, rectUnder(intersectRects(tile, p.lattice), u.m)), 1, 1)}
+					for _, q := range regions {
+						shown = cutOut(shown, rectOfQuad(q))
+						*work += len(shown)
+					}
+					for _, s := range shown {
+						*work += len(hidden)
+						hidden = cutOut(hidden, over(at, s))
+					}
+					if len(hidden) == 0 {
+						return nil, nil // all of it shows, if in several tiles
+					}
 				}
 			}
 		}
 	}
-	// over returns a box that lies over a tile as it lies over the first one.
-	over := func(at tileAt, r Rectangle) Rectangle {
-		dx, dy := at.i*u.xstep, at.j*u.ystep
-		return moved(r, -(dx*u.m[0] + dy*u.m[2]), -(dx*u.m[1] + dy*u.m[3]))
-	}
 	var out []QuadPoint
-	if len(tiles) == 1 {
+	if count == 1 {
 		for _, q := range regions {
-			out = append(out, rectAsQuadPoint(over(tiles[0], rectOfQuad(q))))
+			out = append(out, rectAsQuadPoint(over(first, rectOfQuad(q))))
 		}
 		return out, nil
 	}
-	// What no tile shows outside the regions, and of that what lies under a
-	// region in one.
-	hidden := []Rectangle{rectUnder(*u.box, u.m)}
-	for _, at := range tiles {
-		for _, box := range shows[at] {
-			shown := []Rectangle{box}
-			for _, q := range regions {
-				shown = cutOut(shown, rectOfQuad(q))
-				*work += len(shown)
-			}
-			for _, s := range shown {
-				*work += len(hidden)
-				hidden = cutOut(hidden, over(at, s))
-			}
-			if len(hidden) == 0 {
-				return nil, nil
-			}
-			if *work > maxTilingWork {
-				return nil, errCellCount
-			}
-		}
+	// Of what none shows, what lies under a region in one.
+	if tooMany && !wholly {
+		return nil, errCellCount
 	}
 	for _, r := range hidden {
 		under := func(at tileAt) bool {
 			*work += len(regions)
 			return slices.ContainsFunc(regions, func(q QuadPoint) bool { return overlap(r, over(at, rectOfQuad(q))) })
 		}
-		if slices.ContainsFunc(tiles, under) {
+		if wholly || slices.ContainsFunc(cut, under) {
 			out = append(out, rectAsQuadPoint(r))
 		}
 		if *work > maxTilingWork {

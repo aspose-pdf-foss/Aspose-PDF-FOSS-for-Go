@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"math/rand"
 	"slices"
 	"strconv"
 	"strings"
@@ -695,6 +696,110 @@ func TestHiddenPartOfACell(t *testing.T) {
 		if !slices.Equal(boxes, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, boxes, c.want)
 		}
+	}
+}
+
+// Tiles a region cuts are kept to a limit, past which a cell is refused when
+// what is hidden of it depends on them.
+func TestCutTilesAreKeptToALimit(t *testing.T) {
+	defer func(n int) { maxTilesCut = n }(maxTilesCut)
+	rect := func(x0, y0, x1, y1 float64) Rectangle { return Rectangle{LLX: x0, LLY: y0, URX: x1, URY: y1} }
+	paint := func(r Rectangle) tilingPaint { return tilingPaint{box: r, lattice: r} }
+	// The left halves of five tiles, each twice.
+	var halves []tilingPaint
+	for i := range 10 {
+		x := float64(i/2) * 100
+		halves = append(halves, paint(rect(x, 0, x+50-float64(i%2), 100)))
+	}
+	foot := rect(0, 0, 500, 20) // a region over the lower part of them all
+	for _, c := range []struct {
+		name    string
+		kept    int
+		paints  []tilingPaint
+		regions []Rectangle
+		hides   bool
+		err     error
+	}{
+		{"as many as are kept", 5, halves, []Rectangle{foot}, true, nil},
+		{"more than are kept", 4, halves, []Rectangle{foot}, false, errCellCount},
+		{"and a tile under a region", 3, halves, []Rectangle{foot, rect(400, 0, 500, 100)}, true, nil},
+		{"and tiles under none", 1, []tilingPaint{paint(rect(0, 0, 50, 100)), paint(rect(100, 30, 150, 100)), paint(rect(200, 30, 250, 100))}, []Rectangle{rect(0, 0, 100, 20)}, true, nil},
+		{"and a whole tile beside", 4, append(slices.Clone(halves), paint(rect(500, 0, 600, 100))), []Rectangle{foot}, false, nil},
+		{"and the other halves beside", 4, append(slices.Clone(halves), paint(rect(500, 0, 560, 100)), paint(rect(640, 0, 700, 100))), []Rectangle{foot}, false, nil},
+	} {
+		maxTilesCut = c.kept
+		cell := rect(0, 0, 100, 100)
+		u := &tilingUse{box: &cell, m: identityMatrix(), inv: identityMatrix(), xstep: 100, ystep: 100, paints: c.paints}
+		got, err := u.hidden(quadsOf(c.regions), new(int))
+		if (len(got) > 0) != c.hides || err != c.err {
+			t.Errorf("%s: %v, %v", c.name, got, err)
+		}
+	}
+}
+
+// The hidden part by its definition, point by point: what lies under a region
+// in some tile and shows in none is hidden, and what shows in one is not.
+func TestHiddenPartPointByPoint(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	rect := func(size float64) Rectangle {
+		x, y := r.Float64()*100, r.Float64()*100
+		return Rectangle{LLX: x, LLY: y, URX: x + 1 + r.Float64()*size, URY: y + 1 + r.Float64()*size}
+	}
+	in := func(q Rectangle, x, y float64) bool { return x > q.LLX && x < q.URX && y > q.LLY && y < q.URY }
+	matrices := [][6]float64{identityMatrix(), {1, 0, 0, 1, 7, 3}, {0, 1, -1, 0, 50, 0}, {.8, .6, -.6, .8, 3, 4}, {.5, .2, 0, 2, 1, 1}}
+	steps := []float64{0, 3, 7, 12, 25, 60, 200}
+	points := 0
+	for n := range 4000 {
+		u := newTilingUse(nil, quartersCell(matrices[r.Intn(len(matrices))], steps[r.Intn(len(steps))], steps[r.Intn(len(steps))],
+			pdfDict{"/BBox": pdfArray{0, 0, 2 + r.Float64()*30, 2 + r.Float64()*30}}), identityMatrix())
+		for range 1 + r.Intn(3) {
+			box := rect(60)
+			u.paints = append(u.paints, tilingPaint{box: box, lattice: rectUnder(box, u.inv)})
+		}
+		regions := []Rectangle{rect(80)}
+		if p := u.paints[0].box; r.Intn(2) == 0 { // all of a shape but its upper edge
+			regions = append(regions, Rectangle{LLX: p.LLX - 1, LLY: p.LLY - 1, URX: p.URX + 1, URY: p.URY - r.Float64()})
+		}
+		quads := quadsOf(regions)
+		hidden, err := u.hidden(quads, new(int))
+		mustT(t, err)
+		if !slices.ContainsFunc(u.paints, func(p tilingPaint) bool { return underAny(p.box, quads) }) {
+			if hidden != nil {
+				t.Fatalf("case %d: %v hidden with no region over a shape", n, hidden)
+			}
+			continue
+		}
+		cell := rectUnder(*u.box, u.m)
+		for range 30 {
+			x, y := cell.LLX+r.Float64()*(cell.URX-cell.LLX), cell.LLY+r.Float64()*(cell.URY-cell.LLY)
+			shows, under, tiles := false, false, map[tileAt]bool{}
+			for _, p := range u.paints {
+				i0, i1, j0, j1 := u.span(p.lattice)
+				for j := j0; j <= j1; j++ {
+					for i := i0; i <= i1; i++ {
+						tile := moved(*u.box, i*u.xstep, j*u.ystep)
+						if !overlap(tile, p.lattice) || !overlap(rectUnder(tile, u.m), p.box) {
+							continue
+						}
+						tiles[tileAt{i, j}] = true
+						px, py := x+i*u.xstep*u.m[0]+j*u.ystep*u.m[2], y+i*u.xstep*u.m[1]+j*u.ystep*u.m[3]
+						covered := slices.ContainsFunc(regions, func(q Rectangle) bool { return in(q, px, py) })
+						painted := in(widened(intersectRects(p.box, rectUnder(intersectRects(tile, p.lattice), u.m)), 1, 1), px, py)
+						under, shows = under || covered, shows || painted && !covered
+					}
+				}
+			}
+			got := slices.ContainsFunc(hidden, func(q QuadPoint) bool { return in(rectOfQuad(q), x, y) })
+			if got {
+				points++
+			}
+			if got && shows && len(tiles) > 1 || !got && under && !shows {
+				t.Fatalf("case %d: point %v, %v hidden %v, though it shows %v and is under a region %v", n, x, y, got, shows, under)
+			}
+		}
+	}
+	if points < 1000 {
+		t.Errorf("only %d points were hidden", points)
 	}
 }
 
