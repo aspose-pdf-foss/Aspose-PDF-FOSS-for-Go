@@ -7,6 +7,8 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // What redaction leaves in the logical structure of a tagged document. An
@@ -25,6 +27,12 @@ import (
 // Marked content carries such text itself, in its property list, tagged
 // document or not: the same comparison finds the sequences whose content
 // changed, and changes writes their lists without it.
+//
+// Every call that takes content off a page goes through this: the ones that
+// remove or replace text (RemoveAllText, ReplaceText, ApplyTextChanges,
+// MarkupParagraph.SetText) and a table (TableAbsorber) as well as redaction,
+// each between recordRemovals and the function that returns. What is said of
+// redaction below holds of them.
 
 // redactMarks is what applying a document's redactions changed that its
 // structure tree may stand for.
@@ -54,6 +62,12 @@ type redactMarks struct {
 	// ids whose content drew something before the page was redacted.
 	touched map[int]bool
 	paints  map[int]map[int]bool
+	// By page object, for a page a call replaced some text on and took
+	// nothing else from: that text, as plainText has it. An element there
+	// that nothing ties to content is taken to stand for what the page lost
+	// only when its own text has some of it: a word replaced is no reason
+	// for the pictures of the page to lose their descriptions.
+	replaced map[int][]string
 }
 
 // newRedactMarks returns the record for one ApplyRedactions, or nil for a
@@ -66,8 +80,89 @@ func (d *Document) newRedactMarks() *redactMarks {
 		pages: map[int]map[int]bool{}, streams: map[int]map[int]bool{}, byKey: map[int]map[int]bool{},
 		objects: map[int]bool{}, keys: map[int]bool{}, same: map[int]int{}, changed: map[int]bool{},
 		moved: map[int]map[int]int{}, undrawn: map[int]map[int]bool{}, touched: map[int]bool{},
-		paints: map[int]map[int]bool{},
+		paints: map[int]map[int]bool{}, replaced: map[int][]string{},
 	}
+}
+
+// recordRemovals starts the record of what a call takes off the document's
+// pages. The function it returns ends it, and takes the text the structure
+// tree has for that: to be called once the pages are done, the ones done
+// before an error included, and before what they no longer use is dropped.
+func (d *Document) recordRemovals() func() {
+	d.redacting = d.newRedactMarks()
+	return func() {
+		m := d.redacting
+		d.redacting = nil
+		d.scrubRedactedStructure(m)
+	}
+}
+
+// replaces records text that a call replaces on a page.
+func (m *redactMarks) replaces(page int, texts ...string) {
+	if m == nil {
+		return
+	}
+	list := m.replaced[page]
+	for _, s := range texts {
+		if s = plainText(s); s != "" {
+			list = append(list, s)
+		}
+	}
+	m.replaced[page] = list // said of the page also when it is empty
+}
+
+// plainText is the letters and digits of a text in lower case: what is left
+// to compare when one is written with other spaces, hyphens or capitals.
+func plainText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
+}
+
+// mayStandFor reports whether an element that nothing ties to content of a
+// page may stand for what the page lost.
+func (m *redactMarks) mayStandFor(objects map[int]*pdfObject, page int, e pdfDict) bool {
+	if !m.touched[page] {
+		return false
+	}
+	texts, replaced := m.replaced[page]
+	if !replaced {
+		return true
+	}
+	for _, key := range redactedText {
+		s, _ := resolveRef(objects, e[key]).(string)
+		if s = plainText(decodeTextString(s)); s == "" {
+			continue
+		}
+		for _, text := range texts {
+			if strings.Contains(s, text) || strings.Contains(text, s) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pageChange takes from the content a call made of a page, and from
+// resources, the page's private copy its names are found in, the text their
+// marked content has for what the call removed, and records what that was.
+// It returns the content to install.
+func (m *redactMarks) pageChange(p *Page, before, after []byte, resBefore, resources pdfDict) []byte {
+	objects := p.doc.objects
+	ch := m.changes(objects, before, after, resBefore, resources)
+	m.page(objects, p.pageObj(), ch.ids, ch.paints)
+	if ch.touched {
+		m.touch(p.pageObj().Num)
+	}
+	m.noLongerDraws(ch.undrawn)
+	dropUnnamedLists(objects, resources, ch, false, !appearanceLists(p, resources, ch.listsNow))
+	if ch.data != nil {
+		return ch.data
+	}
+	return after
 }
 
 // touch records that redaction changed something on a page.
@@ -139,6 +234,9 @@ func (m *redactMarks) object(objects map[int]*pdfObject, num int, dict pdfDict, 
 // clone records the copy of a form that was redacted into: as the same as
 // the form when nothing in it changed, else as changed, with the form.
 func (m *redactMarks) clone(objects map[int]*pdfObject, id, form int, st *pdfStream, ids map[int]bool, touched bool) {
+	if of, ok := m.same[form]; ok {
+		form = of // a copy of a copy that is the same as the form
+	}
 	if !touched {
 		if form != 0 {
 			m.same[id] = form
@@ -152,6 +250,22 @@ func (m *redactMarks) clone(objects map[int]*pdfObject, id, form int, st *pdfStr
 	}
 	if _, has := m.moved[m.cur][form]; !has && form != 0 {
 		m.moved[m.cur][form] = id
+	}
+}
+
+// shareMoved has every one of the pages draw the copies made of forms,
+// whichever page they were recorded for: a call that copies a form once for
+// all pages records the copy once.
+func (m *redactMarks) shareMoved(pages []*Page) {
+	if m == nil || len(m.moved) == 0 {
+		return
+	}
+	all := map[int]int{}
+	for _, page := range slices.Sorted(maps.Keys(m.moved)) {
+		maps.Copy(all, m.moved[page])
+	}
+	for _, p := range pages {
+		m.moved[p.pageObj().Num] = all
 	}
 }
 
@@ -623,8 +737,11 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 			hit[path[marked].id] = path[marked].elem
 		}
 	}
-	// Marked content of a page that lost something, which drew nothing.
-	blank := func(page, id int) bool { return m.touched[page] && !m.paints[page][id] }
+	// Whether an element's marked content drew nothing, on a page that lost
+	// something it may stand for.
+	blank := func(page, id int, e pdfDict) bool {
+		return m.touched[page] && !m.paints[page][id] && m.mayStandFor(d.objects, page, e)
+	}
 	seen := map[string]bool{}
 	var walk func(e pdfDict, page, depth int)
 	walk = func(e pdfDict, page, depth int) {
@@ -636,12 +753,12 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 			kids = pdfArray{e["/K"]} // one kid, written in place of the array
 		}
 		// An element with no content of its own, on a page that lost some.
-		if bare := e["/K"] == nil || (ok && len(kids) == 0); bare && m.touched[page] {
+		if bare := e["/K"] == nil || (ok && len(kids) == 0); bare && m.mayStandFor(d.objects, page, e) {
 			mark()
 		}
 		for _, kid := range kids {
 			if id, ok := kid.(int); ok {
-				if m.pages[page][id] || blank(page, id) {
+				if m.pages[page][id] || blank(page, id, e) {
 					mark()
 				}
 				continue
@@ -665,7 +782,7 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 						dict["/Stm"] = pdfRef{Num: copied}
 					}
 				}
-				if on[id] || (!inForm && blank(of, id)) {
+				if on[id] || (!inForm && blank(of, id, e)) {
 					mark()
 				}
 				continue
@@ -743,9 +860,9 @@ func (d *Document) scrubRedactedStructure(m *redactMarks) {
 			}
 			if page, ok := lost[key]; ok {
 				arr, _ := resolveRefToArray(d.objects, v)
-				for id, elem := range arr {
-					if blank(page, id) {
-						up(elem)
+				for id, v := range arr {
+					if e, _ := resolveRefToDict(d.objects, v); blank(page, id, e) {
+						up(v)
 					}
 				}
 			}

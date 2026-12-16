@@ -57,7 +57,10 @@ import (
 // Edited right-to-left text keeps its right edge unless Position changed.
 // A fragment drawn by a TextBuilder takes the background box and link it
 // was drawn with along when redrawn; a found fragment's background and links
-// are the page's and stay. A document carrying a revision appended in memory
+// are the page's and stay. Text that was changed or removed takes along what
+// marked content and the structure tree carry for it, as in
+// (*Page).ReplaceText; text only drawn in another colour, style or place
+// leaves that as it is. A document carrying a revision appended in memory
 // (AddValidationInfo) is written as it is, so edits to it are refused too.
 func (d *Document) ApplyTextChanges() error {
 	defer d.holdDecoded().release()
@@ -156,20 +159,29 @@ func (d *Document) ApplyTextChanges() error {
 	// Text the content rewriter cannot place (a font with unknown glyph
 	// positions) is refused here, before any page changes: the page-level
 	// rewrite is run on the page's content without keeping the result.
-	pageRegions := map[int][]QuadPoint{}
-	pageHidden := map[int][]QuadPoint{}
-	pageKeep := map[int][]QuadPoint{}
+	//
+	// Text drawn again as it was, in another colour or place, is removed
+	// apart from text that is replaced: only the latter takes what the
+	// structure tree and the marked content have of it.
+	type removal struct{ regions, hidden, keep []QuadPoint }
+	removals := map[int]*struct{ redrawn, replaced removal }{}
 	for _, idx := range order {
 		var regions []QuadPoint
+		both := &struct{ redrawn, replaced removal }{}
 		for _, pl := range byPage[idx] {
+			r := &both.redrawn
+			if pl.oldText != nil {
+				r = &both.replaced
+			}
 			regions = append(regions, pl.regions...)
+			r.regions = append(r.regions, pl.regions...)
 			// A paragraph re-wrapped or laid out takes its spaces with it.
 			if pl.keepSpace && pl.group == nil && pl.lay == nil {
-				pageKeep[idx] = append(pageKeep[idx], pl.regions...)
+				r.keep = append(r.keep, pl.regions...)
 			}
-			pageHidden[idx] = append(pageHidden[idx], pl.hiddenOnly...)
+			r.hidden = append(r.hidden, pl.hiddenOnly...)
 		}
-		pageRegions[idx] = regions
+		removals[idx] = both
 		p, err := d.Page(idx + 1)
 		if err != nil {
 			return refuse(fmt.Errorf("apply text changes: page %d: %w", idx+1, err))
@@ -183,6 +195,10 @@ func (d *Document) ApplyTextChanges() error {
 	tx := d.beginTextEdit(order)
 	// A rollback also takes out what planning loaded (a fallback font).
 	tx.nextID, tx.fonts = planNext, planFonts
+	// The structure tree is changed once every page is done: a rollback
+	// finds it as it was.
+	scrub := d.recordRemovals()
+	defer func() { d.redacting = nil }()
 	var old []int
 	for _, idx := range order {
 		p, err := d.Page(idx + 1)
@@ -198,12 +214,20 @@ func (d *Document) ApplyTextChanges() error {
 					bgs[own.bg] = true
 				}
 			}
+			d.redacting.replaces(p.pageObj().Num, pl.oldText...)
 		}
-		old = append(old, contentStreamIDs(p.pageDict()["/Contents"])...)
-		old = append(old, formGraphRefs(d.objects, p.pageResources())...)
+		old = append(old, p.replacedRefs()...)
 		// Every region on the page is stripped before anything is drawn,
 		// so one fragment's new text is not removed with another's old.
-		data, err := stripTextInRegions(p, removeQuads(pageRegions[idx], pageKeep[idx]), pageHidden[idx], pageKeep[idx])
+		data, err := p.contentStreams()
+		if r := removals[idx].redrawn; err == nil && len(r.regions) > 0 {
+			data, err = stripText(p, data, removeQuads(r.regions, r.keep), r.hidden, r.keep, true)
+			// The copies of forms made here may be copied again below.
+			old = append(old, formGraphRefs(d.objects, p.pageResources())...)
+		}
+		if r := removals[idx].replaced; err == nil && len(r.regions) > 0 {
+			data, err = stripText(p, data, removeQuads(r.regions, r.keep), r.hidden, r.keep, false)
+		}
 		if err == nil {
 			data, err = removeTextBackgrounds(data, bgs)
 		}
@@ -289,15 +313,8 @@ func (d *Document) ApplyTextChanges() error {
 			}
 		}
 	}
-	// A form a live XForm handle names may be placed again: never deleted.
-	keep := d.liveFormGraph()
-	kept := old[:0]
-	for _, id := range old {
-		if !keep[id] {
-			kept = append(kept, id)
-		}
-	}
-	d.dropUnreachable(kept)
+	scrub()
+	d.dropReplaced(old)
 	return nil
 }
 
@@ -418,6 +435,9 @@ type textEditPlan struct {
 	page    int    // index in d.pages
 	name    string // `page N: fragment "old" (new text "new")`, for errors
 	regions []QuadPoint
+	// oldText is the text of a fragment whose text changed, and of its
+	// segments; nil for one drawn again with the text it had.
+	oldText []string
 	// boxRegions marks regions that are text boxes, not glyph bands (a
 	// binding recorded without bands).
 	boxRegions bool
@@ -549,6 +569,17 @@ func (d *Document) planTextEdit(f *TextFragment, fonts *replaceFonts) (*textEdit
 			return copyState(applyStateDiff(s.TextState, snap.state, f.TextState))
 		}
 		return copyState(s.TextState)
+	}
+
+	was, now := []string{snap.text}, []string{f.Text}
+	for _, s := range snap.segments {
+		was = append(was, s.text)
+	}
+	for _, s := range cur.segments {
+		now = append(now, s.text)
+	}
+	if textChanged || strings.Join(was[1:], "") != strings.Join(now[1:], "") {
+		pl.oldText = was
 	}
 
 	owned := len(b.owned) == len(b.drawn)

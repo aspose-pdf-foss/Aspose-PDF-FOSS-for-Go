@@ -16,7 +16,9 @@ import "fmt"
 const tableRemovePad = 1.5
 
 // Remove deletes the table from the page it was found on and from the
-// absorber's list.
+// absorber's list. The text marked content and the structure tree carry for
+// it (/ActualText, /Alt, /E, and /T of an element) goes with it, as after
+// ApplyRedactions.
 func (ta *TableAbsorber) Remove(t *AbsorbedTable) error {
 	if t == nil || t.page == nil {
 		return fmt.Errorf("remove table: not a table this absorber found")
@@ -85,7 +87,13 @@ func removeTableContent(t *AbsorbedTable) error {
 		X4: r.URX + tableRemovePad, Y4: r.LLY - tableRemovePad,
 	}
 	old := contentStreamIDs(p.pageDict()["/Contents"])
-	if err := redactPageContent(p, []QuadPoint{region}, false); err != nil {
+	// The images and forms of the table, and the property lists of its
+	// marked content, are in the resources the page had.
+	p.doc.unlink(p.pageDict()["/Resources"])
+	scrub := p.doc.recordRemovals()
+	err := redactPageContent(p, []QuadPoint{region}, false)
+	scrub()
+	if err != nil {
 		return fmt.Errorf("remove table: %w", err)
 	}
 	p.doc.dropUnreachable(old)

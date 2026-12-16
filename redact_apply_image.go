@@ -64,6 +64,12 @@ type formRedactBudget struct {
 	// and paths are left as they are. Redaction leaves it false.
 	textOnly bool
 
+	// redrawn says the text removed is drawn again as it was (a change of
+	// its colour or place): nothing is lost that the marked content or the
+	// structure tree may stand for, and the copies made of forms count as
+	// the same as the forms.
+	redrawn bool
+
 	// clones memoizes an already-produced redacted clone's object number,
 	// keyed by what fully determines its content (formCloneKey): the
 	// source Form XObject stream, the CTM composing with its own
@@ -629,11 +635,10 @@ func redactFormDo(doc *Document, st *pdfStream, ctm [6]float64, regions []QuadPo
 		return original, nil
 	}
 	// What the redaction changed in the form, for the structure tree and
-	// for the text of the form's own marked content. Replacing text only
-	// leaves both as they are.
+	// for the text of the form's own marked content.
 	m := budget.marksOf()
 	var ch contentChange
-	if budget == nil || !budget.textOnly {
+	if budget == nil || !budget.redrawn {
 		ch = m.formChanges(doc.objects, st, resources, newData, newResources)
 		if ch.data != nil {
 			newData = ch.data

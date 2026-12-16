@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"slices"
 )
 
 // textBackgroundTag is the private marked-content tag a text background is
@@ -119,14 +120,42 @@ func removeTextBackgrounds(data []byte, ids map[int]bool) ([]byte, error) {
 	return serializeContentOps(out), nil
 }
 
+// replacedRefs returns the objects of a page that a call rewriting its text
+// may leave unused: its content, and what formGraphRefs returns for its
+// resources, the dictionary itself included.
+func (p *Page) replacedRefs() []int {
+	pd := p.pageDict()
+	ids := contentStreamIDs(pd["/Contents"])
+	if ref, ok := pd["/Resources"].(pdfRef); ok {
+		ids = append(ids, ref.Num)
+	}
+	return append(ids, formGraphRefs(p.doc.objects, p.pageResources())...)
+}
+
+// dropReplaced deletes those of the given objects that nothing uses any
+// more. A form a live XForm handle names may be placed again: never deleted.
+func (d *Document) dropReplaced(ids []int) {
+	keep := d.liveFormGraph()
+	d.dropUnreachable(slices.DeleteFunc(ids, func(id int) bool { return keep[id] }))
+}
+
 // formGraphRefs returns the Form and Image XObjects a resources dictionary
 // names, and those named by the forms' own resources, transitively: what an
-// edit may leave unreachable once it cloned the forms it reaches into.
+// edit may leave unreachable once it cloned the forms it reaches into. With
+// them the dictionaries of these resources that are objects, and the
+// property lists, which hold text of marked content.
 func formGraphRefs(objects map[int]*pdfObject, res pdfDict) []int {
 	var ids []int
 	seen := map[int]bool{}
 	var walk func(res pdfDict)
 	walk = func(res pdfDict) {
+		lists, _ := resolveRefToDict(objects, res["/Properties"])
+		for _, v := range lists {
+			ids = append(ids, contentStreamIDs(v)...)
+		}
+		for _, key := range []string{"/XObject", "/Font", "/Properties"} {
+			ids = append(ids, contentStreamIDs(res[key])...)
+		}
 		xo, ok := resolveRefToDict(objects, res["/XObject"])
 		if !ok {
 			return
@@ -140,6 +169,7 @@ func formGraphRefs(objects map[int]*pdfObject, res pdfDict) []int {
 			ids = append(ids, r.Num)
 			if o, ok := objects[r.Num]; ok {
 				if s, ok := o.Value.(*pdfStream); ok {
+					ids = append(ids, contentStreamIDs(s.Dict["/Resources"])...)
 					if sub, ok := resolveRefToDict(objects, s.Dict["/Resources"]); ok {
 						walk(sub)
 					}

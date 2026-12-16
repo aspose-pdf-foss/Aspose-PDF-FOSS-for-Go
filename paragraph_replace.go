@@ -24,7 +24,9 @@ const maxShrinkSteps = 256
 // runs on below only past that. The font
 // follows ReplaceText's choice: a Standard-14 face matching the original's
 // family when it covers the text, else the original's family by name, else
-// an error, raised before the page is touched.
+// an error, raised before the page is touched. The text marked content and
+// the structure tree carry for the old paragraph goes with it, as in
+// (*Page).ReplaceText.
 func (mp *MarkupParagraph) SetText(text string) error {
 	if mp.page == nil {
 		return fmt.Errorf("set paragraph text: not a paragraph Paragraphs found")
@@ -79,15 +81,20 @@ func (mp *MarkupParagraph) SetText(text string) error {
 		font = f
 	}
 
-	old := contentStreamIDs(p.pageDict()["/Contents"])
+	old := p.replacedRefs()
+	scrub := p.doc.recordRemovals()
+	for i := range mp.Lines {
+		p.doc.redacting.replaces(p.pageObj().Num, mp.Lines[i].Text)
+	}
 	data, err := stripTextInRegions(p, regions, nil, nil)
+	if err == nil {
+		err = replacePageContents(p, data)
+	}
+	scrub()
 	if err != nil {
 		return fmt.Errorf("set paragraph text: %w", err)
 	}
-	if err := replacePageContents(p, data); err != nil {
-		return fmt.Errorf("set paragraph text: %w", err)
-	}
-	p.doc.dropUnreachable(old)
+	p.doc.dropReplaced(old)
 	mp.Text = text
 	if text == "" {
 		return nil
