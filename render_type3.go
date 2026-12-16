@@ -87,7 +87,7 @@ func (rd *renderer) drawType3Glyph(f *renderFont, code uint32) {
 	trm := matMul([6]float64{rd.ts.fontSize * rd.ts.hScale, 0, 0, rd.ts.fontSize, 0, rd.ts.rise}, rd.ts.tm)
 	glyphCTM := matMul(t3.fontMatrix, matMul(trm, rd.gs.ctm))
 
-	savedGS, savedRes, savedFl, savedStack := rd.gs, rd.res, rd.fl, len(rd.stack)
+	savedGS, savedRes, savedFl := rd.gs, rd.res, rd.fl
 	rd.gs.ctm = glyphCTM
 	if t3.resources != nil {
 		rd.res = t3.resources
@@ -97,7 +97,4 @@ func (rd *renderer) drawType3Glyph(f *renderFont, code uint32) {
 	rd.exec(ops)
 	rd.depth--
 	rd.gs, rd.res, rd.fl = savedGS, savedRes, savedFl
-	if len(rd.stack) > savedStack {
-		rd.stack = rd.stack[:savedStack]
-	}
 }

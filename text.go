@@ -543,7 +543,11 @@ func cleanExtractedText(s string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
+// process reads the content of a page or form. As when it is drawn, states are
+// saved and restored within it: a Q with no q of this content does nothing.
 func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
+	base := len(e.gsStack)
+	defer func() { e.gsStack = e.gsStack[:base] }()
 	for _, op := range ops {
 		e.clipT.op(op, e.ctm)
 		switch op.Operator {
@@ -668,7 +672,7 @@ func (e *textExtractor) process(ops []contentOp, resources pdfDict) {
 			})
 
 		case "Q":
-			if n := len(e.gsStack); n > 0 {
+			if n := len(e.gsStack); n > base {
 				s := e.gsStack[n-1]
 				e.gsStack = e.gsStack[:n-1]
 				e.ctm, e.font, e.fontSize = s.ctm, s.font, s.fontSize

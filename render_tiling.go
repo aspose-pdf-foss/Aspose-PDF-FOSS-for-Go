@@ -198,7 +198,7 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 	if err != nil || !rd.formWork.spend(len(ops)*len(tiles)) {
 		return
 	}
-	savedGS, savedRes, savedStack, savedFl := rd.gs, rd.res, len(rd.stack), rd.fl
+	savedGS, savedRes, savedFl := rd.gs, rd.res, rd.fl
 	savedPat := rd.patCTM
 	rd.depth++
 	if tp.uncoloured {
@@ -235,11 +235,6 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 		}
 		rd.fl = newFlattener(0.2)
 		rd.exec(ops)
-		// An unbalanced q in the cell must not carry this tile's state, or
-		// a mask about to be reused, into the next.
-		if len(rd.stack) > savedStack {
-			rd.stack = rd.stack[:savedStack]
-		}
 		rd.gs = savedGS
 		rd.releaseClips(live)
 	}
@@ -250,9 +245,6 @@ func (rd *renderer) fillTilingPattern(tp *tilingPattern, rule fillRule) {
 	}
 	rd.gs, rd.res, rd.fl = savedGS, savedRes, savedFl
 	rd.patCTM = savedPat
-	if len(rd.stack) > savedStack {
-		rd.stack = rd.stack[:savedStack]
-	}
 }
 
 // pathDeviceBounds returns the device-space bounding box of a flattened path.
