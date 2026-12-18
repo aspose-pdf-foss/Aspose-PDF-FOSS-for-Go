@@ -507,13 +507,20 @@ func jpxParseTilePackets(ctx *jpxContext, data []byte, offset, dataLength int) i
 			skipMarkerIfEqual(0x92)
 		}
 		for _, q := range queue {
+			// A length is read from up to 32 bits: what the tile-part does not
+			// hold is not there, and a code-block made room for all of it
+			// before its data was looked at (GHSA-47rr-m6qm-r2rh).
+			n := q.dataLength
+			if left := max(dataLength-position, 0); n < 0 || n > left {
+				n = left
+			}
 			q.cb.data = append(q.cb.data, jpxChunk{
 				data:         data,
 				start:        offset + position,
-				end:          offset + position + q.dataLength,
+				end:          offset + position + n,
 				codingpasses: q.codingpasses,
 			})
-			position += q.dataLength
+			position += n
 		}
 	}
 	return position

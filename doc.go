@@ -157,7 +157,7 @@ func walkPageTree(objects map[int]*pdfObject, nodeVal pdfValue, inherited inheri
 // leaf with /Type /Page (or none) becomes a page. Missing objects,
 // non-dict nodes, and non-ref kids are silently skipped.
 func walkPageTreeRec(objects map[int]*pdfObject, nodeVal pdfValue, inherited inheritedPageAttrs, result *[]*pdfObject, visited map[int]bool, depth int) {
-	if depth > 256 {
+	if depth > maxPageTreeDepth {
 		return // runaway / cyclic tree backstop
 	}
 	ref, ok := nodeVal.(pdfRef)
@@ -327,7 +327,7 @@ func maxObjectID(objects map[int]*pdfObject) int {
 func collectPageDeps(objects map[int]*pdfObject, page *pdfObject) map[int]*pdfObject {
 	deps := make(map[int]*pdfObject)
 	visited := make(map[int]bool)
-	// Add the page itself directly (skip the type guard in collectObjDeps).
+	// Add the page itself directly (skip the type guard in collectValueDepsDoc).
 	deps[page.Num] = page
 	visited[page.Num] = true
 	// Its /Parent names the old page-tree node, whose number the next new
@@ -340,26 +340,6 @@ func collectPageDeps(objects map[int]*pdfObject, page *pdfObject) map[int]*pdfOb
 		}
 	}
 	return deps
-}
-
-func collectObjDeps(objects map[int]*pdfObject, num int, deps map[int]*pdfObject, visited map[int]bool) {
-	if visited[num] {
-		return
-	}
-	obj, ok := objects[num]
-	if !ok {
-		return
-	}
-	// Skip page-tree structural nodes — they are rebuilt by the writer.
-	if d, ok := obj.Value.(pdfDict); ok {
-		switch dictGetName(d, "/Type") {
-		case "/Pages", "/Catalog", "/Page":
-			return
-		}
-	}
-	visited[num] = true
-	deps[num] = obj
-	collectValueDepsDoc(objects, obj.Value, deps, visited)
 }
 
 // collectValueDepsDoc walks v's PARSED structure only — dict values,
@@ -377,7 +357,21 @@ func collectObjDeps(objects map[int]*pdfObject, num int, deps map[int]*pdfObject
 // stream, confidentiality-impacting for a document split one page per
 // recipient) that the page never actually used.
 func collectValueDepsDoc(objects map[int]*pdfObject, v pdfValue, deps map[int]*pdfObject, visited map[int]bool) {
-	collectValueDepsDepth(objects, v, deps, visited, 0)
+	valueWalk{objects: objects, follow: func(num int, obj *pdfObject) bool {
+		if visited[num] {
+			return false
+		}
+		// Skip page-tree structural nodes — they are rebuilt by the writer.
+		if d, ok := obj.Value.(pdfDict); ok {
+			switch dictGetName(d, "/Type") {
+			case "/Pages", "/Catalog", "/Page":
+				return false
+			}
+		}
+		visited[num] = true
+		deps[num] = obj
+		return true
+	}}.run(v)
 }
 
 // maxDirectDepth bounds how deep the walks over direct values go. The
@@ -386,24 +380,52 @@ func collectValueDepsDoc(objects map[int]*pdfObject, v pdfValue, deps map[int]*p
 // (GHSA-rjcr-8c3j-4jpm).
 const maxDirectDepth = 4 * maxValueNesting
 
-func collectValueDepsDepth(objects map[int]*pdfObject, v pdfValue, deps map[int]*pdfObject, visited map[int]bool, depth int) {
-	if depth > maxDirectDepth {
-		return
+// valueWalk goes through a value and, through a reference, the object it
+// names when follow says so, with a stack of its own: going one call deeper
+// at every reference, a chain of objects each naming the next ended the
+// process when the stack ran out, which cannot be recovered
+// (GHSA-47rr-m6qm-r2rh). skip, when set, leaves out an entry of a
+// dictionary, stream telling that it is a stream's. The order is not the order of a recursive walk; what is
+// reached is the same.
+type valueWalk struct {
+	objects map[int]*pdfObject
+	follow  func(num int, obj *pdfObject) bool
+	skip    func(dict pdfDict, key string, stream bool) bool
+}
+
+func (w valueWalk) run(v pdfValue) {
+	type item struct {
+		v     pdfValue
+		depth int
 	}
-	switch val := v.(type) {
-	case pdfRef:
-		collectObjDeps(objects, val.Num, deps, visited)
-	case pdfDict:
-		for _, dv := range val {
-			collectValueDepsDepth(objects, dv, deps, visited, depth+1)
+	stack := []item{{v, 0}}
+	for len(stack) > 0 {
+		it := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if it.depth > maxDirectDepth {
+			continue
 		}
-	case pdfArray:
-		for _, av := range val {
-			collectValueDepsDepth(objects, av, deps, visited, depth+1)
-		}
-	case *pdfStream:
-		for _, dv := range val.Dict {
-			collectValueDepsDepth(objects, dv, deps, visited, depth+1)
+		switch val := it.v.(type) {
+		case pdfRef:
+			if obj := w.objects[val.Num]; obj != nil && w.follow(val.Num, obj) {
+				stack = append(stack, item{obj.Value, 0})
+			}
+		case pdfDict:
+			for k, dv := range val {
+				if w.skip == nil || !w.skip(val, k, false) {
+					stack = append(stack, item{dv, it.depth + 1})
+				}
+			}
+		case pdfArray:
+			for _, av := range val {
+				stack = append(stack, item{av, it.depth + 1})
+			}
+		case *pdfStream:
+			for k, dv := range val.Dict {
+				if w.skip == nil || !w.skip(val.Dict, k, true) {
+					stack = append(stack, item{dv, it.depth + 1})
+				}
+			}
 		}
 	}
 }
@@ -437,30 +459,13 @@ func collectReachableIDs(objects map[int]*pdfObject, roots []*pdfObject) map[int
 // whenever its number happened to appear, by pure coincidence, inside
 // some unrelated stream's own text/binary data.
 func markReachable(objects map[int]*pdfObject, v pdfValue, visited map[int]bool) {
-	switch val := v.(type) {
-	case pdfRef:
-		if visited[val.Num] {
-			return
+	valueWalk{objects: objects, follow: func(num int, _ *pdfObject) bool {
+		if visited[num] {
+			return false
 		}
-		obj, ok := objects[val.Num]
-		if !ok {
-			return
-		}
-		visited[val.Num] = true
-		markReachable(objects, obj.Value, visited)
-	case pdfDict:
-		for _, dv := range val {
-			markReachable(objects, dv, visited)
-		}
-	case pdfArray:
-		for _, av := range val {
-			markReachable(objects, av, visited)
-		}
-	case *pdfStream:
-		for _, dv := range val.Dict {
-			markReachable(objects, dv, visited)
-		}
-	}
+		visited[num] = true
+		return true
+	}}.run(v)
 }
 
 // cloneObjects returns a new objects map with every *pdfObject deep-copied.

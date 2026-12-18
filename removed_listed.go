@@ -298,61 +298,80 @@ func (w *listedWalk) add(key entryKey, e takenEntry) {
 }
 
 // value goes through a value of what was taken out. used tells whether the
-// document still has the value, being part of an object in use.
+// document still has the value, being part of an object in use. It keeps a
+// stack of its own, as valueWalk does: the depth starts again at every
+// reference, and a chain of objects went one call deeper per object.
 func (w *listedWalk) value(v pdfValue, limit int, used bool, depth int) {
-	if depth > maxDirectDepth {
-		return
+	type item struct {
+		v     pdfValue
+		used  bool
+		depth int
 	}
-	switch val := v.(type) {
-	case pdfRef:
-		obj := w.objects[val.Num]
-		if obj == nil || val.Num >= limit || w.seen[val.Num] {
-			return
+	stack := []item{{v, used, depth}}
+	push := func(v pdfValue, used bool, depth int) { stack = append(stack, item{v, used, depth}) }
+	for len(stack) > 0 {
+		it := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if it.depth > maxDirectDepth {
+			continue
 		}
-		w.seen[val.Num] = true
-		w.value(obj.Value, limit, w.inUse[val.Num], 0)
-	case pdfDict:
-		// A link leads to the pages that stay.
-		if dictGetName(val, "/Type") == "/Page" {
-			return
-		}
-		// The /Shading and /ExtGState of a shading pattern are not lists.
-		pattern := val["/PatternType"] != nil
-		for key, inner := range val {
-			if key == "/Parent" {
-				continue // of a form field, which leads to the other fields
-			}
-			if pattern || !slices.Contains(listedIn, key) {
-				w.value(inner, limit, used, depth+1)
+		switch val := it.v.(type) {
+		case pdfRef:
+			obj := w.objects[val.Num]
+			if obj == nil || val.Num >= limit || w.seen[val.Num] {
 				continue
 			}
-			entries, _ := resolveRefToDict(w.objects, inner)
-			usedHere := used
-			if ref, ok := inner.(pdfRef); ok {
-				usedHere = w.inUse[ref.Num]
-				visit := listVisit{ref.Num, key}
-				if w.lists[visit] {
-					continue
-				}
-				if w.lists == nil {
-					w.lists = map[listVisit]bool{}
-				}
-				w.lists[visit] = true
+			w.seen[val.Num] = true
+			push(obj.Value, w.inUse[val.Num], 0)
+		case pdfDict:
+			w.dict(val, limit, it.used, it.depth, push)
+		case pdfArray:
+			for _, inner := range val {
+				push(inner, it.used, it.depth+1)
 			}
-			for _, entry := range entries {
-				id, ok := keyOfEntry(entry)
-				if ok && id.num < limit && (id.num == 0 && usedHere || w.inUse[id.num]) && holdsContent(w.objects, key, entry) {
-					w.add(id, takenEntry{entry, limit})
-				}
-				w.value(entry, limit, usedHere, depth+1)
+		case *pdfStream:
+			push(val.Dict, it.used, it.depth+1)
+		}
+	}
+}
+
+// dict is value for a dictionary: it adds the entries of the lists in it and
+// hands on what is to be gone through.
+func (w *listedWalk) dict(val pdfDict, limit int, used bool, depth int, push func(pdfValue, bool, int)) {
+	// A link leads to the pages that stay.
+	if dictGetName(val, "/Type") == "/Page" {
+		return
+	}
+	// The /Shading and /ExtGState of a shading pattern are not lists.
+	pattern := val["/PatternType"] != nil
+	for key, inner := range val {
+		if key == "/Parent" {
+			continue // of a form field, which leads to the other fields
+		}
+		if pattern || !slices.Contains(listedIn, key) {
+			push(inner, used, depth+1)
+			continue
+		}
+		entries, _ := resolveRefToDict(w.objects, inner)
+		usedHere := used
+		if ref, ok := inner.(pdfRef); ok {
+			usedHere = w.inUse[ref.Num]
+			visit := listVisit{ref.Num, key}
+			if w.lists[visit] {
+				continue
 			}
+			if w.lists == nil {
+				w.lists = map[listVisit]bool{}
+			}
+			w.lists[visit] = true
 		}
-	case pdfArray:
-		for _, inner := range val {
-			w.value(inner, limit, used, depth+1)
+		for _, entry := range entries {
+			id, ok := keyOfEntry(entry)
+			if ok && id.num < limit && (id.num == 0 && usedHere || w.inUse[id.num]) && holdsContent(w.objects, key, entry) {
+				w.add(id, takenEntry{entry, limit})
+			}
+			push(entry, usedHere, depth+1)
 		}
-	case *pdfStream:
-		w.value(val.Dict, limit, used, depth+1)
 	}
 }
 

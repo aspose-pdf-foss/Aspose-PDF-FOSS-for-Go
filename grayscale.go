@@ -477,12 +477,12 @@ func (cv *grayConverter) shading(v pdfValue) {
 	}
 	fns := cv.collectFunctions(sh["/Function"])
 	for _, fn := range fns {
-		if !cv.functionConvertible(fn) {
+		if !cv.functionConvertible(fn, 0) {
 			return // a non-type-2/3 function: leave the whole shading
 		}
 	}
 	for _, fn := range fns {
-		cv.convertFunction(fn, kind)
+		cv.convertFunction(fn, kind, 0)
 	}
 	sh["/ColorSpace"] = pdfName("/DeviceGray")
 	if bg, ok := sh["/Background"].(pdfArray); ok {
@@ -518,7 +518,19 @@ func (cv *grayConverter) functionDict(v pdfValue) pdfDict {
 
 // functionConvertible reports whether a function is a type 2/3 (and, for 3, all
 // of its sub-functions) so its output can be greyed.
-func (cv *grayConverter) functionConvertible(v pdfValue) bool {
+// grayFunctionDepth is how deep functionConvertible and convertFunction go
+// into stitching functions: a chain of functions each naming the next went
+// one call deeper per function and could end the process
+// (GHSA-47rr-m6qm-r2rh). A function nested deeper is not convertible, and is
+// not converted where an earlier shading found it convertible nearer the top.
+// Deeper than the renderer goes (maxFunctionDepth), which draws what lies
+// below as a constant but draws it.
+const grayFunctionDepth = 256
+
+func (cv *grayConverter) functionConvertible(v pdfValue, depth int) bool {
+	if depth > grayFunctionDepth {
+		return false
+	}
 	r, isRef := v.(pdfRef)
 	if isRef {
 		if ok, seen := cv.convertible[r.Num]; seen {
@@ -526,14 +538,14 @@ func (cv *grayConverter) functionConvertible(v pdfValue) bool {
 		}
 		cv.convertible[r.Num] = false
 	}
-	ok := cv.functionConvertibleDict(cv.functionDict(v))
+	ok := cv.functionConvertibleDict(cv.functionDict(v), depth)
 	if isRef {
 		cv.convertible[r.Num] = ok
 	}
 	return ok
 }
 
-func (cv *grayConverter) functionConvertibleDict(d pdfDict) bool {
+func (cv *grayConverter) functionConvertibleDict(d pdfDict, depth int) bool {
 	if d == nil {
 		return false
 	}
@@ -542,7 +554,7 @@ func (cv *grayConverter) functionConvertibleDict(d pdfDict) bool {
 		return true
 	case 3:
 		for _, sub := range cv.collectFunctions(d["/Functions"]) {
-			if !cv.functionConvertible(sub) {
+			if !cv.functionConvertible(sub, depth+1) {
 				return false
 			}
 		}
@@ -551,7 +563,10 @@ func (cv *grayConverter) functionConvertibleDict(d pdfDict) bool {
 	return false
 }
 
-func (cv *grayConverter) convertFunction(v pdfValue, kind csKind) {
+func (cv *grayConverter) convertFunction(v pdfValue, kind csKind, depth int) {
+	if depth > grayFunctionDepth {
+		return
+	}
 	if r, ok := v.(pdfRef); ok {
 		if cv.converted[r.Num] {
 			return
@@ -577,7 +592,7 @@ func (cv *grayConverter) convertFunction(v pdfValue, kind csKind) {
 		d["/Range"] = pdfArray{0.0, 1.0}
 	case 3:
 		for _, sub := range cv.collectFunctions(d["/Functions"]) {
-			cv.convertFunction(sub, kind)
+			cv.convertFunction(sub, kind, depth+1)
 		}
 		d["/Range"] = pdfArray{0.0, 1.0}
 	}

@@ -157,24 +157,52 @@ func (c *AnnotationCollection) Delete(a Annotation) bool {
 	if base.objID == 0 || base.attachedPage != c.page.pageObj() {
 		return false
 	}
-	// A file-attachment annotation's filespec may be listed in the catalog
-	// /AF (SetAFRelationship, PDF/A-3) — that listing is itself a GC root, so
-	// deleting only the annotation would leave the filespec (and its
-	// EmbeddedFile stream) reachable and orphaned in the saved file forever.
+	// Splice out of /Annots (preserves indirect-ref form if used).
+	removeAnnotFromPage(c.page.doc.objects, c.page.pageObj(), base.objID)
+	c.dropped(a)
+	return true
+}
+
+// dropped lets go of an annotation taken out of /Annots: what only it used
+// goes with it, its appearance streams, the file it attached, a stamp's
+// image. A file-attachment annotation's filespec may be listed in the
+// catalog /AF (SetAFRelationship, PDF/A-3), itself a root that would keep
+// the filespec and its EmbeddedFile stream in the saved file: it leaves it.
+func (c *AnnotationCollection) dropped(a Annotation) {
+	base := a.annotationBaseRef()
 	if fa, ok := a.(*FileAttachmentAnnotation); ok {
 		if ref, fs := fa.resolveFilespecRef(); fs != nil {
 			c.page.doc.removeAssociatedFile(ref)
 		}
 	}
-	// Splice out of /Annots (preserves indirect-ref form if used).
-	removeAnnotFromPage(c.page.doc.objects, c.page.pageObj(), base.objID)
-	// What only the annotation used goes with it: its appearance streams,
-	// the file it attached, a stamp's image.
 	c.page.doc.dropAnnotation(base.objID)
 	// No need to update c.items — the next public access calls rebuild().
 	base.objID = 0
 	base.attachedPage = nil
-	return true
+}
+
+// deleteAll is Delete for several annotations of the page, with /Annots
+// rewritten once: one at a time, a page's annotations took the square of
+// their number to delete.
+func (c *AnnotationCollection) deleteAll(items []Annotation) {
+	gone := map[int]bool{}
+	var taken []Annotation
+	for _, a := range items {
+		if a == nil {
+			continue
+		}
+		if base := a.annotationBaseRef(); base.objID != 0 && base.attachedPage == c.page.pageObj() {
+			gone[base.objID] = true
+			taken = append(taken, a)
+		}
+	}
+	if len(taken) == 0 {
+		return
+	}
+	removeAnnotsFromPage(c.page.doc.objects, c.page.pageObj(), gone)
+	for _, a := range taken {
+		c.dropped(a)
+	}
 }
 
 // DeleteAt removes the annotation at the given index. Errors on
@@ -485,6 +513,12 @@ func appendAnnotToPage(objects map[int]*pdfObject, pageObj *pdfObject, annotRef 
 // preserving the original storage form. If the ref is not found the
 // page state is unchanged.
 func removeAnnotFromPage(objects map[int]*pdfObject, pageObj *pdfObject, annotObjID int) {
+	removeAnnotsFromPage(objects, pageObj, map[int]bool{annotObjID: true})
+}
+
+// removeAnnotsFromPage takes the annotations gone names out of the page's
+// /Annots.
+func removeAnnotsFromPage(objects map[int]*pdfObject, pageObj *pdfObject, gone map[int]bool) {
 	pageDict, ok := pageObj.Value.(pdfDict)
 	if !ok {
 		return
@@ -492,7 +526,7 @@ func removeAnnotFromPage(objects map[int]*pdfObject, pageObj *pdfObject, annotOb
 	splice := func(arr pdfArray) pdfArray {
 		out := make(pdfArray, 0, len(arr))
 		for _, item := range arr {
-			if r, ok := item.(pdfRef); ok && r.Num == annotObjID {
+			if r, ok := item.(pdfRef); ok && gone[r.Num] {
 				continue
 			}
 			out = append(out, item)

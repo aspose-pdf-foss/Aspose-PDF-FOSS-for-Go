@@ -5,7 +5,14 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	imggif "image/gif"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -602,5 +609,457 @@ func TestFormGraphOfSharedResources(t *testing.T) {
 	}
 	if !slices.Equal(ids, want) {
 		t.Errorf("%d numbers, want the resources and the %d forms and lists once each", len(ids), 2*n)
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 14: the data of a /DCTDecode stream that is a
+// PNG or a GIF went to image.Decode as it was, past the size limit of
+// images: 388 KB of PNG for 20,000 by 20,000 pixels took 3.3 GB.
+func TestExtractedNonJPEGWithinTheLimit(t *testing.T) {
+	defer func(v int) { maxImagePixels = v }(maxImagePixels)
+	maxImagePixels = 1 << 20
+	encode := func(w, h int, gif bool) []byte {
+		var b bytes.Buffer
+		m := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{color.Gray{}})
+		if gif {
+			mustT(t, imggif.Encode(&b, m, nil))
+		} else {
+			mustT(t, png.Encode(&b, m))
+		}
+		return b.Bytes()
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+		ok   bool
+	}{
+		{"a PNG within the limit", encode(1024, 1024, false), true},
+		{"a PNG past it", encode(2048, 1024, false), false},
+		{"a GIF past it", encode(2048, 1024, true), false},
+		{"neither", []byte("no image"), false},
+	} {
+		var err error
+		n := allocatedDuring(func() { _, err = decodeExtracted(&Image{Data: c.data}) })
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if !c.ok && n > 1<<20 {
+			t.Errorf("%s: %d bytes allocated", c.name, n)
+		}
+	}
+}
+
+// TestRedactionOfManyAnnotations: applying redactions to a page went over
+// its annotations through Count and At, each of which lists them again, and
+// deleted them one at a time, each rewriting /Annots; replies (/IRT) and
+// popups that go with a covered annotation were found a pass over the page
+// per link, so a chain listed last first took the square of its length.
+func TestRedactionOfManyAnnotations(t *testing.T) {
+	const redacts, chained, kept = 4000, 20000, 20000
+	objs := pageWith("", "/Annots 5 0 R", "<< >>", "")
+	objs = append(objs, "") // the /Annots array, filled in below
+	var list []string
+	add := func(dict string) int {
+		objs = append(objs, dict)
+		list = append(list, fmt.Sprintf("%d 0 R", len(objs)))
+		return len(objs)
+	}
+	for range redacts {
+		add("<< /Type /Annot /Subtype /Redact /Rect [0 0 50 50] >>")
+	}
+	root := add("<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] >>")
+	// The replies, each to the one before, listed last first. Every tenth
+	// has a popup, which it names as /Popup, or which names it as /Parent,
+	// or both.
+	keptFirst := len(objs) + chained + (chained+9)/10 + 1
+	var chain []int
+	for i, prev := 0, root; i < chained; i++ {
+		n := len(objs) + 1
+		dict := fmt.Sprintf("<< /Type /Annot /Subtype /Text /Rect [100 100 110 110] /IRT %d 0 R", prev)
+		if i%30 == 0 || i%30 == 20 {
+			dict += fmt.Sprintf(" /Popup %d 0 R", n+1)
+		} else if i%30 == 5 {
+			dict += fmt.Sprintf(" /Popup %d 0 R", keptFirst) // not a popup: it stays
+		}
+		objs = append(objs, dict+" >>")
+		chain = append(chain, n)
+		if i%10 == 0 {
+			parent := ""
+			if i%30 != 0 {
+				parent = fmt.Sprintf("/Parent %d 0 R", n)
+			}
+			objs = append(objs, "<< /Type /Annot /Subtype /Popup /Rect [120 120 190 190] "+parent+" >>")
+			chain = append(chain, n+1)
+		}
+		prev = n
+	}
+	for _, n := range slices.Backward(chain) {
+		list = append(list, fmt.Sprintf("%d 0 R", n))
+	}
+	// Not covered, and not a popup or a reply of what is: a /Parent or a
+	// /Popup naming a covered annotation does not take them.
+	if len(objs)+1 != keptFirst {
+		t.Fatalf("the first kept annotation is %d, not %d", len(objs)+1, keptFirst)
+	}
+	for i := range kept {
+		switch i % 3 {
+		case 0:
+			add(fmt.Sprintf("<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /Parent %d 0 R >>", root))
+		case 1:
+			add("<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] >>")
+		default:
+			add(fmt.Sprintf("<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /Popup %d 0 R >>", root))
+		}
+	}
+	objs[4] = "[" + strings.Join(list, " ") + "]"
+	d := openHardening(t, hardeningPDF(objs...))
+	withinDeadline(t, quick, func() {
+		if err := d.ApplyRedactions(); err != nil {
+			t.Error(err)
+		}
+	})
+	left := mustPage(t, d).Annotations().All()
+	if len(left) != kept {
+		t.Errorf("%d annotations left, want the %d not covered", len(left), kept)
+	}
+	for _, a := range left {
+		if _, ok := a.(*SquareAnnotation); !ok {
+			t.Errorf("%T left", a)
+			break
+		}
+	}
+}
+
+// TestCMYKOfFormsBorrowingResources: each form without /Resources of its own
+// followed its caller's again, going through all of them, so a page listing
+// n such forms took n squared and went n calls deep.
+func TestCMYKOfFormsBorrowingResources(t *testing.T) {
+	const n = 20000
+	var names, draws strings.Builder
+	for i := range n {
+		fmt.Fprintf(&names, "/F%d %d 0 R ", i, 5+i)
+		fmt.Fprintf(&draws, "/F%d Do ", i)
+	}
+	objs := pageWith("", "", "<< /XObject << "+names.String()+">> >>", draws.String())
+	for range n {
+		objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >> stream\n0 0 0 1 k 0 0 5 5 re f\nendstream")
+	}
+	d := openHardening(t, hardeningPDF(objs...))
+	withinDeadline(t, quick, func() {
+		if err := d.ConvertDeviceCMYKToRGB(); err != nil {
+			t.Error(err)
+		}
+	})
+	for i := range n {
+		s, _ := d.objects[5+i].Value.(*pdfStream)
+		if got := string(decodedStreamData(s)); !strings.Contains(got, "rg") || strings.Contains(got, " k") {
+			t.Fatalf("form %d: %q", i, got)
+		}
+	}
+}
+
+// TestHuffmanSymbolsOfNegativeSize: a custom table may give a size of the
+// collective bitmap below zero, which sliced the data backwards.
+func TestHuffmanSymbolsOfNegativeSize(t *testing.T) {
+	one := newHuffTable([]huffLine{{prefLen: 1, rangeLow: 1}})                              // "0" is 1
+	width := newHuffTable([]huffLine{{prefLen: 1, rangeLow: 1}, {prefLen: 1, isOOB: true}}) // "0" is 1, "1" ends the class
+	export := newHuffTable([]huffLine{{prefLen: 1}, {prefLen: 1, rangeLow: 1}})             // "0" is 0, "1" is 1
+	for _, size := range []int{-100, -1, 0, 3, 1 << 30} {
+		bm := newHuffTable([]huffLine{{prefLen: 1, rangeLow: size}})
+		// A height of 1, one symbol of width 1, the end of the class, the size;
+		// a row of the bitmap uncompressed; none left out and one exported.
+		data := []byte{0b0010_0000, 0x80, 0b0100_0000}
+		var syms []jbig2Bitmap
+		noPanic(t, fmt.Sprintf("BMSIZE %d", size), func() {
+			syms = decodeHuffSymbolDict(&codecWork{left: 1 << 20}, newJBIG2Reader(data, 0), one, width, bm, export, nil, 1, 1)
+		})
+		if size < 0 && len(syms) != 0 || size == 0 && (len(syms) != 1 || syms[0][0][0] != 1) {
+			t.Errorf("BMSIZE %d: %v", size, syms)
+		}
+	}
+}
+
+// jpxBits packs bits as a packet header holds them: after a byte 0xff the
+// next one carries seven.
+func jpxBits(bits string) []byte {
+	var out []byte
+	cur, n, width := 0, 0, 8
+	for _, c := range bits {
+		cur = cur<<1 | int(c-'0')
+		if n++; n == width {
+			out = append(out, byte(cur))
+			width = 8
+			if cur == 0xff {
+				width = 7
+			}
+			cur, n = 0, 0
+		}
+	}
+	if n > 0 {
+		out = append(out, byte(cur<<(width-n)))
+	}
+	return out
+}
+
+// TestJPXCodeBlockLongerThanItsData: the length of a code-block's data is
+// read from up to 32 bits, and room for it was made before the data was
+// looked at.
+func TestJPXCodeBlockLongerThanItsData(t *testing.T) {
+	// A packet with something in it; its one code-block included, no zero
+	// bit planes, one pass; Lblock raised from 3 to 31; a length of 31 ones.
+	header := "1" + "1" + "1" + "0" + strings.Repeat("1", 28) + "0" + strings.Repeat("1", 31)
+	b := jpxHeader{w: 4, h: 4, comps: 1, data: append(jpxBits(header), make([]byte, 16)...)}.bytes()
+	if n := allocatedDuring(func() { _, _, _, _, _ = jpxDecode(b) }); n > 16<<20 {
+		t.Errorf("decoding allocated %d MiB", n>>20)
+	}
+	// What the code-block is given: the data there is, and an ordinary
+	// length as it is.
+	for _, c := range []struct {
+		header string
+		data   int
+		want   int
+	}{
+		{header, 16, 16},
+		{"1" + "1" + "1" + "0" + "0" + "011", 5, 3},
+	} {
+		ctx := &jpxContext{}
+		if _, err := jpxParseCodestream(ctx, jpxHeader{w: 4, h: 4, comps: 1, data: append(jpxBits(c.header), make([]byte, c.data)...)}.bytes()); err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		for _, ch := range ctx.tiles[0].components[0].resolutions[0].subbands[0].codeblocks[0].data {
+			got += ch.end - ch.start
+		}
+		if got != c.want {
+			t.Errorf("with %d bytes of data the code-block has %d, want %d", c.data, got, c.want)
+		}
+	}
+}
+
+// TestLongChainsOfReferences: the walks over what a value reaches went one
+// call deeper at every reference, so a chain of objects each naming the next
+// ended the process when the stack ran out, which no recover catches. The
+// stack is made smaller here, for a chain the test can afford to stand for
+// one a file can hold.
+func TestLongChainsOfReferences(t *testing.T) {
+	const n = 200000
+	// Two pages, each drawing a form whose dictionary leads to a chain of its
+	// own: the first's from object 9, the second's from 9+n.
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R /Resources << /XObject << /X 7 0 R >> >> >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R /Resources << /XObject << /Y 8 0 R >> >> >>",
+		"<< /Length 0 >> stream\n/X Do\nendstream",
+		"<< /Length 0 >> stream\n/Y Do\nendstream",
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Chain 9 0 R /Length 0 >> stream\n0 0 5 5 re f\nendstream",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Chain %d 0 R /Length 0 >> stream\n0 0 5 5 re f\nendstream", 9+n),
+	}
+	for c := range 2 {
+		for i := range n {
+			if i == n-1 {
+				objs = append(objs, "<< /End true >>")
+			} else {
+				objs = append(objs, fmt.Sprintf("<< /Next %d 0 R >>", 9+c*n+i+1))
+			}
+		}
+	}
+	data := hardeningPDF(objs...)
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+
+	d := openHardening(t, data)
+	if removed := d.RemoveUnusedObjects(); removed != 0 {
+		t.Errorf("RemoveUnusedObjects removed %d objects of the chains", removed)
+	}
+
+	d = openHardening(t, data)
+	part, err := d.Extract(PageRange{From: 1, To: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(part.objects) < n {
+		t.Errorf("the extracted page has %d objects, without its chain", len(part.objects))
+	}
+
+	d = openHardening(t, data)
+	target := NewDocument(200, 200)
+	if _, err := target.ImportPage(d, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	d = openHardening(t, data)
+	var lin bytes.Buffer
+	if _, err := d.WriteToLinearized(&lin); err != nil {
+		t.Fatal(err)
+	}
+
+	d = openHardening(t, data)
+	if err := d.DeletePage(2); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := d.WriteTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(out.Bytes(), []byte("/Next")); got != n-1 {
+		t.Errorf("the saved file has %d links of the chains, want the %d of the page kept", got, n-1)
+	}
+}
+
+// TestWalkOfValueHoldingItself: a value made in memory may hold itself; the
+// walks over what values reach stop at maxDirectDepth.
+func TestWalkOfValueHoldingItself(t *testing.T) {
+	self := pdfDict{"/Next": pdfRef{Num: 2}}
+	self["/Self"] = self
+	objects := map[int]*pdfObject{2: {Num: 2, Value: pdfDict{}}}
+	withinDeadline(t, quick, func() {
+		visited := map[int]bool{}
+		markReachable(objects, self, visited)
+		if !visited[2] {
+			t.Error("the object it names was not reached")
+		}
+	})
+}
+
+// TestDeepTreesAndFunctions: the page tree Validate walks, the number tree
+// of page labels and stitching functions in ConvertToGrayscale were followed
+// one call a level with no bound, so a chain of nodes each the only kid of
+// the one before ended the process. The stack is made smaller here, as in
+// TestLongChainsOfReferences.
+func TestDeepTreesAndFunctions(t *testing.T) {
+	const n = 100000
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+
+	// A page tree whose root has one kid, which has one kid, n deep.
+	objs := []string{"<< /Type /Catalog /Pages 2 0 R >>"}
+	for i := range n {
+		objs = append(objs, fmt.Sprintf("<< /Type /Pages /Kids [%d 0 R] /Count 1 >>", 3+i))
+	}
+	objs = append(objs, fmt.Sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 10 10] >>", 1+n))
+	path := filepath.Join(t.TempDir(), "deep.pdf")
+	if err := os.WriteFile(path, hardeningPDF(objs...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Validate(path); err != nil {
+		t.Log(err)
+	}
+
+	// Page labels whose number tree nests n deep, with a label at the
+	// bottom; and a shallow one, which is still read.
+	for _, depth := range []int{n, 3} {
+		objs = pageWith("/PageLabels 5 0 R", "", "<< >>", "")
+		for i := range depth {
+			objs = append(objs, fmt.Sprintf("<< /Kids [%d 0 R] >>", 6+i))
+		}
+		objs = append(objs, "<< /Nums [0 << /S /r /P (x) >>] >>")
+		d := openHardening(t, hardeningPDF(objs...))
+		label := mustPage(t, d).Label()
+		if depth == 3 && label != "xi" {
+			t.Errorf("the label of a tree three deep is %q", label)
+		}
+	}
+
+	// A shading whose function stitches one that stitches one, n deep; and
+	// one three deep, which is still converted.
+	for _, depth := range []int{n, 3} {
+		objs = pageWith("", "", "<< /Shading << /Sh 5 0 R >> >>", "/Sh sh")
+		objs = append(objs, "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] /Function 6 0 R >>")
+		for i := range depth {
+			objs = append(objs, fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 7+i))
+		}
+		objs = append(objs, "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>")
+		d := openHardening(t, hardeningPDF(objs...))
+		if err := d.ConvertToGrayscale(); err != nil {
+			t.Fatal(err)
+		}
+		last, _ := d.objects[6+depth].Value.(pdfDict)
+		if gray := len(last["/C0"].(pdfArray)) == 1; gray != (depth == 3) {
+			t.Errorf("%d deep: the last function is %v", depth, last)
+		}
+	}
+}
+
+// TestGrayscaleOfFunctionsJudgedInSteps: a stitching function found
+// convertible is remembered, so shadings that only judge it (another of
+// their functions cannot be converted), each grayFunctionDepth levels above
+// the one before, make a chain judged convertible from its top without going
+// deeper than that at any time; converting it from the top then went down all of it.
+func TestGrayscaleOfFunctionsJudgedInSteps(t *testing.T) {
+	const n = 100000
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+	// The functions F0..Fn from object 3, Fn of type 2; then three objects
+	// a page: its dictionary, content and shading.
+	steps := n/grayFunctionDepth + 1
+	pageAt := func(k int) int { return 3 + n + 1 + 3*k }
+	var kids []string
+	for k := range steps {
+		kids = append(kids, fmt.Sprintf("%d 0 R", pageAt(k)))
+	}
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), steps),
+	}
+	for i := range n {
+		objs = append(objs, fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 4+i))
+	}
+	objs = append(objs, "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>")
+	for k := range steps {
+		fn := "3 0 R" // the last page's: F0
+		if k < steps-1 {
+			fn = fmt.Sprintf("[%d 0 R << /FunctionType 0 >>]", 3+n-grayFunctionDepth*(k+1))
+		}
+		objs = append(objs,
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents %d 0 R /Resources << /Shading << /Sh %d 0 R >> >> >>", pageAt(k)+1, pageAt(k)+2),
+			"<< /Length 0 >> stream\n/Sh sh\nendstream",
+			"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] /Function "+fn+" >>")
+	}
+	d := openHardening(t, hardeningPDF(objs...))
+	if err := d.ConvertToGrayscale(); err != nil {
+		t.Fatal(err)
+	}
+	if top, _ := d.objects[3].Value.(pdfDict); fmt.Sprint(top["/Range"]) != "[0 1]" {
+		t.Errorf("the top function was not converted: %v", top)
+	}
+}
+
+// TestPDFAOfAttachmentNamedManyTimes: the PDF/A-2 check opens an attached
+// file to read what part it claims, and opened it again for every file
+// specification naming it when it claimed one.
+func TestPDFAOfAttachmentNamedManyTimes(t *testing.T) {
+	const specs, inner = 5000, 5000
+	// The attachment: a PDF/A-2 document of inner objects.
+	xmp := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="b"/></rdf:RDF></x:xmpmeta>`
+	attached := pageWith("/Metadata 5 0 R", "", "<< >>", "")
+	attached = append(attached, "<< /Type /Metadata /Subtype /XML /Length 0 >> stream\n"+xmp+"\nendstream")
+	for i := range inner {
+		attached = append(attached, fmt.Sprintf("<< /N %d >>", i))
+	}
+	file := hardeningPDF(attached...)
+	var list strings.Builder
+	for range specs {
+		list.WriteString("<< /Type /Filespec /F (a.pdf) /EF << /F 5 0 R >> >> ")
+	}
+	objs := pageWith("/Specs ["+list.String()+"]", "", "<< >>", "")
+	objs = append(objs, "<< /Type /EmbeddedFile /Length 0 >> stream\n"+string(file)+"\nendstream")
+	d := openHardening(t, hardeningPDF(objs...))
+	var r *PDFAValidationReport
+	withinDeadline(t, quick, func() { r = d.ValidatePDFA(PDFA2B) })
+	for _, issue := range r.Issues {
+		if issue.Rule == "EMBEDDED_FILE_NOT_PDFA" {
+			t.Errorf("the attachment claims PDF/A-2: %s", issue.Message)
+		}
+	}
+	// One that claims nothing is still reported, once.
+	d = openHardening(t, hardeningPDF(append(pageWith("/Specs ["+list.String()+"]", "", "<< >>", ""),
+		"<< /Type /EmbeddedFile /Length 0 >> stream\n%PDF-1.7\nendstream")...))
+	r = d.ValidatePDFA(PDFA2B)
+	n := 0
+	for _, issue := range r.Issues {
+		if issue.Rule == "EMBEDDED_FILE_NOT_PDFA" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d reports of an attachment that is not PDF/A, want 1", n)
 	}
 }

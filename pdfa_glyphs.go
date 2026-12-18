@@ -1227,17 +1227,23 @@ func (d *Document) pdfaCheckAttachedPDFA(format PDFAFormat, r *PDFAValidationRep
 	if format.part() == 4 {
 		allowed = append(allowed, "4")
 	}
-	reported := map[*pdfStream]bool{}
+	// Each file is opened once, whatever names it: one that claims PDF/A was
+	// opened again for every file specification naming it
+	// (GHSA-47rr-m6qm-r2rh).
+	checked := map[*pdfStream]bool{}
 	d.pdfaWalkDicts(func(dict pdfDict) {
 		ef, ok := resolveRefToDict(d.objects, dict["/EF"])
 		if !ok {
 			return
 		}
 		st, ok := resolveRef(d.objects, ef["/F"]).(*pdfStream)
-		if !ok || reported[st] || attachmentClaimsPDFA(decodedStreamData(st), allowed) {
+		if !ok || checked[st] {
 			return
 		}
-		reported[st] = true
+		checked[st] = true
+		if attachmentClaimsPDFA(decodedStreamData(st), allowed) {
+			return
+		}
 		name, _ := resolveRef(d.objects, dict["/F"]).(string)
 		r.add("EMBEDDED_FILE_NOT_PDFA", fmt.Sprintf("embedded file %q is not PDF/A-%s, as %s requires; PDF/A-3 and PDF/A-4f allow any file", name, strings.Join(allowed, ", "), format))
 	})

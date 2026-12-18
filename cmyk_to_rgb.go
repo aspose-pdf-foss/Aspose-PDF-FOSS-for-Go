@@ -71,6 +71,10 @@ type cmykConverter struct {
 	// colorantsDone are the /Colorants dictionaries converted, each in
 	// place and once: a DeviceN space may name itself in its own.
 	colorantsDone map[uintptr]bool
+	// resDone are the resource dictionaries followed: every form without
+	// /Resources of its own followed its caller's again, each time all of
+	// them, so n such forms cost n squared and nested n deep (GHSA-47rr-m6qm-r2rh).
+	resDone map[uintptr]bool
 }
 
 // cmykKind says how sc/scn operands relate to the current colour space.
@@ -257,9 +261,13 @@ func (cv *cmykConverter) appearance(v pdfValue, depth int) {
 // resources follows what a resource dictionary holds to the content streams in it.
 func (cv *cmykConverter) resources(res pdfDict) {
 	objects := cv.d.objects
-	if res == nil {
+	if res == nil || cv.resDone[dictID(res)] {
 		return
 	}
+	if cv.resDone == nil {
+		cv.resDone = map[uintptr]bool{}
+	}
+	cv.resDone[dictID(res)] = true
 	each := func(key string, fn func(v pdfValue)) {
 		if dict, ok := resolveRefToDict(objects, res[key]); ok {
 			for _, v := range dict {

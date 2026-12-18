@@ -71,6 +71,9 @@ func decodeHuffSymbolDict(wk *codecWork, r *jbig2Reader, dhTable, dwTable, bmTab
 
 		bmsize, _ := bmTable.decode(r)
 		r.align()
+		if bmsize < 0 {
+			break // a custom table can give one
+		}
 		var collective jbig2Bitmap
 		if bmsize == 0 {
 			collective = wk.bitmap(totWidth, hcHeight)
@@ -81,10 +84,7 @@ func decodeHuffSymbolDict(wk *codecWork, r *jbig2Reader, dhTable, dwTable, bmTab
 				r.align()
 			}
 		} else {
-			end := r.bytePos + bmsize
-			if end > len(r.data) {
-				end = len(r.data)
-			}
+			end := r.bytePos + min(bmsize, len(r.data)-r.bytePos)
 			collective = jbig2MMRDecode(wk, r.data[r.bytePos:end], totWidth, hcHeight)
 			r.bytePos = end
 		}

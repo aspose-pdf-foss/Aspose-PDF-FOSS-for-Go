@@ -51,9 +51,8 @@ func prunePagePaints(p *Page, data []byte, resources pdfDict) {
 		return
 	}
 	var heirs []*pdfStream
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		ap, _ := resolveRefToDict(p.doc.objects, coll.At(i).annotationBaseRef().dict["/AP"])
+	for _, a := range p.Annotations().All() {
+		ap, _ := resolveRefToDict(p.doc.objects, a.annotationBaseRef().dict["/AP"])
 		for _, state := range ap {
 			heirs = append(heirs, appearanceStreams(p.doc.objects, state)...)
 		}
