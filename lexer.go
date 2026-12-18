@@ -265,6 +265,8 @@ func (l *lexer) readLiteralString() (token, error) {
 		}
 		l.pos++
 	}
+	// A backslash may be the last byte of the data.
+	l.pos = min(l.pos, len(l.data))
 	return token{kind: tokString, raw: l.data[start:l.pos]}, nil
 }
 

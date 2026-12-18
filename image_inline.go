@@ -2,6 +2,8 @@
 
 package asposepdf
 
+import "math"
+
 // normalizeInlineDict expands abbreviated keys and values in an inline image dict.
 // A key written both ways has the value written in full, as MuPDF and Poppler
 // read it; it had whichever the map gave last, another on another run.
@@ -120,7 +122,15 @@ func inlineRawDataLen(d pdfDict) int {
 		}
 	}
 
+	// A sample has at most 16 bits; sizes past what an int holds are not
+	// an image's.
+	if bpc > 16 || w > (math.MaxInt-7)/(comps*bpc) {
+		return -1
+	}
 	bytesPerRow := (w*comps*bpc + 7) / 8
+	if h > math.MaxInt/bytesPerRow {
+		return -1
+	}
 	return bytesPerRow * h
 }
 
@@ -176,7 +186,7 @@ func parseInlineImage(l *lexer) (pdfDict, []byte) {
 	// "<whitespace>EI"), which truncates the image mid-data and swallows the
 	// operators that follow (35862.pdf: 156 1-bpp mask bars, the byte before
 	// each EI is image data, not whitespace).
-	if n := inlineRawDataLen(norm); n >= 0 && l.pos+n <= len(l.data) {
+	if n := inlineRawDataLen(norm); n >= 0 && n <= len(l.data)-l.pos {
 		start := l.pos
 		p := start + n
 		for p < len(l.data) && isWhitespace(l.data[p]) { // optional EOL before EI
