@@ -375,3 +375,55 @@ func TestPSProgramLengthBounded(t *testing.T) {
 		t.Error("a program past the bound was parsed")
 	}
 }
+
+// GHSA-47rr-m6qm-r2rh point 5: a form without resources of its own takes
+// those of what draws it, and the import read it again for every caller with
+// other resources: n forms drawing one such form of 1 MB parsed it n times.
+func TestImportReadsBorrowingFormOnce(t *testing.T) {
+	const n = 200
+	var names, draw strings.Builder
+	objs := []string{"<< /F 6 0 R >>", flated("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", strings.Repeat("0 0 m ", 1<<18))}
+	for i := range n {
+		fmt.Fprintf(&names, "/X%d %d 0 R ", i, 8+i)
+		fmt.Fprintf(&draw, "/X%d Do ", i)
+		objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject 5 0 R >> /Length 0 >> stream\n/F Do\nendstream")
+	}
+	// Object 7 is the form ImportForm takes: it draws the n forms.
+	objs = slices.Insert(objs, 2, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << "+names.String()+">> >> /Length 0 >> stream\n"+draw.String()+"\nendstream")
+	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /All 7 0 R >> >>", "/All Do"), objs...)...))
+	withinDeadline(t, 5*time.Second, func() {
+		if _, err := NewDocument(595, 842).ImportPage(src, 1); err != nil {
+			t.Fatal(err)
+		}
+		forms := mustPage(t, src).Forms()
+		if len(forms) != 1 {
+			t.Fatalf("%d forms, want 1", len(forms))
+		}
+		if _, err := NewDocument(595, 842).ImportForm(forms[0]); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A form without resources of its own whose content cannot be decoded counts
+// as drawing all that the resources of its caller list.
+func TestImportOfUndecodableBorrowingForm(t *testing.T) {
+	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /F 5 0 R /Im 6 0 R >> >>", "/F Do"),
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode /Length 0 >> stream\nnot flate\nendstream",
+		"<< /Type /XObject /Subtype /Image /Name /ListedImage /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 0 >> stream\nx\nendstream")...))
+	dst := NewDocument(595, 842)
+	f, err := dst.ImportPage(src, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mustPage(t, dst).AddForm(f, Rectangle{URX: 100, URY: 100}); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if _, err := dst.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "/ListedImage") {
+		t.Error("the image of a page whose form cannot be read was left out")
+	}
+}

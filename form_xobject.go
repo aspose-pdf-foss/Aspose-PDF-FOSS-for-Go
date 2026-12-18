@@ -182,6 +182,7 @@ func (d *Document) ImportForm(form *XForm) (*XForm, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer form.doc.holdDecoded().release()
 	w := newDrawnWalk(form.doc.objects)
 	if st, ok := resolveRef(form.doc.objects, pdfRef{Num: srcID}).(*pdfStream); ok {
 		w.stream(st, nil, 0)
