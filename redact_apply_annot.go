@@ -60,9 +60,7 @@ import (
 // per PAGE, not per placement tree.
 func redactAnnotationAppearances(p *Page, regions []QuadPoint, pageResources pdfDict, budget *formRedactBudget) error {
 	objects := p.doc.objects
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		a := coll.At(i)
+	for _, a := range p.Annotations().All() {
 		if _, isRedact := a.(*RedactAnnotation); isRedact {
 			continue // about to be deleted anyway; its own mark-mode preview carries nothing worth redacting into
 		}

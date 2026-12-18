@@ -45,10 +45,19 @@ func decodeJPEG(data []byte) (image.Image, error) {
 }
 
 // decodeExtracted decodes the Data of an extracted image: a PNG made here, or
-// a JPEG as it is in the document.
+// a JPEG as it is in the document. The data of a /DCTDecode stream may be a
+// PNG or a GIF too, which image.Decode reads, and those are held to the size
+// any image is: 400 KB of PNG says 20,000 by 20,000 pixels.
 func decodeExtracted(img *Image) (image.Image, error) {
 	if bytes.HasPrefix(img.Data, []byte{0xff, 0xd8}) {
 		return decodeJPEG(img.Data)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(img.Data))
+	if err != nil {
+		return nil, err
+	}
+	if imageTooLarge(cfg.Width, cfg.Height) {
+		return nil, fmt.Errorf("%s of %dx%d is over the limit of %d pixels", format, cfg.Width, cfg.Height, maxImagePixels)
 	}
 	m, _, err := image.Decode(bytes.NewReader(img.Data))
 	return m, err

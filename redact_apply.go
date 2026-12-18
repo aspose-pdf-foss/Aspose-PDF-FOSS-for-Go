@@ -383,10 +383,9 @@ func (d *Document) ApplyRedactions() error {
 func applyRedactionsToPage(p *Page, images *imageRedactor) error {
 	// 1. Collect regions and redact annotation pointers.
 	regions := collectRedactRegions(p)
-	coll := p.Annotations()
 	var redacts []*RedactAnnotation
-	for i := 0; i < coll.Count(); i++ {
-		if ra, ok := coll.At(i).(*RedactAnnotation); ok {
+	for _, a := range p.Annotations().All() {
+		if ra, ok := a.(*RedactAnnotation); ok {
 			redacts = append(redacts, ra)
 		}
 	}
@@ -411,9 +410,11 @@ func applyRedactionsToPage(p *Page, images *imageRedactor) error {
 	}
 
 	// 7. Remove every redact annotation from the collection.
-	for _, ra := range redacts {
-		coll.Delete(ra)
+	gone := make([]Annotation, len(redacts))
+	for i, ra := range redacts {
+		gone[i] = ra
 	}
+	p.Annotations().deleteAll(gone)
 
 	return nil
 }
@@ -560,9 +561,8 @@ func appearanceLists(p *Page, resources pdfDict, named map[string]bool) bool {
 		return false
 	}
 	objects := p.doc.objects
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		ap, _ := resolveRefToDict(objects, coll.At(i).annotationBaseRef().dict["/AP"])
+	for _, a := range p.Annotations().All() {
+		ap, _ := resolveRefToDict(objects, a.annotationBaseRef().dict["/AP"])
 		for _, key := range []string{"/N", "/D", "/R"} {
 			for _, st := range appearanceStreams(objects, ap[key]) {
 				if _, own := st.Dict["/Resources"]; own {
@@ -646,9 +646,8 @@ func (p *Page) bumpContentGen() {
 // — see maxFormRedactWork.
 func pagePreservedXObjectNames(p *Page, objects map[int]*pdfObject, resources pdfDict, budget *formRedactBudget) map[string]bool {
 	preserve := map[string]bool{}
-	coll := p.Annotations()
-	for i := 0; i < coll.Count(); i++ {
-		base := coll.At(i).annotationBaseRef()
+	for _, a := range p.Annotations().All() {
+		base := a.annotationBaseRef()
 		apVal, ok := base.dict["/AP"]
 		if !ok {
 			continue

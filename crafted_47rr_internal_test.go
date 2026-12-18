@@ -5,6 +5,10 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	imggif "image/gif"
+	"image/png"
 	"math"
 	"slices"
 	"strings"
@@ -602,5 +606,123 @@ func TestFormGraphOfSharedResources(t *testing.T) {
 	}
 	if !slices.Equal(ids, want) {
 		t.Errorf("%d numbers, want the resources and the %d forms and lists once each", len(ids), 2*n)
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 14: the data of a /DCTDecode stream that is a
+// PNG or a GIF went to image.Decode as it was, past the size limit of
+// images: 388 KB of PNG for 20,000 by 20,000 pixels took 3.3 GB.
+func TestExtractedNonJPEGWithinTheLimit(t *testing.T) {
+	defer func(v int) { maxImagePixels = v }(maxImagePixels)
+	maxImagePixels = 1 << 20
+	encode := func(w, h int, gif bool) []byte {
+		var b bytes.Buffer
+		m := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{color.Gray{}})
+		if gif {
+			mustT(t, imggif.Encode(&b, m, nil))
+		} else {
+			mustT(t, png.Encode(&b, m))
+		}
+		return b.Bytes()
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+		ok   bool
+	}{
+		{"a PNG within the limit", encode(1024, 1024, false), true},
+		{"a PNG past it", encode(2048, 1024, false), false},
+		{"a GIF past it", encode(2048, 1024, true), false},
+		{"neither", []byte("no image"), false},
+	} {
+		var err error
+		n := allocatedDuring(func() { _, err = decodeExtracted(&Image{Data: c.data}) })
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if !c.ok && n > 1<<20 {
+			t.Errorf("%s: %d bytes allocated", c.name, n)
+		}
+	}
+}
+
+// TestRedactionOfManyAnnotations: applying redactions to a page went over
+// its annotations through Count and At, each of which lists them again, and
+// deleted them one at a time, each rewriting /Annots; replies (/IRT) and
+// popups that go with a covered annotation were found a pass over the page
+// per link, so a chain listed last first took the square of its length.
+func TestRedactionOfManyAnnotations(t *testing.T) {
+	const redacts, chained, kept = 4000, 20000, 20000
+	objs := pageWith("", "/Annots 5 0 R", "<< >>", "")
+	objs = append(objs, "") // the /Annots array, filled in below
+	var list []string
+	add := func(dict string) int {
+		objs = append(objs, dict)
+		list = append(list, fmt.Sprintf("%d 0 R", len(objs)))
+		return len(objs)
+	}
+	for range redacts {
+		add("<< /Type /Annot /Subtype /Redact /Rect [0 0 50 50] >>")
+	}
+	root := add("<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] >>")
+	// The replies, each to the one before, listed last first. Every tenth
+	// has a popup, which it names as /Popup, or which names it as /Parent,
+	// or both.
+	keptFirst := len(objs) + chained + (chained+9)/10 + 1
+	var chain []int
+	for i, prev := 0, root; i < chained; i++ {
+		n := len(objs) + 1
+		dict := fmt.Sprintf("<< /Type /Annot /Subtype /Text /Rect [100 100 110 110] /IRT %d 0 R", prev)
+		if i%30 == 0 || i%30 == 20 {
+			dict += fmt.Sprintf(" /Popup %d 0 R", n+1)
+		} else if i%30 == 5 {
+			dict += fmt.Sprintf(" /Popup %d 0 R", keptFirst) // not a popup: it stays
+		}
+		objs = append(objs, dict+" >>")
+		chain = append(chain, n)
+		if i%10 == 0 {
+			parent := ""
+			if i%30 != 0 {
+				parent = fmt.Sprintf("/Parent %d 0 R", n)
+			}
+			objs = append(objs, "<< /Type /Annot /Subtype /Popup /Rect [120 120 190 190] "+parent+" >>")
+			chain = append(chain, n+1)
+		}
+		prev = n
+	}
+	for _, n := range slices.Backward(chain) {
+		list = append(list, fmt.Sprintf("%d 0 R", n))
+	}
+	// Not covered, and not a popup or a reply of what is: a /Parent or a
+	// /Popup naming a covered annotation does not take them.
+	if len(objs)+1 != keptFirst {
+		t.Fatalf("the first kept annotation is %d, not %d", len(objs)+1, keptFirst)
+	}
+	for i := range kept {
+		switch i % 3 {
+		case 0:
+			add(fmt.Sprintf("<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /Parent %d 0 R >>", root))
+		case 1:
+			add("<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] >>")
+		default:
+			add(fmt.Sprintf("<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /Popup %d 0 R >>", root))
+		}
+	}
+	objs[4] = "[" + strings.Join(list, " ") + "]"
+	d := openHardening(t, hardeningPDF(objs...))
+	withinDeadline(t, quick, func() {
+		if err := d.ApplyRedactions(); err != nil {
+			t.Error(err)
+		}
+	})
+	left := mustPage(t, d).Annotations().All()
+	if len(left) != kept {
+		t.Errorf("%d annotations left, want the %d not covered", len(left), kept)
+	}
+	for _, a := range left {
+		if _, ok := a.(*SquareAnnotation); !ok {
+			t.Errorf("%T left", a)
+			break
+		}
 	}
 }

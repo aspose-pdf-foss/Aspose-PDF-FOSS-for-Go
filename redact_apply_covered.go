@@ -2,7 +2,11 @@
 
 package asposepdf
 
-import "sort"
+import (
+	"maps"
+	"slices"
+	"sort"
+)
 
 // maxCoverRegions bounds the regions a rectangle is tested against together;
 // with more overlapping it, only one region holding it whole counts.
@@ -49,6 +53,7 @@ func removeCoveredAnnotations(p *Page, regions []QuadPoint) {
 			m.touch(p.pageObj().Num)
 		}
 	}
+	var taken []Annotation
 	for _, a := range items {
 		if _, redact := a.(*RedactAnnotation); !redact && going[a.annotationBaseRef().objID] {
 			if base := a.annotationBaseRef(); m != nil {
@@ -56,9 +61,10 @@ func removeCoveredAnnotations(p *Page, regions []QuadPoint) {
 				m.touch(p.pageObj().Num)
 			}
 			unlistAppearances(a.annotationBaseRef().dict)
-			coll.Delete(a)
+			taken = append(taken, a)
 		}
 	}
+	coll.deleteAll(taken)
 }
 
 // coveredAnnotations tells which of a page's annotations applying the regions
@@ -88,30 +94,37 @@ func coveredAnnotations(objects map[int]*pdfObject, items []Annotation, regions 
 		going[base.objID] = true
 	}
 
-	names := func(v pdfValue) bool {
-		r, ok := v.(pdfRef)
-		return ok && going[r.Num]
-	}
+	// What goes with one that goes: a reply (/IRT) to it, and its popup,
+	// which names it as /Parent or which it names as /Popup. Followed from
+	// each that goes, once: a chain listed last first took a pass over the
+	// page's annotations per link.
 	popups := map[int]bool{}
 	for _, a := range items {
-		base := a.annotationBaseRef()
-		if r, ok := base.dict["/Popup"].(pdfRef); ok && going[base.objID] {
-			popups[r.Num] = true
+		if base := a.annotationBaseRef(); dictGetName(base.dict, "/Subtype") == "/Popup" {
+			popups[base.objID] = true
 		}
 	}
-	for grew := true; grew; {
-		grew = false
-		for _, a := range items {
-			base := a.annotationBaseRef()
-			if going[base.objID] {
-				continue
-			}
-			popup := dictGetName(base.dict, "/Subtype") == "/Popup"
-			if names(base.dict["/IRT"]) || popup && (names(base.dict["/Parent"]) || popups[base.objID]) {
-				going[base.objID], grew = true, true
-				if r, ok := base.dict["/Popup"].(pdfRef); ok {
-					popups[r.Num] = true
-				}
+	with := map[int][]int{}
+	for _, a := range items {
+		base := a.annotationBaseRef()
+		if r, ok := base.dict["/IRT"].(pdfRef); ok {
+			with[r.Num] = append(with[r.Num], base.objID)
+		}
+		if r, ok := base.dict["/Parent"].(pdfRef); ok && popups[base.objID] {
+			with[r.Num] = append(with[r.Num], base.objID)
+		}
+		if r, ok := base.dict["/Popup"].(pdfRef); ok && popups[r.Num] {
+			with[base.objID] = append(with[base.objID], r.Num)
+		}
+	}
+	queue := slices.Collect(maps.Keys(going))
+	for len(queue) > 0 {
+		n := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, next := range with[n] {
+			if !going[next] {
+				going[next] = true
+				queue = append(queue, next)
 			}
 		}
 	}
