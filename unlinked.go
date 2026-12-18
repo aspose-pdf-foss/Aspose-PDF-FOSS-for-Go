@@ -283,35 +283,16 @@ func (d *Document) forgetLostFonts() {
 // markUnlinked collects into dead the objects v reaches that are not live.
 // It does not go through a live object: what that one reaches is live too.
 func (d *Document) markUnlinked(v pdfValue, limit int, live, dead map[int]bool) {
-	switch val := v.(type) {
-	case pdfRef:
-		if val.Num >= limit || live[val.Num] || dead[val.Num] {
-			return
+	valueWalk{objects: d.objects, follow: func(num int, _ *pdfObject) bool {
+		if num >= limit || live[num] || dead[num] {
+			return false
 		}
-		obj, ok := d.objects[val.Num]
-		if !ok {
-			return
-		}
-		dead[val.Num] = true
-		d.markUnlinked(obj.Value, limit, live, dead)
-	case pdfDict:
+		dead[num] = true
+		return true
+	}, skip: func(dict pdfDict, key string) bool {
 		// A page's /Parent is not followed, as in unlinkPage.
-		page := dictGetName(val, "/Type") == "/Page"
-		for k, dv := range val {
-			if page && k == "/Parent" {
-				continue
-			}
-			d.markUnlinked(dv, limit, live, dead)
-		}
-	case pdfArray:
-		for _, av := range val {
-			d.markUnlinked(av, limit, live, dead)
-		}
-	case *pdfStream:
-		for _, dv := range val.Dict {
-			d.markUnlinked(dv, limit, live, dead)
-		}
-	}
+		return key == "/Parent" && dictGetName(dict, "/Type") == "/Page"
+	}}.run(v)
 }
 
 // errHandleObjectGone is the error of placing something whose object the

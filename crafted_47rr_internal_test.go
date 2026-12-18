@@ -10,6 +10,7 @@ import (
 	imggif "image/gif"
 	"image/png"
 	"math"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -831,4 +832,83 @@ func TestJPXCodeBlockLongerThanItsData(t *testing.T) {
 			t.Errorf("with %d bytes of data the code-block has %d, want %d", c.data, got, c.want)
 		}
 	}
+}
+
+// TestLongChainsOfReferences: the walks over what a value reaches went one
+// call deeper at every reference, so a chain of objects each naming the next
+// ended the process when the stack ran out, which no recover catches. The
+// stack is made smaller here, for a chain the test can afford to stand for
+// one a file can hold.
+func TestLongChainsOfReferences(t *testing.T) {
+	const n = 200000
+	// Two pages, each drawing a form whose dictionary leads to a chain of its
+	// own: the first's from object 9, the second's from 9+n.
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R /Resources << /XObject << /X 7 0 R >> >> >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R /Resources << /XObject << /Y 8 0 R >> >> >>",
+		"<< /Length 0 >> stream\n/X Do\nendstream",
+		"<< /Length 0 >> stream\n/Y Do\nendstream",
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Chain 9 0 R /Length 0 >> stream\n0 0 5 5 re f\nendstream",
+		fmt.Sprintf("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Chain %d 0 R /Length 0 >> stream\n0 0 5 5 re f\nendstream", 9+n),
+	}
+	for c := range 2 {
+		for i := range n {
+			if i == n-1 {
+				objs = append(objs, "<< /End true >>")
+			} else {
+				objs = append(objs, fmt.Sprintf("<< /Next %d 0 R >>", 9+c*n+i+1))
+			}
+		}
+	}
+	data := hardeningPDF(objs...)
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+
+	d := openHardening(t, data)
+	if removed := d.RemoveUnusedObjects(); removed != 0 {
+		t.Errorf("RemoveUnusedObjects removed %d objects of the chains", removed)
+	}
+
+	d = openHardening(t, data)
+	part, err := d.Extract(PageRange{From: 1, To: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(part.objects) < n {
+		t.Errorf("the extracted page has %d objects, without its chain", len(part.objects))
+	}
+
+	d = openHardening(t, data)
+	target := NewDocument(200, 200)
+	if _, err := target.ImportPage(d, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	d = openHardening(t, data)
+	if err := d.DeletePage(2); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := d.WriteTo(&out); err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(out.Bytes(), []byte("/Next")); got != n-1 {
+		t.Errorf("the saved file has %d links of the chains, want the %d of the page kept", got, n-1)
+	}
+}
+
+// TestWalkOfValueHoldingItself: a value made in memory may hold itself; the
+// walks over what values reach stop at maxDirectDepth.
+func TestWalkOfValueHoldingItself(t *testing.T) {
+	self := pdfDict{"/Next": pdfRef{Num: 2}}
+	self["/Self"] = self
+	objects := map[int]*pdfObject{2: {Num: 2, Value: pdfDict{}}}
+	withinDeadline(t, quick, func() {
+		visited := map[int]bool{}
+		markReachable(objects, self, visited)
+		if !visited[2] {
+			t.Error("the object it names was not reached")
+		}
+	})
 }
