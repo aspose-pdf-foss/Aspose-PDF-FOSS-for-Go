@@ -949,6 +949,12 @@ type paintScan struct {
 	fill, stroke         string // the operators setting it directly
 	seen                 map[*pdfStream]bool
 	check                func(data []byte) string
+	// spaces holds the least depth at which colorSpace went into a colour
+	// space that is an object, since its outermost call. Met again no
+	// shallower, the space adds nothing: true ends the walk, so it answered
+	// false or is still being gone through. A DeviceN space may name itself
+	// in its /Colorants many times.
+	spaces map[int]int
 }
 
 func (s *paintScan) page(p *Page) string {
@@ -1029,6 +1035,18 @@ func (s *paintScan) remapped(res pdfDict) bool {
 func (s *paintScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
 	if depth > maxColorSpaceDepth {
 		return false
+	}
+	if depth == 0 {
+		clear(s.spaces)
+	}
+	if ref, ok := v.(pdfRef); ok {
+		if at, met := s.spaces[ref.Num]; met && at <= depth {
+			return false
+		}
+		if s.spaces == nil {
+			s.spaces = map[int]int{}
+		}
+		s.spaces[ref.Num] = depth
 	}
 	objects := s.d.objects
 	switch t := resolveRef(objects, v).(type) {
