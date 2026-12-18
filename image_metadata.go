@@ -25,8 +25,9 @@ func (d *Document) removeImageFileMetadata() {
 }
 
 // stripImageFile does that for one stream. An image file may be packed once
-// more, /Filter [/FlateDecode /DCTDecode]: it is left unpacked when something
-// is taken out of it, since the image file is compressed by itself.
+// more, /Filter [/FlateDecode /DCTDecode]: unpacked, it is charged to what the
+// call may decode, and packed again with Flate when something is taken out of
+// it. Left unpacked, a file of zeros grew a thousandfold in the output.
 func stripImageFile(st *pdfStream) {
 	filters := filterChain(st.Dict)
 	if len(filters) == 0 {
@@ -42,9 +43,9 @@ func stripImageFile(st *pdfStream) {
 	default:
 		return
 	}
-	data, parms, err := unwrapImageFile(st.Dict, st.Data, filters)
+	data, parms, err := unwrapImageFile(st, filters)
 	if err != nil {
-		return // no reader gets to the image either
+		return // no reader gets to the image either, or not within the call
 	}
 	out := strip(data)
 	if bytes.Equal(out, data) {
@@ -53,28 +54,30 @@ func stripImageFile(st *pdfStream) {
 	st.Data = out
 	st.memo.Store(nil)
 	if last > 0 {
-		st.Dict["/Filter"] = pdfName(filters[last])
+		st.Data = flateEncode(out)
+		st.Dict["/Filter"] = pdfArray{pdfName("/FlateDecode"), pdfName(filters[last])}
 		delete(st.Dict, "/DecodeParms")
 		if parms != nil {
-			st.Dict["/DecodeParms"] = parms
+			st.Dict["/DecodeParms"] = pdfArray{pdfNull{}, parms}
 		}
 	}
 }
 
-// unwrapImageFile undoes the filters around the last one, which is the image
-// file's own, and gives that one's parameters.
-func unwrapImageFile(dict pdfDict, data []byte, filters []string) ([]byte, pdfDict, error) {
+// unwrapImageFile undoes the filters of a stream around the last one, which is
+// the image file's own, and gives that one's parameters. What they make is
+// charged to the stream's document as its decoding is.
+func unwrapImageFile(st *pdfStream, filters []string) ([]byte, pdfDict, error) {
 	last := len(filters) - 1
-	list := toParamsList(dict["/DecodeParms"], len(filters))
+	list := toParamsList(st.Dict["/DecodeParms"], len(filters))
 	if last == 0 {
-		return data, list[0], nil
+		return st.Data, list[0], nil
 	}
 	outer, inner := pdfArray{}, pdfArray{}
 	for i, f := range filters[:last] {
 		outer = append(outer, pdfName(f))
 		inner = append(inner, list[i])
 	}
-	data, err := decodeStream(pdfDict{"/Filter": outer, "/DecodeParms": inner}, data)
+	data, err := decodeStreamOnce(&pdfStream{Dict: pdfDict{"/Filter": outer, "/DecodeParms": inner}, Data: st.Data, lazy: st.lazy})
 	return data, list[last], err
 }
 
@@ -200,10 +203,16 @@ func stripJPX(data []byte) []byte {
 	if jpxParseBoxes(data) == nil {
 		return data
 	}
-	return stripBoxes(data)
+	return stripBoxes(data, 0)
 }
 
-func stripBoxes(data []byte) []byte {
+// maxJPXBoxDepth bounds the superboxes gone into: a file has two or three
+// levels, and below the bound a box is kept as it is. Each level copies what
+// is below it, so a file of nested boxes took time and memory as the square
+// of its length.
+const maxJPXBoxDepth = 8
+
+func stripBoxes(data []byte, depth int) []byte {
 	var out []byte
 	for p := 0; p+8 <= len(data); {
 		// As jpxParseBoxes reads them.
@@ -226,8 +235,8 @@ func stripBoxes(data []byte) []byte {
 		}
 		if kind == "jp2c" {
 			body = stripCodestream(body)
-		} else if slices.Contains(jpxSuperBoxes, kind) {
-			body = stripBoxes(body)
+		} else if slices.Contains(jpxSuperBoxes, kind) && depth < maxJPXBoxDepth {
+			body = stripBoxes(body, depth+1)
 		}
 		if n := len(body) + 8; int64(n) <= 0xffffffff {
 			out = binary.BigEndian.AppendUint32(out, uint32(n))

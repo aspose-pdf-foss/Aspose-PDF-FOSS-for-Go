@@ -500,3 +500,76 @@ func TestRedactionOfImageWithNegativeICCComponents(t *testing.T) {
 		}
 	}
 }
+
+// jpegOfZeros is a JPEG file of a comment and scan data of n zeros: what
+// Sanitize keeps of it is the scan.
+func jpegOfZeros(comment string, n int) []byte {
+	b := []byte{0xff, 0xd8, 0xff, 0xfe, 0, byte(len(comment) + 2)}
+	b = append(b, comment...)
+	b = append(b, 0xff, 0xda, 0, 2)
+	b = append(b, make([]byte, n)...)
+	return append(b, 0xff, 0xd9)
+}
+
+// GHSA-47rr-m6qm-r2rh point 11: Sanitize kept an image file it took a
+// comment out of unpacked, so 64 KB of Flate around 64 MB of scan data went
+// into the output as 64 MB.
+func TestSanitizedImageFileStaysPacked(t *testing.T) {
+	file := string(jpegOfZeros("SECRET-COMMENT", 16<<20))
+	d := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /Im 5 0 R >> >>", "q 10 0 0 10 0 0 cm /Im Do Q"),
+		strings.Replace(flated("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8", file),
+			"/Filter /FlateDecode", "/Filter [/FlateDecode /DCTDecode] /DecodeParms [null << /ColorTransform 0 >>]", 1))...))
+	if _, err := d.Sanitize(HiddenDataSanitizationOptions{RemoveMetadata: true}); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if _, err := d.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Len() > 1<<20 {
+		t.Errorf("the output has %d bytes", b.Len())
+	}
+	back := openHardening(t, b.Bytes())
+	xo, _ := resolveRefToDict(back.objects, mustPage(t, back).pageResources()["/XObject"])
+	st := resolveRef(back.objects, xo["/Im"]).(*pdfStream)
+	data, err := decodeStreamOnce(&pdfStream{Dict: pdfDict{"/Filter": pdfName("/FlateDecode")}, Data: st.Data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := jpegOfZeros("", 16<<20); !bytes.Equal(data, append(want[:2:2], want[6:]...)) {
+		t.Errorf("the image file is %d bytes, comment left: %v", len(data), bytes.Contains(data, []byte("SECRET")))
+	}
+	if parms := toParamsList(st.Dict["/DecodeParms"], 2)[1]; parms["/ColorTransform"] != 0 {
+		t.Errorf("the parameters of the image's own filter: %v", st.Dict["/DecodeParms"])
+	}
+}
+
+// What unpacking an image file makes is charged to the call: past what it
+// may decode, the file is left as it is.
+func TestImageFileUnpackedWithinTheCall(t *testing.T) {
+	file := string(jpegOfZeros("SECRET-COMMENT", 1<<20))
+	d := openHardening(t, hardeningPDF(append(pageWith("", "", "<< >>", ""),
+		strings.Replace(flated("/Type /XObject /Subtype /Image /Width 8 /Height 8", file), "/Filter /FlateDecode", "/Filter [/FlateDecode /DCTDecode]", 1))...))
+	st := d.objects[5].Value.(*pdfStream)
+	stored := st.Data
+	l := d.holdDecoded()
+	l.left = 1 << 10
+	stripImageFile(st)
+	l.release()
+	if !bytes.Equal(st.Data, stored) {
+		t.Error("an image file was unpacked past what the call may decode")
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 10: each level of nested JPEG 2000 superboxes
+// copied what was below it, so 80,000 of them in 1.7 KB took nine seconds.
+func TestSanitizeOfNestedJPXBoxes(t *testing.T) {
+	data := slices.Concat(jpxBox("jp2c", false, []byte{0xff, 0x4f, 0xff, 0xd9}), bytes.Repeat([]byte("\x00\x00\x00\x00jp2h"), 80_000))
+	d := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /Im 5 0 R >> >>", "/Im Do"),
+		strings.Replace(flated("/Type /XObject /Subtype /Image /Width 1 /Height 1", string(data)), "/Filter /FlateDecode", "/Filter [/FlateDecode /JPXDecode]", 1))...))
+	withinDeadline(t, 5*time.Second, func() {
+		if _, err := d.Sanitize(HiddenDataSanitizationOptions{RemoveMetadata: true}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
