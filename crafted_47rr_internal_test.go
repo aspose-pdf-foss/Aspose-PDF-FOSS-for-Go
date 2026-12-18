@@ -1021,3 +1021,45 @@ func TestGrayscaleOfFunctionsJudgedInSteps(t *testing.T) {
 		t.Errorf("the top function was not converted: %v", top)
 	}
 }
+
+// TestPDFAOfAttachmentNamedManyTimes: the PDF/A-2 check opens an attached
+// file to read what part it claims, and opened it again for every file
+// specification naming it when it claimed one.
+func TestPDFAOfAttachmentNamedManyTimes(t *testing.T) {
+	const specs, inner = 5000, 5000
+	// The attachment: a PDF/A-2 document of inner objects.
+	xmp := `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="b"/></rdf:RDF></x:xmpmeta>`
+	attached := pageWith("/Metadata 5 0 R", "", "<< >>", "")
+	attached = append(attached, "<< /Type /Metadata /Subtype /XML /Length 0 >> stream\n"+xmp+"\nendstream")
+	for i := range inner {
+		attached = append(attached, fmt.Sprintf("<< /N %d >>", i))
+	}
+	file := hardeningPDF(attached...)
+	var list strings.Builder
+	for range specs {
+		list.WriteString("<< /Type /Filespec /F (a.pdf) /EF << /F 5 0 R >> >> ")
+	}
+	objs := pageWith("/Specs ["+list.String()+"]", "", "<< >>", "")
+	objs = append(objs, "<< /Type /EmbeddedFile /Length 0 >> stream\n"+string(file)+"\nendstream")
+	d := openHardening(t, hardeningPDF(objs...))
+	var r *PDFAValidationReport
+	withinDeadline(t, quick, func() { r = d.ValidatePDFA(PDFA2B) })
+	for _, issue := range r.Issues {
+		if issue.Rule == "EMBEDDED_FILE_NOT_PDFA" {
+			t.Errorf("the attachment claims PDF/A-2: %s", issue.Message)
+		}
+	}
+	// One that claims nothing is still reported, once.
+	d = openHardening(t, hardeningPDF(append(pageWith("/Specs ["+list.String()+"]", "", "<< >>", ""),
+		"<< /Type /EmbeddedFile /Length 0 >> stream\n%PDF-1.7\nendstream")...))
+	r = d.ValidatePDFA(PDFA2B)
+	n := 0
+	for _, issue := range r.Issues {
+		if issue.Rule == "EMBEDDED_FILE_NOT_PDFA" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d reports of an attachment that is not PDF/A, want 1", n)
+	}
+}
