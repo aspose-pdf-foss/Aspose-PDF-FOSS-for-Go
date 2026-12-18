@@ -754,3 +754,81 @@ func TestCMYKOfFormsBorrowingResources(t *testing.T) {
 		}
 	}
 }
+
+// TestHuffmanSymbolsOfNegativeSize: a custom table may give a size of the
+// collective bitmap below zero, which sliced the data backwards.
+func TestHuffmanSymbolsOfNegativeSize(t *testing.T) {
+	one := newHuffTable([]huffLine{{prefLen: 1, rangeLow: 1}})                              // "0" is 1
+	width := newHuffTable([]huffLine{{prefLen: 1, rangeLow: 1}, {prefLen: 1, isOOB: true}}) // "0" is 1, "1" ends the class
+	export := newHuffTable([]huffLine{{prefLen: 1}, {prefLen: 1, rangeLow: 1}})             // "0" is 0, "1" is 1
+	for _, size := range []int{-100, -1, 0, 3, 1 << 30} {
+		bm := newHuffTable([]huffLine{{prefLen: 1, rangeLow: size}})
+		// A height of 1, one symbol of width 1, the end of the class, the size;
+		// a row of the bitmap uncompressed; none left out and one exported.
+		data := []byte{0b0010_0000, 0x80, 0b0100_0000}
+		var syms []jbig2Bitmap
+		noPanic(t, fmt.Sprintf("BMSIZE %d", size), func() {
+			syms = decodeHuffSymbolDict(&codecWork{left: 1 << 20}, newJBIG2Reader(data, 0), one, width, bm, export, nil, 1, 1)
+		})
+		if size < 0 && len(syms) != 0 || size == 0 && (len(syms) != 1 || syms[0][0][0] != 1) {
+			t.Errorf("BMSIZE %d: %v", size, syms)
+		}
+	}
+}
+
+// jpxBits packs bits as a packet header holds them: after a byte 0xff the
+// next one carries seven.
+func jpxBits(bits string) []byte {
+	var out []byte
+	cur, n, width := 0, 0, 8
+	for _, c := range bits {
+		cur = cur<<1 | int(c-'0')
+		if n++; n == width {
+			out = append(out, byte(cur))
+			width = 8
+			if cur == 0xff {
+				width = 7
+			}
+			cur, n = 0, 0
+		}
+	}
+	if n > 0 {
+		out = append(out, byte(cur<<(width-n)))
+	}
+	return out
+}
+
+// TestJPXCodeBlockLongerThanItsData: the length of a code-block's data is
+// read from up to 32 bits, and room for it was made before the data was
+// looked at.
+func TestJPXCodeBlockLongerThanItsData(t *testing.T) {
+	// A packet with something in it; its one code-block included, no zero
+	// bit planes, one pass; Lblock raised from 3 to 31; a length of 31 ones.
+	header := "1" + "1" + "1" + "0" + strings.Repeat("1", 28) + "0" + strings.Repeat("1", 31)
+	b := jpxHeader{w: 4, h: 4, comps: 1, data: append(jpxBits(header), make([]byte, 16)...)}.bytes()
+	if n := allocatedDuring(func() { _, _, _, _, _ = jpxDecode(b) }); n > 16<<20 {
+		t.Errorf("decoding allocated %d MiB", n>>20)
+	}
+	// What the code-block is given: the data there is, and an ordinary
+	// length as it is.
+	for _, c := range []struct {
+		header string
+		data   int
+		want   int
+	}{
+		{header, 16, 16},
+		{"1" + "1" + "1" + "0" + "0" + "011", 5, 3},
+	} {
+		ctx := &jpxContext{}
+		if _, err := jpxParseCodestream(ctx, jpxHeader{w: 4, h: 4, comps: 1, data: append(jpxBits(c.header), make([]byte, c.data)...)}.bytes()); err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		for _, ch := range ctx.tiles[0].components[0].resolutions[0].subbands[0].codeblocks[0].data {
+			got += ch.end - ch.start
+		}
+		if got != c.want {
+			t.Errorf("with %d bytes of data the code-block has %d, want %d", c.data, got, c.want)
+		}
+	}
+}
