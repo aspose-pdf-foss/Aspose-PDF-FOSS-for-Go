@@ -334,6 +334,10 @@ func (d *Document) fixDeviceNColorants() {
 	s := d.spotSpacesInUse()
 	lacking := map[*pdfValue]bool{}
 	for _, space := range s.deviceN {
+		// A space of more colourants than PDF/A-2 allows cannot conform.
+		if names, _ := resolveRefToArray(d.objects, space[1]); len(names) > pdfaMaxDeviceN {
+			continue
+		}
 		if len(d.missingColorants(space)) > 0 {
 			lacking[&space[0]] = true
 		}
@@ -350,17 +354,20 @@ func (d *Document) fixDeviceNColorants() {
 			known[name], knownSig[name] = sep, sig
 		}
 	}
-	cv := &cmykConverter{d: d}
+	f := &colorantFixer{d: d, cv: &cmykConverter{d: d}, parsed: map[int]pdfFunc{}, costs: map[pdfFunc]int{}, work: fixColorantsWork}
 	d.replaceArrays(func(space pdfArray) (pdfArray, bool) {
 		if len(space) == 0 || !lacking[&space[0]] {
 			return space, false
 		}
-		names, _ := resolveRefToArray(d.objects, space[1])
 		colorants, attrs := d.deviceNColorantDict(space)
 		added := pdfDict{}
+		var tint *tintSampler
 		for _, name := range d.missingColorants(space) {
 			if known[name] == nil {
-				sep, ok := d.separationOfDeviceN(cv, space, names, name)
+				if tint == nil {
+					tint = f.sampler(space)
+				}
+				sep, ok := tint.separation(name)
 				if !ok {
 					continue
 				}
@@ -388,33 +395,69 @@ func (d *Document) fixDeviceNColorants() {
 	})
 }
 
-// separationOfDeviceN is the Separation space of one colourant of a DeviceN
-// space: the space's alternate, and its tint transform with every other
-// colourant at none. For a space of one colourant that is the transform
-// itself; otherwise a sampled function of 256 values of 16 bits.
-func (d *Document) separationOfDeviceN(cv *cmykConverter, space, names pdfArray, name string) (pdfArray, bool) {
-	index := slices.IndexFunc(names, func(e pdfValue) bool { return operandName(resolveRef(d.objects, e)) == name })
-	if index < 0 {
-		return nil, false
+// fixColorantsWork bounds the steps of the tint transforms a conversion
+// evaluates to fill in /Colorants: some hundreds of spaces of ordinary
+// transforms. What is past it is left, and reported.
+const fixColorantsWork = 1 << 26
+
+// tintSamples is the number of values of a colourant's tint a made Separation
+// space's sampled function has.
+const tintSamples = 256
+
+// colorantFixer is what fixDeviceNColorants keeps from one DeviceN space to
+// the next: the transforms parsed, by object, and what is left of the work.
+type colorantFixer struct {
+	d      *Document
+	cv     *cmykConverter
+	parsed map[int]pdfFunc
+	costs  map[pdfFunc]int
+	work   int
+}
+
+// tintSampler makes the Separation spaces of the colourants of one DeviceN
+// space, its colourants indexed and its tint transform parsed once.
+type tintSampler struct {
+	f      *colorantFixer
+	space  pdfArray
+	index  map[string]int
+	single bool    // a space of one colourant: the transform serves as it is
+	fn     pdfFunc // nil where the transform cannot be sampled
+	domain []float64
+	ranges []float64 // of the transform's results, two numbers each
+	none   []float64 // the inputs with every colourant at none
+	cost   int       // of one evaluation, sampling a colourant takes tintSamples+1
+}
+
+func (f *colorantFixer) sampler(space pdfArray) *tintSampler {
+	d := f.d
+	names, _ := resolveRefToArray(d.objects, space[1])
+	t := &tintSampler{f: f, space: space, index: map[string]int{}, single: len(names) == 1}
+	for i, e := range names {
+		if name := operandName(resolveRef(d.objects, e)); name != "" {
+			if _, ok := t.index[name]; !ok {
+				t.index[name] = i
+			}
+		}
 	}
-	sep := pdfArray{pdfName("/Separation"), pdfName(name), space[2], space[3]}
-	if len(names) == 1 {
-		return sep, true
+	if t.single {
+		return t
 	}
-	const samples = 256
-	domain := cv.functionDomain(space[3])
-	if len(domain) != 2*len(names) || !cv.functionKnown(space[3], 0) {
-		return nil, false
+	domain := f.cv.functionDomain(space[3])
+	if len(domain) != 2*len(names) || !f.cv.functionKnown(space[3], 0) {
+		return t
 	}
-	fn := parseFunction(d.objects, space[3])
-	in := make([]float64, len(names))
-	for i := range in {
-		in[i] = min(max(0, domain[2*i]), domain[2*i+1]) // none of the colourant
+	fn := f.function(space[3])
+	t.cost = f.cost(fn)
+	if !f.spend(1, t.cost) {
+		return t
 	}
-	lo, hi := domain[2*index], domain[2*index+1]
-	outputs := len(fn.eval(in))
-	if outputs == 0 || outputs > 32 || !(hi > lo) {
-		return nil, false
+	t.none = make([]float64, len(names))
+	for i := range t.none {
+		t.none[i] = min(max(0, domain[2*i]), domain[2*i+1])
+	}
+	outputs := len(fn.eval(t.none))
+	if outputs == 0 || outputs > 32 {
+		return t
 	}
 	// The range of the transform's results, which a sampled function has to
 	// state: the transform's own where it states one, else 0 to 1.
@@ -426,16 +469,93 @@ func (d *Document) separationOfDeviceN(cv *cmykConverter, space, names pdfArray,
 			ranges[2*i+1] = 1
 		}
 	}
-	rangeOut := make(pdfArray, len(ranges))
-	for i, v := range ranges {
-		if nonFinite(v) {
-			return nil, false
-		}
-		rangeOut[i] = v
+	if slices.ContainsFunc(ranges, nonFinite) {
+		return t
 	}
-	data := make([]byte, 0, samples*outputs*2)
-	for n := range samples {
-		in[index] = lo + float64(n)/(samples-1)*(hi-lo)
+	t.fn, t.domain, t.ranges = fn, domain, ranges
+	return t
+}
+
+// function is the tint transform v, parsed once where it is an object.
+func (f *colorantFixer) function(v pdfValue) pdfFunc {
+	ref, ok := v.(pdfRef)
+	if !ok {
+		return parseFunction(f.d.objects, v)
+	}
+	if fn, ok := f.parsed[ref.Num]; ok {
+		return fn
+	}
+	fn := parseFunction(f.d.objects, v)
+	f.parsed[ref.Num] = fn
+	return fn
+}
+
+// spend takes the steps of evals evaluations of a cost each from the work
+// left, and reports whether there were as many.
+func (f *colorantFixer) spend(evals, cost int) bool {
+	if evals > f.work/max(cost, 1) {
+		f.work = 0
+		return false
+	}
+	f.work -= evals * cost
+	return true
+}
+
+// cost is about the steps one evaluation of fn takes, at most past the work
+// there is. A stitching function evaluates one of its functions, a sampled
+// one weighs 2^m corners.
+func (f *colorantFixer) cost(fn pdfFunc) int {
+	if c, ok := f.costs[fn]; ok {
+		return c
+	}
+	f.costs[fn] = 1 // while it is weighed
+	c := 1
+	switch t := fn.(type) {
+	case *fnPostScript:
+		c = max(t.items, 1)
+	case *fnStitching:
+		for _, sub := range t.funcs {
+			c = max(c, f.cost(sub)+1)
+		}
+	case *fnArray:
+		for _, sub := range t.fns {
+			c = min(c+f.cost(sub), fixColorantsWork+1)
+		}
+	case *fnSampled:
+		c = (1 << len(t.size)) * min(max(t.nout, 1), fixColorantsWork>>maxSampledInputs)
+	}
+	c = min(c, fixColorantsWork+1)
+	f.costs[fn] = c
+	return c
+}
+
+// separation is the Separation space of one colourant of the DeviceN space:
+// the space's alternate, and its tint transform with every other colourant at
+// none. For a space of one colourant that is the transform itself; otherwise
+// a sampled function of 256 values of 16 bits.
+func (t *tintSampler) separation(name string) (pdfArray, bool) {
+	index, ok := t.index[name]
+	if !ok {
+		return nil, false
+	}
+	space := t.space
+	sep := pdfArray{pdfName("/Separation"), pdfName(name), space[2], space[3]}
+	if t.single {
+		return sep, true
+	}
+	if t.fn == nil {
+		return nil, false
+	}
+	lo, hi := t.domain[2*index], t.domain[2*index+1]
+	if !(hi > lo) || !t.f.spend(tintSamples, t.cost) {
+		return nil, false
+	}
+	fn, ranges := t.fn, t.ranges
+	outputs := len(ranges) / 2
+	in := slices.Clone(t.none)
+	data := make([]byte, 0, tintSamples*outputs*2)
+	for n := range tintSamples {
+		in[index] = lo + float64(n)/(tintSamples-1)*(hi-lo)
 		out := fn.eval(in)
 		if len(out) != outputs {
 			return nil, false
@@ -450,11 +570,15 @@ func (d *Document) separationOfDeviceN(cv *cmykConverter, space, names pdfArray,
 			data = append(data, byte(word>>8), byte(word))
 		}
 	}
-	sep[3] = pdfRef{Num: d.addObject(&pdfStream{Dict: pdfDict{
+	rangeOut := make(pdfArray, len(ranges))
+	for i, v := range ranges {
+		rangeOut[i] = v
+	}
+	sep[3] = pdfRef{Num: t.f.d.addObject(&pdfStream{Dict: pdfDict{
 		"/FunctionType":  0,
 		"/Domain":        pdfArray{lo, hi},
 		"/Range":         rangeOut,
-		"/Size":          pdfArray{samples},
+		"/Size":          pdfArray{tintSamples},
 		"/BitsPerSample": 16,
 	}, Data: data, Decoded: true})}
 	return sep, true

@@ -313,7 +313,7 @@ func (p *fnParser) parseValue(v pdfValue, top bool) pdfFunc {
 		}
 		rng := shFloats(objects, d["/Range"])
 		if prog := parsePSProgram(decodedStreamData(stream)); prog != nil && len(rng) >= 2 {
-			return &fnPostScript{prog: prog, domain: dom, rangeArr: rng}
+			return &fnPostScript{prog: prog, domain: dom, rangeArr: rng, items: psItems(prog)}
 		}
 		return &fnConst{c: []float64{0.5}}
 	default:

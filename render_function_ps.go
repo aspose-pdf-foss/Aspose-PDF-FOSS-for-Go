@@ -14,6 +14,18 @@ type fnPostScript struct {
 	prog     []psItem
 	domain   []float64 // [min0 max0 …] input clamps
 	rangeArr []float64 // [min0 max0 …] output clamps; count/2 = nout
+	items    int       // the numbers, operators and procedures of prog, nested ones too
+}
+
+// psItems counts the items of a program, those of its procedures too.
+func psItems(prog []psItem) int {
+	n := len(prog)
+	for _, item := range prog {
+		if sub, ok := item.([]psItem); ok {
+			n += psItems(sub)
+		}
+	}
+	return n
 }
 
 // psItem is one program element: a number (float64), an operator (string), or a
@@ -278,6 +290,13 @@ const maxPSDepth = 64
 // maxPSStack bounds the operand stack that copy can grow.
 const maxPSStack = 1000
 
+// maxPSItems bounds the numbers, operators and braces of a program. A program
+// has no loops, so this bounds what one evaluation runs too; a tint transform
+// or a shading function is a few hundred at most, and a longer one is not
+// parsed: Flate packs millions in a few kilobytes, and a conversion evaluates
+// a transform thousands of times.
+const maxPSItems = 1 << 16
+
 func parsePSBlock(toks []string, pos, depth int) ([]psItem, int) {
 	var out []psItem
 	for pos < len(toks) {
@@ -318,6 +337,8 @@ func tokenizePS(data []byte) []string {
 	for i < len(data) {
 		c := data[i]
 		switch {
+		case len(toks) > maxPSItems:
+			return nil
 		case c == '{' || c == '}':
 			toks = append(toks, string(c))
 			i++
