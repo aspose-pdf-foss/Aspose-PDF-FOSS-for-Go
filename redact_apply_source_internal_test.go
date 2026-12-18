@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A cell is 100 by 100 with a mark in each quarter, and so is the group of a
@@ -938,6 +939,35 @@ func TestRedactionOfPatternsIsBounded(t *testing.T) {
 	for call, err := range map[string]error{"ValidateRedactions": page(30).ValidateRedactions(), "ApplyRedactions": page(30).ApplyRedactions()} {
 		if !errors.Is(err, errCellCount) {
 			t.Errorf("%s: %v", call, err)
+		}
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 8: the rows of tiles were gone through without
+// a count when the box in the lattice is empty across, and a tiny step gave
+// so many that past 2^53 a step left the row where it was.
+func TestTileRowsAreCounted(t *testing.T) {
+	rect := func(x0, y0, x1, y1 float64) Rectangle { return Rectangle{LLX: x0, LLY: y0, URX: x1, URY: y1} }
+	cell := rect(0, 0, 1, 1)
+	for _, c := range []struct {
+		name         string
+		lattice      Rectangle
+		xstep, ystep float64
+		err          error
+	}{
+		{"no columns, many rows", rect(10, 0, 4, 1), 1, 1e-12, nil},
+		{"no columns, rows past 2^53", rect(10, 0, 4, 1), 1, 1e-300, nil},
+		{"no rows, columns past 2^53", rect(0, 10, 1, 4), 1e-300, 1, nil},
+		{"rows past 2^53", rect(0, 0, 1, 1), 1, 1e-300, errCellCount},
+		{"columns past 2^53", rect(0, 0, 1, 1), 1e-300, 1, errCellCount},
+		{"rows past the work", rect(0, 0, 1, 1), 1, 1e-9, errCellCount},
+	} {
+		u := &tilingUse{box: &cell, m: identityMatrix(), inv: identityMatrix(), xstep: c.xstep, ystep: c.ystep,
+			paints: []tilingPaint{{box: cell, lattice: c.lattice}}}
+		var err error
+		withinDeadline(t, 5*time.Second, func() { _, err = u.hidden(quadsOf([]Rectangle{rect(0, 0, 10, 10)}), new(int)) })
+		if err != c.err {
+			t.Errorf("%s: %v, want %v", c.name, err, c.err)
 		}
 	}
 }

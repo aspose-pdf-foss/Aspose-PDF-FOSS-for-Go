@@ -480,6 +480,12 @@ func (u *tilingUse) hidden(regions []QuadPoint, work *int) ([]QuadPoint, error) 
 				continue
 			}
 			i0, i1, j0, j1 := u.span(p.lattice)
+			// Each row then has a tile, which counts, also where past 2^53 a
+			// step no longer moves on. The box in the lattice is empty where
+			// the matrices put its sides apart.
+			if !(i0 <= i1 && j0 <= j1) {
+				continue
+			}
 			for j := j0; j <= j1; j++ {
 				for i := i0; i <= i1; i++ {
 					if *work += 1 + len(regions); *work > maxTilingWork {
