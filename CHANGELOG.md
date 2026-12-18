@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1] — 2026-12-18
+
+A security release. A crafted file of a few hundred bytes to a few kilobytes could keep an import busy for ever, make the PDF/A check and conversion, redaction, `Sanitize`, text editing and the CMYK conversion take seconds to minutes and gigabytes, or end the process (GHSA-47rr-m6qm-r2rh); most of it came with 0.20.0. Also, the comment of an annotation carrying a stray `/ByteRange` was saved unencrypted in an encrypted document (a regression in 0.20.0).
+
 ### Security
 
 - **An import no longer hangs on resources whose entries name their own list** ([GHSA-47rr-m6qm-r2rh](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-47rr-m6qm-r2rh), regression in 0.20.0, reported by shadowhunter1470-svg with a proposed fix). To leave out of a copy what the page does not draw, `ImportPage`, `ImportForm`, `NUp` and `Booklet` go through the resources the copy takes along. A list such as `/Font` that is an object was gone through again wherever one of its entries named it, up to 2,048 levels deep, so a page of under 500 bytes did not come back. Each such list is now gone through once for each kind of entries it is listed as, and cut down once. A font that the content selects with `Tf` now counts as drawn whatever its type, so it stays in the copy when a list names it as something other than a font too.
@@ -1210,7 +1214,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.6...v0.20.0
 [0.19.6]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.4...v0.19.5
