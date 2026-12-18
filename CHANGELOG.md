@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **An import no longer hangs on resources whose entries name their own list** ([GHSA-47rr-m6qm-r2rh](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-47rr-m6qm-r2rh), regression in 0.20.0, reported by shadowhunter1470-svg with a proposed fix). To leave out of a copy what the page does not draw, `ImportPage`, `ImportForm`, `NUp` and `Booklet` go through the resources the copy takes along. A list such as `/Font` that is an object was gone through again wherever one of its entries named it, up to 2,048 levels deep, so a page of under 500 bytes did not come back. Each such list is now gone through once for each kind of entries it is listed as, and cut down once. A font that the content selects with `Tf` now counts as drawn whatever its type, so it stays in the copy when a list names it as something other than a font too.
+
 ## [0.20.0] — 2026-12-17
 
 A security release with three advisories. What a call removes from a document stayed in the saved file: deleted pages, cleared metadata, removed images, attachments and annotations, the content and text under a redaction (GHSA-5w4w-7fq8-pr6x). A crafted JPEG 2000, JPEG or JBIG2 image could end the process, keep it busy for ever or use up its memory when a page was drawn or its images read (GHSA-vxcm-53pw-h9jw). And an encrypted document had the strings in the dictionaries of its streams written in the clear (GHSA-xq5c-fhjx-gvjf). Also `FormStamp` for a form of the document itself (#37), and the fixes of #35, #36 and #37.
