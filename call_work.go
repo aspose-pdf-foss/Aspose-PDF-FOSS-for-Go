@@ -147,6 +147,9 @@ func mayRepeat(s *pdfStream, kind string, cost int) bool {
 	if s == nil || s.lazy == nil {
 		return true
 	}
+	if cost < 0 {
+		cost = math.MaxInt // a size that is no size: not done twice
+	}
 	l := s.lazy
 	key := workKey{s, kind}
 	src, n := storedData(s)

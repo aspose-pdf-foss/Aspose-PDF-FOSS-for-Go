@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -425,5 +426,77 @@ func TestImportOfUndecodableBorrowingForm(t *testing.T) {
 	}
 	if !strings.Contains(b.String(), "/ListedImage") {
 		t.Error("the image of a page whose form cannot be read was left out")
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 6 (a): a literal string ending in a backslash at
+// the end of a form's decoded content sliced past the data. The import now
+// parses the forms it copies, and ended the process.
+func TestLiteralStringEndingInBackslash(t *testing.T) {
+	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /F 5 0 R >> >>", "/F Do"),
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /ASCIIHexDecode /Length 0 >> stream\n285C>\nendstream")...))
+	noPanic(t, "ImportPage", func() {
+		if _, err := NewDocument(595, 842).ImportPage(src, 1); err != nil {
+			t.Error(err)
+		}
+	})
+	// Whatever the data's capacity, the string stops at its end.
+	for _, data := range [][]byte{[]byte(`(\`), []byte(`(a\`), append(make([]byte, 0, 16), `(\`...)} {
+		tok, err := newLexer(data).Next()
+		if err != nil || string(tok.raw) != string(data) {
+			t.Errorf("%q: token %q, %v", data, tok.raw, err)
+		}
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 6 (b): the byte length of an inline image whose
+// size overflows an int was taken for a short one, and the data indexed
+// before its start.
+func TestInlineImageSizeOverflow(t *testing.T) {
+	for _, bi := range []string{
+		"BI /W 1 /H 9223372036854775800 /BPC 8 /CS /G ID x EI",
+		"BI /W 9223372036854775800 /H 1 /BPC 8 /CS /RGB ID x EI",
+		"BI /W 4 /H 4 /BPC 4611686018427387904 /CS /G ID x EI",
+	} {
+		src := openHardening(t, hardeningPDF(pageWith("", "", "<< >>", bi)...))
+		noPanic(t, bi, func() { _, _ = src.ConvertToPDFA(PDFA2B) })
+	}
+	for _, c := range []struct {
+		dict pdfDict
+		want int
+	}{
+		{pdfDict{"/Width": 3, "/Height": 2, "/BitsPerComponent": 8, "/ColorSpace": pdfName("/DeviceRGB")}, 18},
+		{pdfDict{"/Width": 9, "/Height": 2, "/BitsPerComponent": 1, "/ColorSpace": pdfName("/DeviceGray")}, 4},
+		{pdfDict{"/Width": 2, "/Height": 1, "/BitsPerComponent": 16, "/ColorSpace": pdfName("/DeviceCMYK")}, 16},
+		{pdfDict{"/Width": 2, "/Height": 1, "/BitsPerComponent": 32, "/ColorSpace": pdfName("/DeviceGray")}, -1},
+		{pdfDict{"/Width": math.MaxInt / 8, "/Height": 1, "/BitsPerComponent": 8, "/ColorSpace": pdfName("/DeviceRGB")}, -1},
+		{pdfDict{"/Width": 1, "/Height": math.MaxInt/2 + 1, "/BitsPerComponent": 8, "/ColorSpace": pdfName("/DeviceRGB")}, -1},
+	} {
+		if got := inlineRawDataLen(c.dict); got != c.want {
+			t.Errorf("%v: %d bytes, want %d", c.dict, got, c.want)
+		}
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 7: an /ICCBased space whose profile states a
+// negative /N gave the redaction of an image a negative row length. A profile
+// has 1, 3 or 4 components; with another /N the image is refused.
+func TestRedactionOfImageWithNegativeICCComponents(t *testing.T) {
+	for _, n := range []int{1, 3, 4, -1, 0, 2, 5, math.MaxInt} {
+		samples := 100 * min(max(n, 1), 4)
+		d := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /Im0 5 0 R >> >>", "q 100 0 0 100 0 0 cm /Im0 Do Q"),
+			flated("/Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace [/ICCBased 6 0 R]", strings.Repeat("\x80", samples)),
+			fmt.Sprintf("<< /N %d /Length 0 >> stream\nx\nendstream", n))...))
+		var err error
+		noPanic(t, fmt.Sprintf("ApplyRedactions /N %d", n), func() {
+			p := mustPage(t, d)
+			if err := p.Annotations().Add(NewRedactAnnotation(p, Rectangle{URX: 50, URY: 50})); err != nil {
+				t.Fatal(err)
+			}
+			err = d.ApplyRedactions()
+		})
+		if valid := n == 1 || n == 3 || n == 4; (err == nil) != valid {
+			t.Errorf("/N %d: %v", n, err)
+		}
 	}
 }

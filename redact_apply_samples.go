@@ -412,7 +412,11 @@ func samplesPerPixel(objects map[int]*pdfObject, space pdfValue, resources pdfDi
 	case "/ICCBased":
 		if len(arr) > 1 {
 			if profile, ok := resolveRef(objects, arr[1]).(*pdfStream); ok {
-				return toInt(resolveRef(objects, profile.Dict["/N"]))
+				// An ICC profile has 1, 3 or 4 components (ISO 32000-1
+				// §8.6.5.5); any other /N gives no layout to go by.
+				if n := toInt(resolveRef(objects, profile.Dict["/N"])); n == 1 || n == 3 || n == 4 {
+					return n
+				}
 			}
 		}
 		return 0

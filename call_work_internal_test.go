@@ -287,6 +287,16 @@ func TestRepeatedWorkAllowance(t *testing.T) {
 	if l.again != 50 {
 		t.Fatalf("left %d, want 50", l.again)
 	}
+	// A negative cost, from a negative size in a dictionary, is no credit
+	// (GHSA-47rr-m6qm-r2rh): done again it is refused, and the rest stays.
+	for i, want := range []bool{true, false} {
+		if got := mayRepeat(s[1], "negative", -1000); got != want {
+			t.Fatalf("mayRepeat of a negative cost %d = %v with %d left", i, got, l.again)
+		}
+	}
+	if l.again != 50 {
+		t.Fatalf("left %d after a negative cost, want 50", l.again)
+	}
 	if !mayRepeat(nil, "grow", 100) || !mayRepeat(&pdfStream{}, "grow", 1<<30) {
 		t.Fatal("a stream no document owns is refused")
 	}
