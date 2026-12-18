@@ -247,7 +247,7 @@ func TestSanitizeRemovesWhatAnImageFileSays(t *testing.T) {
 			t.Error("the page of the saved file is drawn otherwise than before")
 		}
 		names, _ := resolveRefToDict(back.objects, pageOf(t, back, 1).pageResources()["/XObject"])
-		for name, filters := range map[string]int{"/Plain": 1, "/One": 1, "/Packed": 1, "/Bare": 1, "/Clean": 2} {
+		for name, filters := range map[string]int{"/Plain": 1, "/One": 1, "/Packed": 2, "/Bare": 2, "/Clean": 2} {
 			st := resolveRef(back.objects, names[name]).(*pdfStream)
 			if name == "/Bare" && st.Dict["/DecodeParms"] != nil {
 				t.Errorf("the parameters of a filter that is gone stay: %v", st.Dict["/DecodeParms"])

@@ -379,7 +379,7 @@ func imageFile(st *pdfStream) (codec string, file []byte, parms pdfDict, err err
 	if st.Decoded {
 		return "", nil, nil, fmt.Errorf("its %s data is not there", codec[1:])
 	}
-	file, parms, err = unwrapImageFile(st.Dict, st.Data, filters)
+	file, parms, err = unwrapImageFile(st, filters)
 	return codec, file, parms, err
 }
 
