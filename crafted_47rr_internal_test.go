@@ -153,3 +153,120 @@ func TestImportOfListUnderTwoKinds(t *testing.T) {
 		t.Errorf("drawn form copied: %v, undrawn image copied: %v", strings.Contains(out, "/DrawnForm"), strings.Contains(out, "/UndrawnImage"))
 	}
 }
+
+// selfColorantsFile is a page painting with a DeviceN space whose /Colorants
+// names the space itself k times; the Separation space of its one colourant
+// and the space take alt as their alternate. Objects 5 to 8.
+func selfColorantsFile(k int, alt string) []byte {
+	self := make([]string, k)
+	for i := range self {
+		self[i] = fmt.Sprintf("/k%d 5 0 R", i)
+	}
+	fn := "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"
+	if alt == "/DeviceCMYK" {
+		fn = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"
+	}
+	return hardeningPDF(append(pageWith("", "", "<< /ColorSpace << /CS0 5 0 R >> >>", "/CS0 cs 1 sc 0 0 10 10 re f"),
+		"[/DeviceN [/Spot] "+alt+" 6 0 R << /Colorants << /Spot 7 0 R "+strings.Join(self, " ")+" >> >>]",
+		fn,
+		"[/Separation /Spot "+alt+" 6 0 R]")...)
+}
+
+// GHSA-47rr-m6qm-r2rh point 2: the PDF/A check of the colourants of a DeviceN
+// space went into the space again for every entry naming it, eight levels
+// deep: ten such entries took ten seconds. The alternate of the colourant is
+// still judged: DeviceCMYK under the sRGB intent ConvertToPDFA adds fails.
+func TestPDFAOfDeviceNNamingItselfInColorants(t *testing.T) {
+	for _, alt := range []string{"/DeviceGray", "/DeviceCMYK"} {
+		t.Run(alt, func(t *testing.T) {
+			d := openHardening(t, selfColorantsFile(16, alt))
+			var r *PDFAValidationReport
+			withinDeadline(t, 5*time.Second, func() {
+				d.ValidatePDFA(PDFA2B)
+				var err error
+				if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var cmyk bool
+			for _, issue := range r.Issues {
+				cmyk = cmyk || strings.Contains(issue.Message, "DeviceCMYK")
+			}
+			if want := alt == "/DeviceCMYK"; cmyk != want || r.Conformant == want {
+				t.Errorf("conformant %v, DeviceCMYK reported %v; want %v, %v", r.Conformant, cmyk, !want, want)
+			}
+		})
+	}
+}
+
+// GHSA-47rr-m6qm-r2rh point 3: ConvertDeviceCMYKToRGB went into the space
+// again for every entry of its /Colorants naming it. The colourant's own
+// DeviceCMYK alternate is still converted.
+func TestCMYKOfDeviceNNamingItselfInColorants(t *testing.T) {
+	d := openHardening(t, selfColorantsFile(80, "/DeviceCMYK"))
+	withinDeadline(t, 5*time.Second, func() {
+		if err := d.ConvertDeviceCMYKToRGB(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var b bytes.Buffer
+	if _, err := d.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(b.String(), "/DeviceCMYK"); n != 0 {
+		t.Errorf("%d DeviceCMYK spaces left", n)
+	}
+}
+
+// DeviceN spaces that name the next one ten times in their /Colorants, eight
+// deep, are each gone through once: met again at the same depth, a space
+// adds nothing.
+func TestDeviceNColorantsNamingTheNextSpace(t *testing.T) {
+	const levels, fan = 8, 10
+	objs := pageWith("", "", "<< /ColorSpace << /CS0 5 0 R >> >>", "/CS0 cs 1 sc 0 0 10 10 re f")
+	fn := 5 + levels + 1
+	for i := range levels {
+		next := make([]string, fan)
+		for j := range next {
+			next[j] = fmt.Sprintf("/c%d %d 0 R", j, 6+i)
+		}
+		objs = append(objs, fmt.Sprintf("[/DeviceN [/Spot] /DeviceGray %d 0 R << /Colorants << %s >> >>]", fn, strings.Join(next, " ")))
+	}
+	objs = append(objs, fmt.Sprintf("[/Separation /Spot /DeviceGray %d 0 R]", fn),
+		"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>")
+	d := openHardening(t, hardeningPDF(objs...))
+	withinDeadline(t, 5*time.Second, func() {
+		d.ValidatePDFA(PDFA2B)
+		if _, err := d.ConvertToPDFA(PDFA2B); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ConvertDeviceCMYKToRGB(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// What the PDF/A check found of a colour space under one page's resources
+// does not hold for the next: there /DefaultCMYK no longer stands in for
+// DeviceCMYK.
+func TestDeviceColorOfSpaceOnTwoPages(t *testing.T) {
+	d := openHardening(t, hardeningPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R /Resources << /ColorSpace << /CS0 6 0 R /DefaultCMYK /DeviceGray >> >> >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R /Resources << /ColorSpace << /CS0 6 0 R >> >> >>",
+		"<< /Length 0 >> stream\n/CS0 cs 1 sc 0 0 10 10 re f\nendstream",
+		"[/Separation /Spot /DeviceCMYK 7 0 R]",
+		"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"))
+	r, err := d.ConvertToPDFA(PDFA2B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, issue := range r.Issues {
+		found = found || strings.HasPrefix(issue.Message, "page 2 uses DeviceCMYK")
+	}
+	if !found {
+		t.Errorf("DeviceCMYK on page 2 not reported: %+v", r.Issues)
+	}
+}

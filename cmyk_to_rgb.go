@@ -68,6 +68,9 @@ type cmykConverter struct {
 	// once per path, that costs exponentially more than the file holds.
 	known  map[int]bool
 	apSeen map[int]bool
+	// colorantsDone are the /Colorants dictionaries converted, each in
+	// place and once: a DeviceN space may name itself in its own.
+	colorantsDone map[uintptr]bool
 }
 
 // cmykKind says how sc/scn operands relate to the current colour space.
@@ -518,6 +521,13 @@ func (cv *cmykConverter) colorants(space pdfArray, depth int) {
 		return
 	}
 	colorants, _ := cv.d.deviceNColorantDict(space)
+	if colorants == nil || cv.colorantsDone[dictID(colorants)] {
+		return
+	}
+	if cv.colorantsDone == nil {
+		cv.colorantsDone = map[uintptr]bool{}
+	}
+	cv.colorantsDone[dictID(colorants)] = true
 	for _, key := range slices.Sorted(maps.Keys(colorants)) {
 		if nv, changed := cv.colorSpace(colorants[key], depth+1); changed {
 			colorants[key] = nv
