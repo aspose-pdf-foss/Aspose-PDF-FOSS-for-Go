@@ -438,7 +438,7 @@ func buildLinearizedPDF(d *Document) ([]byte, error) {
 // stream dict's /Length reference — the writer always emits /Length as a
 // direct integer, so an indirect length object never survives into the output
 // and must not count as a page/user reference. Page-tree and catalog nodes
-// are skipped like collectObjDeps (they are rebuilt by the writer).
+// are skipped as collectValueDepsDoc skips them (they are rebuilt by the writer).
 func linDepsValue(objects map[int]*pdfObject, v pdfValue, deps map[int]bool, visited map[int]bool) {
 	switch val := v.(type) {
 	case pdfRef:

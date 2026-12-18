@@ -327,7 +327,7 @@ func maxObjectID(objects map[int]*pdfObject) int {
 func collectPageDeps(objects map[int]*pdfObject, page *pdfObject) map[int]*pdfObject {
 	deps := make(map[int]*pdfObject)
 	visited := make(map[int]bool)
-	// Add the page itself directly (skip the type guard in collectObjDeps).
+	// Add the page itself directly (skip the type guard in collectValueDepsDoc).
 	deps[page.Num] = page
 	visited[page.Num] = true
 	// Its /Parent names the old page-tree node, whose number the next new
@@ -340,10 +340,6 @@ func collectPageDeps(objects map[int]*pdfObject, page *pdfObject) map[int]*pdfOb
 		}
 	}
 	return deps
-}
-
-func collectObjDeps(objects map[int]*pdfObject, num int, deps map[int]*pdfObject, visited map[int]bool) {
-	collectValueDepsDoc(objects, pdfRef{Num: num}, deps, visited)
 }
 
 // collectValueDepsDoc walks v's PARSED structure only — dict values,
