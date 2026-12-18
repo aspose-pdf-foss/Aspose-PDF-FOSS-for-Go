@@ -403,13 +403,26 @@ func (c objectCipher) stream(s *pdfStream) {
 
 // isSignatureDict reports whether d is a signature (or document-timestamp)
 // dictionary, whose /Contents value is exempt from encryption per ISO
-// 32000-1 §7.6.2. A /ByteRange alongside /Contents is the reliable marker.
+// 32000-1 §7.6.2: one with a /ByteRange and /Contents. An annotation has a
+// /Subtype and a /Rect, and a signature dictionary neither (Table 252), so a
+// comment whose annotation carries a stray /ByteRange is encrypted as any
+// other. A /Type, where there is one, is /Sig or /DocTimeStamp.
 func isSignatureDict(d pdfDict) bool {
-	if _, ok := d["/ByteRange"]; !ok {
-		return false
+	for _, key := range []string{"/ByteRange", "/Contents"} {
+		if _, ok := d[key]; !ok {
+			return false
+		}
 	}
-	_, ok := d["/Contents"]
-	return ok
+	for _, key := range []string{"/Subtype", "/Rect"} {
+		if _, ok := d[key]; ok {
+			return false
+		}
+	}
+	switch d["/Type"] {
+	case nil, pdfName("/Sig"), pdfName("/DocTimeStamp"):
+		return true
+	}
+	return false
 }
 
 func rc4Decrypted(in, key []byte) []byte {
