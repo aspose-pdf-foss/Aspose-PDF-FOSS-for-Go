@@ -289,9 +289,9 @@ func (d *Document) markUnlinked(v pdfValue, limit int, live, dead map[int]bool) 
 		}
 		dead[num] = true
 		return true
-	}, skip: func(dict pdfDict, key string) bool {
+	}, skip: func(dict pdfDict, key string, stream bool) bool {
 		// A page's /Parent is not followed, as in unlinkPage.
-		return key == "/Parent" && dictGetName(dict, "/Type") == "/Page"
+		return !stream && key == "/Parent" && dictGetName(dict, "/Type") == "/Page"
 	}}.run(v)
 }
 

@@ -886,6 +886,12 @@ func TestLongChainsOfReferences(t *testing.T) {
 	}
 
 	d = openHardening(t, data)
+	var lin bytes.Buffer
+	if _, err := d.WriteToLinearized(&lin); err != nil {
+		t.Fatal(err)
+	}
+
+	d = openHardening(t, data)
 	if err := d.DeletePage(2); err != nil {
 		t.Fatal(err)
 	}

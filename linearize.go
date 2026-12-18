@@ -274,7 +274,7 @@ func buildLinearizedPDF(d *Document) ([]byte, error) {
 	}
 
 	// Page objects are only ever placed via their own groups. A malformed page
-	// dict (missing /Type /Page) can slip through linDepsObj's page skip and
+	// dict (missing /Type /Page) can slip through linDepsValue's page skip and
 	// be classified into a bucket; placing it twice would corrupt the
 	// numbering, so drop page IDs from every bucket.
 	pageIDSet := make(map[int]bool, len(pageNewIDs))
@@ -440,28 +440,22 @@ func buildLinearizedPDF(d *Document) ([]byte, error) {
 // and must not count as a page/user reference. Page-tree and catalog nodes
 // are skipped as collectValueDepsDoc skips them (they are rebuilt by the writer).
 func linDepsValue(objects map[int]*pdfObject, v pdfValue, deps map[int]bool, visited map[int]bool) {
-	switch val := v.(type) {
-	case pdfRef:
-		linDepsObj(objects, val.Num, deps, visited)
-	case pdfDict:
-		for _, dv := range val {
-			if linResolvesNull(objects, dv) {
-				continue
+	valueWalk{objects: objects, follow: func(num int, obj *pdfObject) bool {
+		if visited[num] {
+			return false
+		}
+		if d, ok := obj.Value.(pdfDict); ok {
+			switch dictGetName(d, "/Type") {
+			case "/Pages", "/Catalog", "/Page":
+				return false
 			}
-			linDepsValue(objects, dv, deps, visited)
 		}
-	case pdfArray:
-		for _, av := range val {
-			linDepsValue(objects, av, deps, visited)
-		}
-	case *pdfStream:
-		for k, dv := range val.Dict {
-			if k == "/Length" || linResolvesNull(objects, dv) {
-				continue
-			}
-			linDepsValue(objects, dv, deps, visited)
-		}
-	}
+		visited[num] = true
+		deps[num] = true
+		return true
+	}, skip: func(dict pdfDict, key string, stream bool) bool {
+		return stream && key == "/Length" || linResolvesNull(objects, dict[key])
+	}}.run(v)
 }
 
 // linResolvesNull reports whether a dict value is a reference to an object
@@ -475,32 +469,13 @@ func linResolvesNull(objects map[int]*pdfObject, v pdfValue) bool {
 	}
 	obj, ok := objects[r.Num]
 	if !ok {
-		return false // missing target: linDepsObj already adds no user
+		return false // missing target: linDepsValue already adds no user
 	}
 	if obj.Value == nil {
 		return true
 	}
 	_, isNull := obj.Value.(pdfNull)
 	return isNull
-}
-
-func linDepsObj(objects map[int]*pdfObject, num int, deps map[int]bool, visited map[int]bool) {
-	if visited[num] {
-		return
-	}
-	obj, ok := objects[num]
-	if !ok {
-		return
-	}
-	if d, ok := obj.Value.(pdfDict); ok {
-		switch dictGetName(d, "/Type") {
-		case "/Pages", "/Catalog", "/Page":
-			return
-		}
-	}
-	visited[num] = true
-	deps[num] = true
-	linDepsValue(objects, obj.Value, deps, visited)
 }
 
 // rewriteToLin deep-copies v, translating every reference into the linearized

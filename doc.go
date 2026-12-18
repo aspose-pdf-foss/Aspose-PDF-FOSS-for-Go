@@ -385,12 +385,12 @@ const maxDirectDepth = 4 * maxValueNesting
 // at every reference, a chain of objects each naming the next ended the
 // process when the stack ran out, which cannot be recovered
 // (GHSA-47rr-m6qm-r2rh). skip, when set, leaves out an entry of a
-// dictionary. The order is not the order of a recursive walk; what is
+// dictionary, stream telling that it is a stream's. The order is not the order of a recursive walk; what is
 // reached is the same.
 type valueWalk struct {
 	objects map[int]*pdfObject
 	follow  func(num int, obj *pdfObject) bool
-	skip    func(dict pdfDict, key string) bool
+	skip    func(dict pdfDict, key string, stream bool) bool
 }
 
 func (w valueWalk) run(v pdfValue) {
@@ -412,7 +412,7 @@ func (w valueWalk) run(v pdfValue) {
 			}
 		case pdfDict:
 			for k, dv := range val {
-				if w.skip == nil || !w.skip(val, k) {
+				if w.skip == nil || !w.skip(val, k, false) {
 					stack = append(stack, item{dv, it.depth + 1})
 				}
 			}
@@ -421,8 +421,10 @@ func (w valueWalk) run(v pdfValue) {
 				stack = append(stack, item{av, it.depth + 1})
 			}
 		case *pdfStream:
-			for _, dv := range val.Dict {
-				stack = append(stack, item{dv, it.depth + 1})
+			for k, dv := range val.Dict {
+				if w.skip == nil || !w.skip(val.Dict, k, true) {
+					stack = append(stack, item{dv, it.depth + 1})
+				}
 			}
 		}
 	}
