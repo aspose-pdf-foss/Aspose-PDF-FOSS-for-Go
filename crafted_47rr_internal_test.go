@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// quick bounds a call that ran for seconds or did not return before its fix.
+const quick = 5 * time.Second * raceSlowdown
+
 // GHSA-47rr-m6qm-r2rh point 1: a list of resources whose entries name the
 // list again was gone through again at every such entry, so an import of a
 // page of a few hundred bytes did not return. What the page draws is still
@@ -49,7 +52,7 @@ func TestImportOfResourcesNamingTheirList(t *testing.T) {
 	}
 	t.Run("ImportPage", func(t *testing.T) {
 		src := openHardening(t, page)
-		withinDeadline(t, 5*time.Second, func() {
+		withinDeadline(t, quick, func() {
 			dst := NewDocument(595, 842)
 			f, err := dst.ImportPage(src, 1)
 			if err != nil {
@@ -67,7 +70,7 @@ func TestImportOfResourcesNamingTheirList(t *testing.T) {
 		if len(forms) != 1 {
 			t.Fatalf("%d forms, want 1", len(forms))
 		}
-		withinDeadline(t, 5*time.Second, func() {
+		withinDeadline(t, quick, func() {
 			dst := NewDocument(595, 842)
 			f, err := dst.ImportForm(forms[0])
 			if err != nil {
@@ -81,7 +84,7 @@ func TestImportOfResourcesNamingTheirList(t *testing.T) {
 	})
 	t.Run("NUp and Booklet", func(t *testing.T) {
 		src := openHardening(t, page)
-		withinDeadline(t, 5*time.Second, func() {
+		withinDeadline(t, quick, func() {
 			n, err := src.NUp(NUpOptions{Rows: 1, Cols: 2})
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +114,7 @@ func TestImportOfListsNamedTwice(t *testing.T) {
 	objs = append(objs,
 		"<< /Type /XObject /Subtype /Image /Name /UndrawnImage /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 0 >> stream\nx\nendstream")
 	src := openHardening(t, hardeningPDF(objs...))
-	withinDeadline(t, 5*time.Second, func() {
+	withinDeadline(t, quick, func() {
 		dst := NewDocument(595, 842)
 		f, err := dst.ImportPage(src, 1)
 		if err != nil {
@@ -183,7 +186,7 @@ func TestPDFAOfDeviceNNamingItselfInColorants(t *testing.T) {
 		t.Run(alt, func(t *testing.T) {
 			d := openHardening(t, selfColorantsFile(16, alt))
 			var r *PDFAValidationReport
-			withinDeadline(t, 5*time.Second, func() {
+			withinDeadline(t, quick, func() {
 				d.ValidatePDFA(PDFA2B)
 				var err error
 				if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
@@ -206,7 +209,7 @@ func TestPDFAOfDeviceNNamingItselfInColorants(t *testing.T) {
 // DeviceCMYK alternate is still converted.
 func TestCMYKOfDeviceNNamingItselfInColorants(t *testing.T) {
 	d := openHardening(t, selfColorantsFile(80, "/DeviceCMYK"))
-	withinDeadline(t, 5*time.Second, func() {
+	withinDeadline(t, quick, func() {
 		if err := d.ConvertDeviceCMYKToRGB(); err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +240,7 @@ func TestDeviceNColorantsNamingTheNextSpace(t *testing.T) {
 	objs = append(objs, fmt.Sprintf("[/Separation /Spot /DeviceGray %d 0 R]", fn),
 		"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>")
 	d := openHardening(t, hardeningPDF(objs...))
-	withinDeadline(t, 5*time.Second, func() {
+	withinDeadline(t, quick, func() {
 		d.ValidatePDFA(PDFA2B)
 		if _, err := d.ConvertToPDFA(PDFA2B); err != nil {
 			t.Fatal(err)
@@ -311,7 +314,7 @@ func TestColorantFixUpBounded(t *testing.T) {
 		t.Helper()
 		d := openHardening(t, file)
 		var r *PDFAValidationReport
-		withinDeadline(t, 5*time.Second, func() {
+		withinDeadline(t, quick, func() {
 			var err error
 			if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
 				t.Fatal(err)
@@ -325,7 +328,7 @@ func TestColorantFixUpBounded(t *testing.T) {
 	t.Run("more colourants than PDF/A allows", func(t *testing.T) {
 		for _, n := range []int{33, 2000} {
 			d := openHardening(t, deviceNFile(1, names(n), typeFour(n, "{"+strings.Repeat(" pop", n-1)+" }")))
-			withinDeadline(t, 5*time.Second, func() {
+			withinDeadline(t, quick, func() {
 				r, err := d.ConvertToPDFA(PDFA2B)
 				if err != nil {
 					t.Fatal(err)
@@ -392,7 +395,7 @@ func TestImportReadsBorrowingFormOnce(t *testing.T) {
 	// Object 7 is the form ImportForm takes: it draws the n forms.
 	objs = slices.Insert(objs, 2, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << "+names.String()+">> >> /Length 0 >> stream\n"+draw.String()+"\nendstream")
 	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /All 7 0 R >> >>", "/All Do"), objs...)...))
-	withinDeadline(t, 5*time.Second, func() {
+	withinDeadline(t, quick, func() {
 		if _, err := NewDocument(595, 842).ImportPage(src, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -567,9 +570,37 @@ func TestSanitizeOfNestedJPXBoxes(t *testing.T) {
 	data := slices.Concat(jpxBox("jp2c", false, []byte{0xff, 0x4f, 0xff, 0xd9}), bytes.Repeat([]byte("\x00\x00\x00\x00jp2h"), 80_000))
 	d := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /Im 5 0 R >> >>", "/Im Do"),
 		strings.Replace(flated("/Type /XObject /Subtype /Image /Width 1 /Height 1", string(data)), "/Filter /FlateDecode", "/Filter [/FlateDecode /JPXDecode]", 1))...))
-	withinDeadline(t, 5*time.Second, func() {
+	withinDeadline(t, quick, func() {
 		if _, err := d.Sanitize(HiddenDataSanitizationOptions{RemoveMetadata: true}); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+// GHSA-47rr-m6qm-r2rh point 12: forms naming the resources that list them
+// had those gone through once per form, and their property lists added each
+// time: n forms and n lists gave n² numbers.
+func TestFormGraphOfSharedResources(t *testing.T) {
+	const n = 12000
+	var forms, lists strings.Builder
+	objs := []string{""} // object 5, the resources, filled in below
+	for i := range n {
+		fmt.Fprintf(&forms, "/X%d %d 0 R ", i, 6+i)
+		fmt.Fprintf(&lists, "/P%d %d 0 R ", i, 6+n+i)
+		objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources 5 0 R /Length 0 >> stream\n\nendstream")
+	}
+	for range n {
+		objs = append(objs, "<< /ActualText (x) >>")
+	}
+	objs[0] = "<< /XObject << " + forms.String() + ">> /Properties << " + lists.String() + ">> >>"
+	d := openHardening(t, hardeningPDF(append(pageWith("", "", "5 0 R", "/X0 Do"), objs...)...))
+	var ids []int
+	withinDeadline(t, 2*time.Second*raceSlowdown, func() { ids = formGraphRefs(d.objects, mustPage(t, d).pageResources()) })
+	want := []int{5} // the resources, an object
+	for i := range 2 * n {
+		want = append(want, 6+i)
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("%d numbers, want the resources and the %d forms and lists once each", len(ids), 2*n)
+	}
 }
