@@ -10,6 +10,8 @@ import (
 	imggif "image/gif"
 	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -917,4 +919,105 @@ func TestWalkOfValueHoldingItself(t *testing.T) {
 			t.Error("the object it names was not reached")
 		}
 	})
+}
+
+// TestDeepTreesAndFunctions: the page tree Validate walks, the number tree
+// of page labels and stitching functions in ConvertToGrayscale were followed
+// one call a level with no bound, so a chain of nodes each the only kid of
+// the one before ended the process. The stack is made smaller here, as in
+// TestLongChainsOfReferences.
+func TestDeepTreesAndFunctions(t *testing.T) {
+	const n = 100000
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+
+	// A page tree whose root has one kid, which has one kid, n deep.
+	objs := []string{"<< /Type /Catalog /Pages 2 0 R >>"}
+	for i := range n {
+		objs = append(objs, fmt.Sprintf("<< /Type /Pages /Kids [%d 0 R] /Count 1 >>", 3+i))
+	}
+	objs = append(objs, fmt.Sprintf("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 10 10] >>", 1+n))
+	path := filepath.Join(t.TempDir(), "deep.pdf")
+	if err := os.WriteFile(path, hardeningPDF(objs...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Validate(path); err != nil {
+		t.Log(err)
+	}
+
+	// Page labels whose number tree nests n deep, with a label at the
+	// bottom; and a shallow one, which is still read.
+	for _, depth := range []int{n, 3} {
+		objs = pageWith("/PageLabels 5 0 R", "", "<< >>", "")
+		for i := range depth {
+			objs = append(objs, fmt.Sprintf("<< /Kids [%d 0 R] >>", 6+i))
+		}
+		objs = append(objs, "<< /Nums [0 << /S /r /P (x) >>] >>")
+		d := openHardening(t, hardeningPDF(objs...))
+		label := mustPage(t, d).Label()
+		if depth == 3 && label != "xi" {
+			t.Errorf("the label of a tree three deep is %q", label)
+		}
+	}
+
+	// A shading whose function stitches one that stitches one, n deep; and
+	// one three deep, which is still converted.
+	for _, depth := range []int{n, 3} {
+		objs = pageWith("", "", "<< /Shading << /Sh 5 0 R >> >>", "/Sh sh")
+		objs = append(objs, "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] /Function 6 0 R >>")
+		for i := range depth {
+			objs = append(objs, fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 7+i))
+		}
+		objs = append(objs, "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>")
+		d := openHardening(t, hardeningPDF(objs...))
+		if err := d.ConvertToGrayscale(); err != nil {
+			t.Fatal(err)
+		}
+		last, _ := d.objects[6+depth].Value.(pdfDict)
+		if gray := len(last["/C0"].(pdfArray)) == 1; gray != (depth == 3) {
+			t.Errorf("%d deep: the last function is %v", depth, last)
+		}
+	}
+}
+
+// TestGrayscaleOfFunctionsJudgedInSteps: a stitching function found
+// convertible is remembered, so shadings that only judge it (another of
+// their functions cannot be converted), each grayFunctionDepth levels above
+// the one before, make a chain judged convertible from its top without going
+// deeper than that at any time; converting it from the top then went down all of it.
+func TestGrayscaleOfFunctionsJudgedInSteps(t *testing.T) {
+	const n = 100000
+	defer debug.SetMaxStack(debug.SetMaxStack(8 << 20))
+	// The functions F0..Fn from object 3, Fn of type 2; then three objects
+	// a page: its dictionary, content and shading.
+	steps := n/grayFunctionDepth + 1
+	pageAt := func(k int) int { return 3 + n + 1 + 3*k }
+	var kids []string
+	for k := range steps {
+		kids = append(kids, fmt.Sprintf("%d 0 R", pageAt(k)))
+	}
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), steps),
+	}
+	for i := range n {
+		objs = append(objs, fmt.Sprintf("<< /FunctionType 3 /Domain [0 1] /Functions [%d 0 R] /Bounds [] /Encode [0 1] >>", 4+i))
+	}
+	objs = append(objs, "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>")
+	for k := range steps {
+		fn := "3 0 R" // the last page's: F0
+		if k < steps-1 {
+			fn = fmt.Sprintf("[%d 0 R << /FunctionType 0 >>]", 3+n-grayFunctionDepth*(k+1))
+		}
+		objs = append(objs,
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents %d 0 R /Resources << /Shading << /Sh %d 0 R >> >> >>", pageAt(k)+1, pageAt(k)+2),
+			"<< /Length 0 >> stream\n/Sh sh\nendstream",
+			"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] /Function "+fn+" >>")
+	}
+	d := openHardening(t, hardeningPDF(objs...))
+	if err := d.ConvertToGrayscale(); err != nil {
+		t.Fatal(err)
+	}
+	if top, _ := d.objects[3].Value.(pdfDict); fmt.Sprint(top["/Range"]) != "[0 1]" {
+		t.Errorf("the top function was not converted: %v", top)
+	}
 }

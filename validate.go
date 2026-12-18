@@ -279,7 +279,7 @@ func validateNoOrphanedPagesNodes(doc *rawDocument, report *ValidationReport) er
 	if !ok {
 		return nil
 	}
-	collectPagesNodes(doc, pagesRef, reachable)
+	collectPagesNodes(doc, pagesRef, reachable, 0)
 
 	// Scan every non-free object for /Type /Pages.
 	orphans := 0
@@ -306,9 +306,9 @@ func validateNoOrphanedPagesNodes(doc *rawDocument, report *ValidationReport) er
 }
 
 // collectPagesNodes recursively collects object numbers of /Pages nodes reachable from ref.
-func collectPagesNodes(doc *rawDocument, ref pdfValue, out map[int]bool) {
+func collectPagesNodes(doc *rawDocument, ref pdfValue, out map[int]bool, depth int) {
 	r, ok := ref.(pdfRef)
-	if !ok {
+	if !ok || depth > maxPageTreeDepth {
 		return
 	}
 	if out[r.Num] {
@@ -335,7 +335,7 @@ func collectPagesNodes(doc *rawDocument, ref pdfValue, out map[int]bool) {
 		return
 	}
 	for _, kid := range arr {
-		collectPagesNodes(doc, kid, out)
+		collectPagesNodes(doc, kid, out, depth+1)
 	}
 }
 
@@ -778,14 +778,19 @@ type pageInfo struct {
 }
 
 func (d *rawDocument) walkPageTree(nodeRef pdfValue, result *[]*pageInfo) error {
-	return d.walkPageTreeNode(nodeRef, result, map[int]bool{}, map[int]bool{})
+	return d.walkPageTreeNode(nodeRef, result, map[int]bool{}, map[int]bool{}, 0)
 }
+
+// maxPageTreeDepth is how deep a page tree is walked, as Open walks it
+// (walkPageTreeRec): one level a call, a chain of nodes each the only kid of
+// the one before ended the process (GHSA-47rr-m6qm-r2rh).
+const maxPageTreeDepth = 256
 
 // walkPageTreeNode walks one node. An intermediate node that is its own
 // ancestor is an error; one reached again through another branch was walked
 // already and is skipped, as a crafted tree naming one node many times at each
 // of many levels would otherwise be walked once per path.
-func (d *rawDocument) walkPageTreeNode(nodeRef pdfValue, result *[]*pageInfo, active, done map[int]bool) error {
+func (d *rawDocument) walkPageTreeNode(nodeRef pdfValue, result *[]*pageInfo, active, done map[int]bool, depth int) error {
 	ref, ok := nodeRef.(pdfRef)
 	if !ok {
 		return fmt.Errorf("page tree node is not a ref")
@@ -797,6 +802,9 @@ func (d *rawDocument) walkPageTreeNode(nodeRef pdfValue, result *[]*pageInfo, ac
 	nodeType := dictGetName(nodeDict, "/Type")
 	switch nodeType {
 	case "/Pages":
+		if depth > maxPageTreeDepth {
+			return fmt.Errorf("page tree deeper than %d levels", maxPageTreeDepth)
+		}
 		if active[ref.Num] {
 			return fmt.Errorf("page tree node %d is its own ancestor", ref.Num)
 		}
@@ -818,7 +826,7 @@ func (d *rawDocument) walkPageTreeNode(nodeRef pdfValue, result *[]*pageInfo, ac
 			return fmt.Errorf("/Kids is not an array")
 		}
 		for _, kid := range arr {
-			if err := d.walkPageTreeNode(kid, result, active, done); err != nil {
+			if err := d.walkPageTreeNode(kid, result, active, done, depth+1); err != nil {
 				return err
 			}
 		}

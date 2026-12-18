@@ -157,7 +157,7 @@ func walkPageTree(objects map[int]*pdfObject, nodeVal pdfValue, inherited inheri
 // leaf with /Type /Page (or none) becomes a page. Missing objects,
 // non-dict nodes, and non-ref kids are silently skipped.
 func walkPageTreeRec(objects map[int]*pdfObject, nodeVal pdfValue, inherited inheritedPageAttrs, result *[]*pdfObject, visited map[int]bool, depth int) {
-	if depth > 256 {
+	if depth > maxPageTreeDepth {
 		return // runaway / cyclic tree backstop
 	}
 	ref, ok := nodeVal.(pdfRef)
