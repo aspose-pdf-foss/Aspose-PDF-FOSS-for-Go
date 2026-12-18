@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +269,109 @@ func TestDeviceColorOfSpaceOnTwoPages(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("DeviceCMYK on page 2 not reported: %+v", r.Issues)
+	}
+}
+
+// deviceNFile is a page selecting k DeviceN spaces, each of the names that
+// names gives it and with no /Colorants, whose tint transform is the object
+// fn. Objects 5 to 4+k are the spaces, 5+k is fn.
+func deviceNFile(k int, names func(i int) []string, fn string) []byte {
+	var content, cs strings.Builder
+	objs := []string{}
+	for i := range k {
+		n := names(i)
+		fmt.Fprintf(&cs, "/C%d %d 0 R ", i, 5+i)
+		fmt.Fprintf(&content, "/C%d cs %s scn ", i, strings.Repeat("0 ", len(n)))
+		objs = append(objs, fmt.Sprintf("[/DeviceN [%s] /DeviceGray %d 0 R]", strings.Join(n, " "), 5+k))
+	}
+	return hardeningPDF(append(append(pageWith("", "", "<< /ColorSpace << "+cs.String()+">> >>", content.String()+"0 0 10 10 re f"), objs...), fn)...)
+}
+
+// typeFour is a Type 4 function of n inputs and one output running program.
+func typeFour(n int, program string) string {
+	return flated(fmt.Sprintf("/FunctionType 4 /Domain [%s] /Range [0 1]", strings.TrimSpace(strings.Repeat("0 1 ", n))), program)
+}
+
+// GHSA-47rr-m6qm-r2rh point 4: ConvertToPDFA filling in /Colorants looked
+// each missing name up among all, parsed the tint transform again for it and
+// evaluated it 257 times: quadratic in the names, and as long as the program
+// for each evaluation.
+func TestColorantFixUpBounded(t *testing.T) {
+	names := func(n int) func(int) []string {
+		return func(i int) []string {
+			out := make([]string, n)
+			for j := range out {
+				out[j] = fmt.Sprintf("/S%d_%d", i, j)
+			}
+			return out
+		}
+	}
+	convert := func(t *testing.T, file []byte) *PDFAValidationReport {
+		t.Helper()
+		d := openHardening(t, file)
+		var r *PDFAValidationReport
+		withinDeadline(t, 5*time.Second, func() {
+			var err error
+			if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return r
+	}
+	has := func(r *PDFAValidationReport, code string) bool {
+		return slices.ContainsFunc(r.Issues, func(i PDFAIssue) bool { return i.Rule == code })
+	}
+	t.Run("more colourants than PDF/A allows", func(t *testing.T) {
+		for _, n := range []int{33, 2000} {
+			d := openHardening(t, deviceNFile(1, names(n), typeFour(n, "{"+strings.Repeat(" pop", n-1)+" }")))
+			withinDeadline(t, 5*time.Second, func() {
+				r, err := d.ConvertToPDFA(PDFA2B)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !has(r, "DEVICEN_TOO_MANY_COLORANTS") {
+					t.Errorf("%d colourants not reported: %+v", n, r.Issues)
+				}
+			})
+			// Such a space cannot conform: it gains no entries.
+			var b bytes.Buffer
+			if _, err := d.WriteTo(&b); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(b.String(), "/Separation") {
+				t.Errorf("%d colourants: Separation spaces added", n)
+			}
+		}
+	})
+	t.Run("a program past the bound", func(t *testing.T) {
+		r := convert(t, deviceNFile(1, names(2), typeFour(2, "{ pop"+strings.Repeat(" dup pop", 1_000_000)+" }")))
+		if !has(r, "DEVICEN_COLORANT_MISSING") {
+			t.Errorf("a colourant whose transform was not read is not reported: %+v", r.Issues)
+		}
+	})
+	t.Run("many spaces sharing a long transform", func(t *testing.T) {
+		r := convert(t, deviceNFile(1000, names(2), typeFour(2, "{ pop"+strings.Repeat(" dup pop", 30_000)+" }")))
+		if !has(r, "DEVICEN_COLORANT_MISSING") {
+			t.Errorf("the spaces past the work are not reported: %+v", r.Issues)
+		}
+	})
+	t.Run("an ordinary space is still filled in", func(t *testing.T) {
+		r := convert(t, deviceNFile(3, names(4), typeFour(4, "{ add add add 4 div }")))
+		if has(r, "DEVICEN_COLORANT_MISSING") {
+			t.Errorf("colourants left missing: %+v", r.Issues)
+		}
+	})
+}
+
+// A PostScript program of more items than maxPSItems is not parsed: one
+// evaluation runs every item, and a conversion evaluates a transform
+// thousands of times.
+func TestPSProgramLengthBounded(t *testing.T) {
+	program := func(items int) []byte { return []byte("{" + strings.Repeat(" 1", items) + " }") }
+	if parsePSProgram(program(maxPSItems-2)) == nil {
+		t.Error("a program within the bound was not parsed")
+	}
+	if parsePSProgram(program(maxPSItems+1)) != nil {
+		t.Error("a program past the bound was parsed")
 	}
 }
