@@ -726,3 +726,31 @@ func TestRedactionOfManyAnnotations(t *testing.T) {
 		}
 	}
 }
+
+// TestCMYKOfFormsBorrowingResources: each form without /Resources of its own
+// followed its caller's again, going through all of them, so a page listing
+// n such forms took n squared and went n calls deep.
+func TestCMYKOfFormsBorrowingResources(t *testing.T) {
+	const n = 20000
+	var names, draws strings.Builder
+	for i := range n {
+		fmt.Fprintf(&names, "/F%d %d 0 R ", i, 5+i)
+		fmt.Fprintf(&draws, "/F%d Do ", i)
+	}
+	objs := pageWith("", "", "<< /XObject << "+names.String()+">> >>", draws.String())
+	for range n {
+		objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >> stream\n0 0 0 1 k 0 0 5 5 re f\nendstream")
+	}
+	d := openHardening(t, hardeningPDF(objs...))
+	withinDeadline(t, quick, func() {
+		if err := d.ConvertDeviceCMYKToRGB(); err != nil {
+			t.Error(err)
+		}
+	})
+	for i := range n {
+		s, _ := d.objects[5+i].Value.(*pdfStream)
+		if got := string(decodedStreamData(s)); !strings.Contains(got, "rg") || strings.Contains(got, " k") {
+			t.Fatalf("form %d: %q", i, got)
+		}
+	}
+}
