@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A cell is 100 by 100 with a mark in each quarter, and so is the group of a
@@ -965,7 +964,7 @@ func TestTileRowsAreCounted(t *testing.T) {
 		u := &tilingUse{box: &cell, m: identityMatrix(), inv: identityMatrix(), xstep: c.xstep, ystep: c.ystep,
 			paints: []tilingPaint{{box: cell, lattice: c.lattice}}}
 		var err error
-		withinDeadline(t, 5*time.Second, func() { _, err = u.hidden(quadsOf([]Rectangle{rect(0, 0, 10, 10)}), new(int)) })
+		withinDeadline(t, quick, func() { _, err = u.hidden(quadsOf([]Rectangle{rect(0, 0, 10, 10)}), new(int)) })
 		if err != c.err {
 			t.Errorf("%s: %v, want %v", c.name, err, c.err)
 		}

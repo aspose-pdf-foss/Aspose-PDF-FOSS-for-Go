@@ -5,6 +5,7 @@ package asposepdf
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -143,18 +144,30 @@ func (d *Document) dropReplaced(ids []int) {
 // names, and those named by the forms' own resources, transitively: what an
 // edit may leave unreachable once it cloned the forms it reaches into. With
 // them the dictionaries of these resources that are objects, and the
-// property lists, which hold text of marked content.
+// property lists, which hold text of marked content. Each once, in order: a
+// resources dictionary that many forms share is gone through once, or the
+// list grew as their number times its length.
 func formGraphRefs(objects map[int]*pdfObject, res pdfDict) []int {
-	var ids []int
+	ids := map[int]bool{}
+	add := func(nums []int) {
+		for _, n := range nums {
+			ids[n] = true
+		}
+	}
 	seen := map[int]bool{}
+	walked := map[uintptr]bool{}
 	var walk func(res pdfDict)
 	walk = func(res pdfDict) {
+		if walked[dictID(res)] {
+			return
+		}
+		walked[dictID(res)] = true
 		lists, _ := resolveRefToDict(objects, res["/Properties"])
 		for _, v := range lists {
-			ids = append(ids, contentStreamIDs(v)...)
+			add(contentStreamIDs(v))
 		}
 		for _, key := range []string{"/XObject", "/Font", "/Properties"} {
-			ids = append(ids, contentStreamIDs(res[key])...)
+			add(contentStreamIDs(res[key]))
 		}
 		xo, ok := resolveRefToDict(objects, res["/XObject"])
 		if !ok {
@@ -166,10 +179,10 @@ func formGraphRefs(objects map[int]*pdfObject, res pdfDict) []int {
 				continue
 			}
 			seen[r.Num] = true
-			ids = append(ids, r.Num)
+			ids[r.Num] = true
 			if o, ok := objects[r.Num]; ok {
 				if s, ok := o.Value.(*pdfStream); ok {
-					ids = append(ids, contentStreamIDs(s.Dict["/Resources"])...)
+					add(contentStreamIDs(s.Dict["/Resources"]))
 					if sub, ok := resolveRefToDict(objects, s.Dict["/Resources"]); ok {
 						walk(sub)
 					}
@@ -178,5 +191,5 @@ func formGraphRefs(objects map[int]*pdfObject, res pdfDict) []int {
 		}
 	}
 	walk(res)
-	return ids
+	return slices.Sorted(maps.Keys(ids))
 }
