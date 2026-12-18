@@ -438,6 +438,17 @@ type drawnWalk struct {
 	painted bool
 	drawn   map[entryKey]pdfValue
 	seen    map[drawnIn]bool
+	// borrowed holds the content of the forms without resources of their own,
+	// read once: each is read again with the resources of every caller.
+	borrowed map[*pdfStream]readContent
+}
+
+// readContent is a content stream decoded and parsed, or why it could not be.
+type readContent struct {
+	ops      []contentOp
+	empty    bool
+	unread   bool // not decoded: what the resources list counts as drawn
+	unparsed bool
 }
 
 // drawnIn is a content stream with the resources it was read with: a form
@@ -561,7 +572,8 @@ func (w *drawnWalk) elsewhere(catalog pdfDict, inUse map[int]bool) {
 // pattern, a glyph, an appearance.
 func (w *drawnWalk) stream(st *pdfStream, inherited pdfDict, depth int) {
 	res := inherited
-	if own, ok := resolveRefToDict(w.objects, st.Dict["/Resources"]); ok {
+	own, hasOwn := resolveRefToDict(w.objects, st.Dict["/Resources"])
+	if hasOwn {
 		res = own
 	}
 	at := drawnIn{st, dictID(res)}
@@ -569,12 +581,37 @@ func (w *drawnWalk) stream(st *pdfStream, inherited pdfDict, depth int) {
 		return
 	}
 	w.seen[at] = true
-	data, err := decodeStreamOnce(st)
-	if err != nil {
-		w.everything(res)
+	if hasOwn {
+		data, err := decodeStreamOnce(st)
+		if err != nil {
+			w.everything(res)
+			return
+		}
+		w.content(data, res, depth+1)
 		return
 	}
-	w.content(data, res, depth+1)
+	c, ok := w.borrowed[st]
+	if !ok {
+		c = readStream(st)
+		if w.borrowed == nil {
+			w.borrowed = map[*pdfStream]readContent{}
+		}
+		w.borrowed[st] = c
+	}
+	w.read(c, res, depth+1)
+}
+
+// readStream decodes and parses a content stream.
+func readStream(st *pdfStream) readContent {
+	data, err := decodeStreamOnce(st)
+	if err != nil {
+		return readContent{unread: true}
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return readContent{empty: true}
+	}
+	ops, err := parseContentStream(data)
+	return readContent{ops: ops, unparsed: err != nil}
 }
 
 // everything takes all that resources list, and what that reaches, for drawn.
@@ -597,7 +634,20 @@ func (w *drawnWalk) content(data []byte, res pdfDict, depth int) {
 		return
 	}
 	ops, err := parseContentStream(data)
-	if err != nil || depth > maxFormRedactDepth {
+	w.read(readContent{ops: ops, unparsed: err != nil}, res, depth)
+}
+
+// read goes through content read with res.
+func (w *drawnWalk) read(c readContent, res pdfDict, depth int) {
+	if c.unread {
+		w.everything(res)
+		return
+	}
+	if len(res) == 0 || c.empty {
+		return
+	}
+	ops := c.ops
+	if c.unparsed || depth > maxFormRedactDepth {
 		w.everything(res)
 		return
 	}
