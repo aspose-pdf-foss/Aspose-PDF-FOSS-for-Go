@@ -23,6 +23,18 @@ type importView struct {
 	// once are the dictionaries cut down for this import alone: another page
 	// of the same document draws other things.
 	once []int
+	// cutLists holds what entries made of a dictionary of entries that is an
+	// object, and cutting the ones being worked on: an entry may name its
+	// list again. What entries makes of a list depends on gone alone.
+	cutLists map[int]cutList
+	cutting  map[int]bool
+}
+
+// cutList is a dictionary of entries without those that are gone, and whether
+// that is another one.
+type cutList struct {
+	left    pdfDict
+	differs bool
 }
 
 // importView looks at what roots reach. w has read all the content that is
@@ -119,7 +131,25 @@ func (view *importView) without(objects map[int]*pdfObject, v pdfValue, depth in
 			var differs bool
 			if entries, ok := resolveRefToDict(objects, inner); ok && slices.Contains(listedIn, key) {
 				var left pdfDict
-				left, differs = view.entries(objects, entries, depth+1)
+				ref, isRef := inner.(pdfRef)
+				switch done, ok := view.cutLists[ref.Num]; {
+				case !isRef:
+					left, differs = view.entries(objects, entries, depth+1)
+				case ok:
+					left, differs = done.left, done.differs
+				case view.cutting[ref.Num]:
+					// The list names itself: the reference stays, and the
+					// list is cut where its own cut ends.
+					continue
+				default:
+					if view.cutLists == nil {
+						view.cutLists, view.cutting = map[int]cutList{}, map[int]bool{}
+					}
+					view.cutting[ref.Num] = true
+					left, differs = view.entries(objects, entries, depth+1)
+					delete(view.cutting, ref.Num)
+					view.cutLists[ref.Num] = cutList{left, differs}
+				}
 				now = left
 				if ref, ok := inner.(pdfRef); ok && differs {
 					view.lists[ref.Num] = true

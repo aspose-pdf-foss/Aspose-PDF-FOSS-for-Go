@@ -274,6 +274,16 @@ type listedWalk struct {
 	inUse   map[int]bool
 	listed  map[entryKey]takenEntry
 	seen    map[int]bool
+	// lists are the dictionaries of entries that are objects, gone through
+	// once for a kind of entries, such as /Font: an entry may name its list
+	// again. As with seen, the first visit has the highest limit.
+	lists map[listVisit]bool
+}
+
+// listVisit is a dictionary of entries gone through for a kind of entries.
+type listVisit struct {
+	num  int
+	kind string
 }
 
 // takenEntry is an entry of resources, with the limit of what listed it.
@@ -320,6 +330,14 @@ func (w *listedWalk) value(v pdfValue, limit int, used bool, depth int) {
 			usedHere := used
 			if ref, ok := inner.(pdfRef); ok {
 				usedHere = w.inUse[ref.Num]
+				visit := listVisit{ref.Num, key}
+				if w.lists[visit] {
+					continue
+				}
+				if w.lists == nil {
+					w.lists = map[listVisit]bool{}
+				}
+				w.lists[visit] = true
 			}
 			for _, entry := range entries {
 				id, ok := keyOfEntry(entry)
@@ -656,14 +674,16 @@ func (w *drawnWalk) content(data []byte, res pdfDict, depth int) {
 	}
 }
 
-// font reads the glyphs of a Type3 font, each a content stream that names
-// things in the font's resources, or in those of the page.
+// font notes a font selected, and reads the glyphs of a Type3 font, each a
+// content stream that names things in the font's resources, or in those of
+// the page. A font of another type is drawn too where something lists it as
+// other than a font.
 func (w *drawnWalk) font(v pdfValue, res pdfDict, depth int) {
+	w.use(v)
 	font, _ := resolveRefToDict(w.objects, v)
 	if dictGetName(font, "/Subtype") != "/Type3" {
 		return
 	}
-	w.use(v)
 	if own, ok := resolveRefToDict(w.objects, font["/Resources"]); ok {
 		res = own
 	}
