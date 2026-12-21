@@ -957,6 +957,10 @@ type paintScan struct {
 	// false or is still being gone through. A DeviceN space may name itself
 	// in its /Colorants many times.
 	spaces map[int]int
+	// arrays is the same for a colour space written in place, by its first
+	// element: a name in /ColorSpace leads to one with no object number, and
+	// /Colorants may name it by that name (GHSA-v53f-qf8p-f9r4).
+	arrays map[*pdfValue]int
 }
 
 func (s *paintScan) page(p *Page) string {
@@ -1040,6 +1044,7 @@ func (s *paintScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
 	}
 	if depth == 0 {
 		clear(s.spaces)
+		clear(s.arrays)
 	}
 	if ref, ok := v.(pdfRef); ok {
 		if at, met := s.spaces[ref.Num]; met && at <= depth {
@@ -1062,6 +1067,15 @@ func (s *paintScan) colorSpace(v pdfValue, res pdfDict, depth int) bool {
 	case pdfArray:
 		if len(t) < 2 {
 			return false
+		}
+		if _, ref := v.(pdfRef); !ref {
+			if at, met := s.arrays[&t[0]]; met && at <= depth {
+				return false
+			}
+			if s.arrays == nil {
+				s.arrays = map[*pdfValue]int{}
+			}
+			s.arrays[&t[0]] = depth
 		}
 		switch operandName(t[0]) {
 		case "/Indexed", "/I":

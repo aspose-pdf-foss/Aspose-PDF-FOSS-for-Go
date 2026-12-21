@@ -174,40 +174,63 @@ func selfColorantsFile(k int, alt string) []byte {
 	for i := range self {
 		self[i] = fmt.Sprintf("/k%d 5 0 R", i)
 	}
-	fn := "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"
-	if alt == "/DeviceCMYK" {
-		fn = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"
-	}
 	return hardeningPDF(append(pageWith("", "", "<< /ColorSpace << /CS0 5 0 R >> >>", "/CS0 cs 1 sc 0 0 10 10 re f"),
 		"[/DeviceN [/Spot] "+alt+" 6 0 R << /Colorants << /Spot 7 0 R "+strings.Join(self, " ")+" >> >>]",
-		fn,
+		tintTo(alt),
 		"[/Separation /Spot "+alt+" 6 0 R]")...)
+}
+
+// inPlaceColorantsFile is selfColorantsFile with the space written in place
+// in /ColorSpace, so that its /Colorants name it by its resource name: it has
+// no object number to be known by. Objects 5 and 6.
+func inPlaceColorantsFile(k int, alt string) []byte {
+	self := make([]string, k)
+	for i := range self {
+		self[i] = fmt.Sprintf("/k%d /CS0", i)
+	}
+	space := "[/DeviceN [/Spot] " + alt + " 5 0 R << /Colorants << /Spot 6 0 R " + strings.Join(self, " ") + " >> >>]"
+	return hardeningPDF(append(pageWith("", "", "<< /ColorSpace << /CS0 "+space+" >> >>", "/CS0 cs 1 sc 0 0 10 10 re f"),
+		tintTo(alt),
+		"[/Separation /Spot "+alt+" 5 0 R]")...)
+}
+
+// tintTo is a tint transform from one colourant to the alternate space alt.
+func tintTo(alt string) string {
+	if alt == "/DeviceCMYK" {
+		return "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>"
+	}
+	return "<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"
 }
 
 // GHSA-47rr-m6qm-r2rh point 2: the PDF/A check of the colourants of a DeviceN
 // space went into the space again for every entry naming it, eight levels
-// deep: ten such entries took ten seconds. The alternate of the colourant is
-// still judged: DeviceCMYK under the sRGB intent ConvertToPDFA adds fails.
+// deep: ten such entries took ten seconds. GHSA-v53f-qf8p-f9r4 point 1: a
+// space written in place and named by its resource name went round that fix,
+// 120 entries took 40 seconds. The alternate of the colourant is still judged:
+// DeviceCMYK under the sRGB intent ConvertToPDFA adds fails.
 func TestPDFAOfDeviceNNamingItselfInColorants(t *testing.T) {
-	for _, alt := range []string{"/DeviceGray", "/DeviceCMYK"} {
-		t.Run(alt, func(t *testing.T) {
-			d := openHardening(t, selfColorantsFile(16, alt))
-			var r *PDFAValidationReport
-			withinDeadline(t, quick, func() {
-				d.ValidatePDFA(PDFA2B)
-				var err error
-				if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
-					t.Fatal(err)
+	files := map[string]func(int, string) []byte{"object": selfColorantsFile, "name": inPlaceColorantsFile}
+	for _, by := range []string{"object", "name"} {
+		for _, alt := range []string{"/DeviceGray", "/DeviceCMYK"} {
+			t.Run(by+alt, func(t *testing.T) {
+				d := openHardening(t, files[by](120, alt))
+				var r *PDFAValidationReport
+				withinDeadline(t, quick, func() {
+					d.ValidatePDFA(PDFA2B)
+					var err error
+					if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
+						t.Fatal(err)
+					}
+				})
+				var cmyk bool
+				for _, issue := range r.Issues {
+					cmyk = cmyk || strings.Contains(issue.Message, "DeviceCMYK")
+				}
+				if want := alt == "/DeviceCMYK"; cmyk != want || r.Conformant == want {
+					t.Errorf("conformant %v, DeviceCMYK reported %v; want %v, %v", r.Conformant, cmyk, !want, want)
 				}
 			})
-			var cmyk bool
-			for _, issue := range r.Issues {
-				cmyk = cmyk || strings.Contains(issue.Message, "DeviceCMYK")
-			}
-			if want := alt == "/DeviceCMYK"; cmyk != want || r.Conformant == want {
-				t.Errorf("conformant %v, DeviceCMYK reported %v; want %v, %v", r.Conformant, cmyk, !want, want)
-			}
-		})
+		}
 	}
 }
 

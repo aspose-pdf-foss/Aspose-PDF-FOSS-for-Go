@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.20.2] — 2026-12-21
+### Security
+
+- **A DeviceN space written in place in `/ColorSpace` that names itself in its `/Colorants` is checked once** (GHSA-v53f-qf8p-f9r4 point 1, regression in 0.20.0 not covered by the fix in 0.20.1, reported by shadowhunter1470-svg with a proposed fix). The PDF/A check of device colours recorded the colour spaces it went through by object number. A space written in place in the resources and named by its resource name has none, so each entry naming it sent the check into it again, eight levels deep: with 120 such entries `ValidatePDFA` took 40 seconds, and `ConvertToPDFA` reported the file conformant after as long. Such a space met again no shallower than before is not gone through again either.
+
+## [0.20.2]
+ — 2026-12-21
 
 A security release. Some calls that should take data away left it readable in the saved file (GHSA-wgqr-r96r-69vj): `ApplyRedactions` kept every point of a path that crosses a region, `ConvertToPDFA` saved what it took out, an import copied the fonts other pages draw with, `Sanitize` kept the colour profile of JPEG images and segments inside their coded data, and a redacted JPEG kept the colour of covered pixels beside the region. Also the nine points of GitHub issue #38 and four renderer fixes found on the way.
 
