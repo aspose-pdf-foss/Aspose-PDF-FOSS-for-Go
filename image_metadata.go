@@ -37,7 +37,11 @@ func stripImageFile(st *pdfStream) {
 	var strip func([]byte) []byte
 	switch filters[last] {
 	case "/DCTDecode", "/DCT":
-		strip = stripJPEG
+		// The colors of an image with a /ColorSpace are in that space: no
+		// reader looks at the profile of its file, which may name the device
+		// or the person who made it.
+		profile := st.Dict["/ColorSpace"] == nil
+		strip = func(data []byte) []byte { return stripJPEG(data, profile) }
 	case "/JPXDecode":
 		strip = stripJPX
 	default:
@@ -82,10 +86,11 @@ func unwrapImageFile(st *pdfStream, filters []string) ([]byte, pdfDict, error) {
 }
 
 // stripJPEG returns a JPEG file without its comments, its application
-// segments but for the ones a decoder reads, and whatever follows its end.
-// Data that is no JPEG is returned as it is, and so is the rest of one from
-// where it cannot be followed.
-func stripJPEG(data []byte) []byte {
+// segments but for the ones a decoder reads (the color profile only when
+// profile is set), and whatever follows its end. A comment or an application
+// segment in coded data is emptied. Data that is no JPEG is returned as it is,
+// and so is the rest of one from where it cannot be followed.
+func stripJPEG(data []byte, profile bool) []byte {
 	if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
 		return data
 	}
@@ -117,11 +122,11 @@ func stripJPEG(data []byte) []byte {
 			}
 			return out
 		}
-		out = append(out, jpegSegment(marker, data[p:end])...)
+		out = append(out, jpegSegment(marker, data[p:end], profile)...)
 		p = end
 		if marker == 0xda {
 			p = codedEnd(data, p)
-			out = append(out, data[end:p]...)
+			out = append(out, emptyExtras(data[end:p])...)
 		}
 	}
 }
@@ -129,7 +134,9 @@ func stripJPEG(data []byte) []byte {
 // codedEnd returns where the coded data of a JPEG that starts at p ends: at
 // the marker of the end, or at a segment. Restart markers are part of it, with
 // fill bytes before them or not. So is what looks like a segment and has no
-// marker after it: in damaged data a decoder goes on at the next restart.
+// marker after it: in damaged data a decoder goes on at the next restart. A
+// comment or an application segment that runs past the data ends it: nothing
+// after it is read.
 func codedEnd(data []byte, p int) int {
 	for ; p < len(data); p++ {
 		if data[p] != 0xff {
@@ -142,15 +149,47 @@ func codedEnd(data []byte, p int) int {
 		if p+1 >= len(data) || data[p+1] == 0xd9 {
 			return start
 		}
-		if m := data[p+1]; m <= 0x01 || m >= 0xd0 && m <= 0xd8 || p+4 > len(data) {
+		m := data[p+1]
+		if m <= 0x01 || m >= 0xd0 && m <= 0xd8 {
 			continue
 		}
-		end := p + 2 + int(binary.BigEndian.Uint16(data[p+2:]))
-		if end == len(data) || end < len(data) && data[end] == 0xff {
+		end := len(data) + 1
+		if p+4 <= len(data) {
+			end = p + 2 + int(binary.BigEndian.Uint16(data[p+2:]))
+		}
+		switch {
+		case end == len(data) || end < len(data) && data[end] == 0xff:
 			return start
+		case isJPEGExtra(m) && end > len(data):
+			return start
+		case isJPEGExtra(m) && end >= p+4:
+			p = end - 1 // its body is not coded data
 		}
 	}
 	return len(data)
+}
+
+// emptyExtras returns coded data with the comments and application segments
+// in it emptied. Such a marker is not coded data: a decoder stops there and
+// skips the segment, and goes on from the same place after an empty one.
+func emptyExtras(coded []byte) []byte {
+	var out []byte
+	last := 0
+	for p := 0; p+1 < len(coded); p++ {
+		if coded[p] != 0xff || p+4 > len(coded) || !isJPEGExtra(coded[p+1]) {
+			continue
+		}
+		end := p + 2 + int(binary.BigEndian.Uint16(coded[p+2:]))
+		if end < p+4 || end > len(coded) {
+			continue
+		}
+		out = append(append(out, coded[last:p]...), 0xff, coded[p+1], 0, 2)
+		last, p = end, end-1
+	}
+	if out == nil {
+		return coded
+	}
+	return append(out, coded[last:]...)
 }
 
 // isJPEGExtra reports whether a segment is an application's or a comment.
@@ -158,9 +197,9 @@ func isJPEGExtra(marker byte) bool { return marker >= 0xe0 && marker <= 0xef || 
 
 // jpegSegment returns what stays of a segment, given with its marker and its
 // length. Of the application segments that is the JFIF header without its
-// thumbnail, the color profile, and Adobe's, which tells how the colors are
-// coded.
-func jpegSegment(marker byte, seg []byte) []byte {
+// thumbnail, the color profile when profile is set, and Adobe's, which tells
+// how the colors are coded.
+func jpegSegment(marker byte, seg []byte, profile bool) []byte {
 	if !isJPEGExtra(marker) {
 		return seg
 	}
@@ -169,7 +208,7 @@ func jpegSegment(marker byte, seg []byte) []byte {
 	switch {
 	case marker == 0xe0 && len(body) >= 14 && bytes.HasPrefix(body, []byte("JFIF\x00")):
 		keep = 14
-	case marker == 0xe2 && bytes.HasPrefix(body, []byte("ICC_PROFILE\x00")):
+	case profile && marker == 0xe2 && bytes.HasPrefix(body, []byte("ICC_PROFILE\x00")):
 		keep = len(body)
 	case marker == 0xee && len(body) >= 12 && bytes.HasPrefix(body, []byte("Adobe")):
 		keep = 12

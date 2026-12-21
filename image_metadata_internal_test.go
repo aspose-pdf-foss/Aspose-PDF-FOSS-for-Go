@@ -64,10 +64,18 @@ func TestStripJPEG(t *testing.T) {
 		{"markers with no length", cat(soi, "\xff\x01\xff\xd3", image), cat(soi, image)},
 		{"fill bytes in coded data", cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xff\xd0cd\xff\xff\xff\xd1ef", jpegSeg(0xfe, "x"), scan, eoi),
 			cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xff\xd0cd\xff\xff\xff\xd1ef", scan, eoi)},
-		{"damaged coded data", cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xe1\x00\x04cdef\xff\xd0gh\xff\xfe\xff\xffij\xff\xc4\x00\x01kl\xff\x01mn\xff\x01\x00\x02\xff\x00op\xff\xd8\x00\x02\xff\x00qr", eoi, "x"),
-			cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xe1\x00\x04cdef\xff\xd0gh\xff\xfe\xff\xffij\xff\xc4\x00\x01kl\xff\x01mn\xff\x01\x00\x02\xff\x00op\xff\xd8\x00\x02\xff\x00qr", eoi)},
+		{"damaged coded data", cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xc4\x00\x01kl\xff\x01mn\xff\x01\x00\x02\xff\x00op\xff\xd8\x00\x02\xff\x00qr", eoi, "x"),
+			cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xc4\x00\x01kl\xff\x01mn\xff\x01\x00\x02\xff\x00op\xff\xd8\x00\x02\xff\x00qr", eoi)},
+		// A decoder stops at a comment or an application segment and goes on
+		// after it: emptied, it goes on from the same place.
+		{"segments in coded data", cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xe1\x00\x06cdefgh\xff\xd0ij\xff\xff\xfe\x00\x05\xff\xd9klmn\xff\xef\x00\x02op\xff\xe2\x00\x01qr", eoi),
+			cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xe1\x00\x02gh\xff\xd0ij\xff\xff\xfe\x00\x02lmn\xff\xef\x00\x02op\xff\xe2\x00\x01qr", eoi)},
+		// Nothing after one that runs past the data is read.
+		{"a segment in coded data past the end", cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab\xff\xfe\xff\xffcd\xff\xd0ef", eoi),
+			cat(soi, dqt, sof, dht, jpegSeg(0xda, "scan"), "ab")},
 		{"a segment last", cat(soi, dqt, sof, dht, scan, jpegSeg(0xfe, "x")), cat(soi, dqt, sof, dht, scan)},
-		{"coded data that ends early", cat(soi, dqt, sof, dht, scan, "\xff\xfe\x00"), cat(soi, dqt, sof, dht, scan, "\xff\xfe\x00")},
+		{"coded data that ends early", cat(soi, dqt, sof, dht, scan, "\xff\xfe\x00"), cat(soi, dqt, sof, dht, scan)},
+		{"coded data that ends in a segment", cat(soi, dqt, sof, dht, scan, "\xff\xc4\x00"), cat(soi, dqt, sof, dht, scan, "\xff\xc4\x00")},
 		{"no end", cat(soi, jpegSeg(0xfe, "x"), dqt, sof, dht, scan), cat(soi, dqt, sof, dht, scan)},
 		{"an end cut in two", cat(soi, dqt, sof, dht, scan, "\xff"), cat(soi, dqt, sof, dht, scan)},
 		{"a cut segment", cat(soi, dqt, "\xff\xc2\x00\x40fra"), cat(soi, dqt, "\xff\xc2\x00\x40fra")},
@@ -80,13 +88,24 @@ func TestStripJPEG(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := bytes.Clone(c.data)
-			if got := stripJPEG(c.data); !bytes.Equal(got, c.want) {
+			// The images of the cases have no /ColorSpace: their profile
+			// is read.
+			if got := stripJPEG(c.data, true); !bytes.Equal(got, c.want) {
 				t.Errorf("got  %q\nwant %q", got, c.want)
 			}
 			if !bytes.Equal(before, c.data) {
 				t.Error("the data given was changed")
 			}
 		})
+	}
+}
+
+// The profile of an image that has a /ColorSpace is read by no one.
+func TestStripJPEGTakesAProfileNobodyReads(t *testing.T) {
+	image := slices.Concat(jpegSeg(0xdb, "tables"), jpegSeg(0xc0, "frame"), jpegSeg(0xda, "scan"), []byte("ab\xff\xd9"))
+	data := slices.Concat([]byte("\xff\xd8"), jpegSeg(0xe2, "ICC_PROFILE\x00\x01\x01icc"), image)
+	if got, want := stripJPEG(data, false), slices.Concat([]byte("\xff\xd8"), image); !bytes.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
 
@@ -220,11 +239,13 @@ func TestSanitizeRemovesWhatAnImageFileSays(t *testing.T) {
 		add("/Bare", 8, 8, packed(withExif("-bare")), pdfArray{pdfName("/FlateDecode"), pdfName("/DCTDecode")}, pdfArray{pdfDict{"/Predictor": 1}, pdfNull{}})
 		add("/Clean", 8, 8, packed(plain.Bytes()), pdfArray{pdfName("/FlateDecode"), pdfName("/DCTDecode")}, nil)
 		add("/Jpx", 17, 11, jpx, pdfName("/JPXDecode"), nil)
+		profile := slices.Concat(plain.Bytes()[:2], jpegSeg(0xe2, "ICC_PROFILE\x00\x01\x01"+removedMark+"-profile"), plain.Bytes()[2:])
+		add("/Profile", 8, 8, profile, pdfName("/DCTDecode"), nil)
 		page := pageOf(t, d, 1).pageDict()
 		page["/Resources"] = pdfDict{"/XObject": images}
 		page["/Contents"] = asObject(d, &pdfStream{Dict: pdfDict{}, Decoded: true, Data: []byte("q 50 0 0 50 10 10 cm /Plain Do Q q 50 0 0 50 70 10 cm /One Do Q " +
 			"q 50 0 0 50 130 10 cm /Packed Do Q q 50 0 0 50 10 70 cm /Jpx Do Q q 50 0 0 50 70 70 cm /Clean Do Q " +
-			"q 50 0 0 50 130 70 cm /Short Do Q q 50 0 0 50 10 130 cm /Bare Do Q")})
+			"q 50 0 0 50 130 70 cm /Short Do Q q 50 0 0 50 10 130 cm /Bare Do Q q 50 0 0 50 70 130 cm /Profile Do Q")})
 		return d
 	}
 	builtAndOpened(t, build, func(t *testing.T, d *Document) {
@@ -240,7 +261,7 @@ func TestSanitizeRemovesWhatAnImageFileSays(t *testing.T) {
 			}
 		}
 		file := saved(t, d)
-		checkMarks(t, file, []string{"-plain", "-one", "-packed", "-jpx", "-short", "-bare"}, nil)
+		checkMarks(t, file, []string{"-plain", "-one", "-packed", "-jpx", "-short", "-bare", "-profile"}, nil)
 		checkSavedFile(t, d, file)
 		back := reopened(t, file)
 		if !slices.Equal(want, pagePixels(t, back, 1)) {
