@@ -21,7 +21,10 @@ import (
 // common area: that point is a property of the regions, not of the path.
 //
 // A stroke paints within half the line width of the path, more at a corner
-// (the miter) and at an end (a square cap reaches half the width times √2).
+// under a miter join (the miter) and at an end under a square cap (half the
+// width times √2); a round or bevel join and a round or butt cap stay within
+// half the width (GHSA-v53f-qf8p-f9r4: every corner was taken for a miter and
+// every end for a square cap).
 // Of the part inside a region the stroke of which can reach out of it no
 // point is taken; the rest is left out, and what stays is drawn as subpaths of
 // their own, each one's dashes started where they were. A corner whose miter
@@ -444,19 +447,30 @@ type strokeGroup struct {
 
 // pen is what a stroke needs of the graphics state: half the line width in
 // user space and the most a unit of it becomes under the ctm, the miter limit,
-// and the dashes.
+// the cap and the join, and the dashes.
 type pen struct {
 	halfWidth, scale, miterLimit float64
+	cap                          LineCap
+	join                         LineJoin
 	dashed                       bool
+}
+
+// endReach returns how far the stroke of an end reaches from it, in the space
+// of the regions: half the width, times √2 for a square cap. Dashes have ends
+// anywhere along the path.
+func (pn pen) endReach() float64 {
+	half := pn.halfWidth * pn.scale
+	if pn.cap == LineCapSquare {
+		return half * math.Sqrt2
+	}
+	return half
 }
 
 // strokeGroups returns the parts of the subpath a stroke draws outside the
 // regions; changed is false when the subpath stays as it is.
 func (s trimSub) strokeGroups(ctm [6]float64, regions []QuadPoint, pn pen) (groups []strokeGroup, changed bool) {
-	half := pn.halfWidth * pn.scale
-	// What a stroke of a point deeper than this paints is in the region:
-	// the square cap of an end reaches half the width times √2.
-	inner := regionRects(regions, half*math.Sqrt2)
+	// What a stroke of a point deeper than this paints is in the region.
+	inner := regionRects(regions, pn.endReach())
 	outer := regionRects(regions, 0)
 	dev := s.start.mapped(ctm)
 	if len(s.segs) == 0 {
@@ -555,10 +569,13 @@ func cornerLeftOut(ps []trimPiece, before, after int) bool {
 }
 
 // miterReach returns how far the join of a corner between directions in and
-// out may reach from it, in the space of the regions, under a miter join (the
-// farthest of the three).
+// out may reach from it, in the space of the regions: half the width for a
+// round or a bevel join, the miter for a miter join unless it is beveled.
 func miterReach(in, out trimPoint, pn pen) float64 {
 	half := pn.halfWidth * pn.scale
+	if pn.join != LineJoinMiter {
+		return half
+	}
 	li, lo := in.length(), out.length()
 	if li == 0 || lo == 0 {
 		return half * math.Max(pn.miterLimit, 1)
