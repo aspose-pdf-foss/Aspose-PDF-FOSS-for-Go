@@ -81,11 +81,27 @@ func (d *Document) groupOfForm(num int, box Rectangle) int {
 	return id
 }
 
+// checkStampBox rejects a box a stamp cannot be scaled from: empty or not
+// finite. For a form read from a file that is its /BBox under its /Matrix,
+// which a /Matrix of zeros makes a point (GitHub issue #38 point 1: the
+// placement was written with +Inf and NaN).
+func checkStampBox(context string, box Rectangle) error {
+	bw, bh := box.URX-box.LLX, box.URY-box.LLY
+	if !(bw > 0 && bh > 0) || nonFinite(bw) || nonFinite(bh) || nonFinite(box.LLX) || nonFinite(box.LLY) ||
+		nonFinite(1/bw) || nonFinite(1/bh) { // too small to be scaled up to any size
+		return fmt.Errorf("%s: the form's box under its /Matrix is %v x %v, not a size to scale from", context, bw, bh)
+	}
+	return nil
+}
+
 // drawFormStamp draws the Form XObject xobjID, whose box is box, as the stamp b
 // into rect: scaled to fit preserving aspect, aligned, rotated about rect's
 // centre, at the stamp's opacity as a whole, in front of or behind the existing
 // page content.
 func (p *Page) drawFormStamp(xobjID int, box, rect Rectangle, b *stampBase) error {
+	if err := checkStampBox("draw stamp", box); err != nil {
+		return err
+	}
 	bw, bh := box.URX-box.LLX, box.URY-box.LLY
 	rw, rh := rect.URX-rect.LLX, rect.URY-rect.LLY
 	scale := math.Min(rw/bw, rh/bh)
@@ -124,6 +140,11 @@ func (p *Page) drawFormStamp(xobjID int, box, rect Rectangle, b *stampBase) erro
 			[6]float64{cos, sin, -sin, cos, 0, 0}),
 			translateMatrix(cx, cy))
 		final = matMul(place, rot) // place applied first, then rotate
+	}
+	// A box finite and not empty can still be so small or so large that
+	// fitting it overflows.
+	if err := checkFinite("draw stamp", "the placement of the form", final[:]...); err != nil {
+		return err
 	}
 
 	gs := ""

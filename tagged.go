@@ -389,6 +389,8 @@ func (d *Document) dropStructure() {
 	if d.catalog["/StructTreeRoot"] == nil && d.catalog["/MarkInfo"] == nil {
 		return
 	}
+	tree := d.treeElements(d.catalog["/StructTreeRoot"])
+	under := d.underTreeRoot()
 	d.takeOut(d.catalog, "/StructTreeRoot", "/MarkInfo")
 	d.tagged, d.gone = nil, nil
 	// The keys of the parent tree: an annotation that stays had one, and a
@@ -403,7 +405,7 @@ func (d *Document) dropStructure() {
 	}
 	elements := map[int]bool{}
 	for num, obj := range d.objects {
-		if dict, ok := obj.Value.(pdfDict); ok && d.isStructElement(dict) {
+		if dict, ok := obj.Value.(pdfDict); ok && isStructElement(dict, tree[num] || under(dict)) {
 			elements[num] = true
 			continue
 		}
@@ -419,18 +421,89 @@ func (d *Document) dropStructure() {
 	}
 }
 
-// isStructElement tells a structure element from other dictionaries. Its
-// /Type may be left out; it has a structure type, and /P names its parent.
-// An action has an /S too, and a page label /S with a prefix in /P.
-func (d *Document) isStructElement(dict pdfDict) bool {
+// isStructElement tells a structure element from other dictionaries: one
+// whose /Type says so, or, as /Type may be left out, one the tree reaches or
+// whose parents lead to a tree root.
+// A dictionary of another producer may have a structure type in /S and a
+// dictionary in /P too (GitHub issue #38 point 6); an action has an /S, and
+// a page label /S with a prefix in /P.
+func isStructElement(dict pdfDict, inTree bool) bool {
 	if typ := dictGetName(dict, "/Type"); typ != "" {
 		return typ == "/StructElem"
 	}
-	if dictGetName(dict, "/S") == "" {
-		return false
+	return inTree
+}
+
+// underTreeRoot returns a test of whether a dictionary's /P, and the /P of
+// that one and so on, lead to a structure tree root: an element's do, also
+// when the catalog no longer names the tree. structDepth parents at most.
+func (d *Document) underTreeRoot() func(dict pdfDict) bool {
+	known := map[int]bool{}
+	return func(dict pdfDict) bool {
+		var path []int
+		result := false
+		for depth := 0; depth <= structDepth; depth++ {
+			ref, ok := dict["/P"].(pdfRef)
+			if !ok {
+				break
+			}
+			if r, seen := known[ref.Num]; seen {
+				result = r
+				break
+			}
+			known[ref.Num] = false // a loop of parents ends here
+			path = append(path, ref.Num)
+			parent, ok := resolveRefToDict(d.objects, ref)
+			if !ok {
+				break
+			}
+			if dictGetName(parent, "/Type") == "/StructTreeRoot" {
+				result = true
+				break
+			}
+			dict = parent
+		}
+		for _, num := range path {
+			known[num] = result
+		}
+		return result
 	}
-	_, parent := resolveRefToDict(d.objects, dict["/P"])
-	return parent
+}
+
+// treeElements returns the objects the structure tree under root reaches
+// through /K: its elements, and its marked-content and object references,
+// which their /Type tells apart. It goes structDepth deep.
+func (d *Document) treeElements(root pdfValue) map[int]bool {
+	found, seen := map[int]bool{}, map[int]bool{}
+	var walk func(v pdfValue, depth int)
+	walk = func(v pdfValue, depth int) {
+		if depth > structDepth {
+			return
+		}
+		ref, isRef := v.(pdfRef)
+		if isRef {
+			if seen[ref.Num] {
+				return
+			}
+			seen[ref.Num] = true
+			v = resolveRef(d.objects, ref)
+		}
+		switch x := v.(type) {
+		case pdfArray:
+			for _, kid := range x {
+				walk(kid, depth+1)
+			}
+		case pdfDict:
+			if isRef {
+				found[ref.Num] = true
+			}
+			walk(x["/K"], depth+1)
+		}
+	}
+	if r, ok := resolveRefToDict(d.objects, root); ok {
+		walk(r["/K"], 0)
+	}
+	return found
 }
 
 // rebuildParentTree writes the /ParentTree /Nums, keyed by /StructParents (a

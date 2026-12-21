@@ -94,8 +94,13 @@ func (r *PDFAValidationReport) add(rule, msg string) {
 }
 
 // ValidatePDFA checks the document against a PDF/A "b"-level conformance profile
-// and returns a report of violations. It is a read-only diagnostic — it never
-// mutates the document; use ConvertToPDFA to produce a conformant file.
+// and returns a report of violations. It is a diagnostic: it changes nothing a
+// save writes or a call reads; use ConvertToPDFA to produce a conformant file.
+// What earlier calls removed (a deleted page, cleared metadata) is dropped first,
+// as a save drops it, so that the report is of the file the document saves to.
+// Validations may run at once, also with ValidatePDFUA; alongside other calls
+// only when nothing has been removed since the document was opened, saved or
+// validated.
 //
 // Checks performed (ISO 19005-1/2/3, basic level): an XMP metadata packet with a
 // matching pdfaid:part/conformance; every font embedded (no Standard-14

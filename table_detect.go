@@ -48,6 +48,9 @@ type AbsorbedTable struct {
 	page       *Page     // the page Visit found it on
 	colXs      []float64 // ascending column boundaries (len = cols+1)
 	rowYs      []float64 // ascending row boundaries (len = rows+1)
+	// border is how far the table's own rules are painted past each side
+	// of Rect.
+	border margins
 }
 
 // RowList returns the table's rows, top-to-bottom.
@@ -221,6 +224,7 @@ func (ta *TableAbsorber) Visit(p *Page) error {
 	}
 	for _, t := range ta.tables {
 		t.page = p
+		t.border = borderPast(t.Rect, hRules, vRules)
 	}
 	sort.SliceStable(ta.tables, func(i, j int) bool {
 		if diff := ta.tables[i].Rect.URY - ta.tables[j].Rect.URY; diff > 0.5 || diff < -0.5 {
@@ -466,4 +470,31 @@ func cellAt(grid [][]*AbsorbedCell, rowYs, colXs []float64, x, y float64) *Absor
 		return nil
 	}
 	return cell
+}
+
+// margins are distances past each side of a rectangle.
+type margins struct{ left, bottom, right, top float64 }
+
+// borderPast returns how far the rules on the edges of r are painted past
+// each of them: half the width of a border stroked on the edge. A rule is on
+// an edge when it lies along it, within the distance rules merge at, and
+// runs along r for more than that distance.
+func borderPast(r Rectangle, hRules, vRules []rule) margins {
+	var m margins
+	on := func(rules []rule, lo, hi, from, to float64, low, high *float64) {
+		for _, x := range rules {
+			if math.Min(x.hi, hi)-math.Max(x.lo, lo) <= ruleSnapTolPt {
+				continue
+			}
+			if math.Abs(x.pos-from) <= ruleSnapTolPt {
+				*low = math.Max(*low, from-(x.pos-x.below))
+			}
+			if math.Abs(x.pos-to) <= ruleSnapTolPt {
+				*high = math.Max(*high, x.pos+x.above-to)
+			}
+		}
+	}
+	on(hRules, r.LLX, r.URX, r.LLY, r.URY, &m.bottom, &m.top)
+	on(vRules, r.LLY, r.URY, r.LLX, r.URX, &m.left, &m.right)
+	return m
 }

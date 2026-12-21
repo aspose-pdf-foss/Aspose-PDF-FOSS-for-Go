@@ -65,10 +65,19 @@ func (d *Document) removeAllText(pages []*Page) error {
 		dropped = append(dropped, ids...)
 	}
 	d.redacting.shareMoved(pages) // a form is copied once for all of them
+	if failed != nil {
+		// The copies made for the page that failed: nothing draws them
+		// (GitHub issue #38 point 5). Those the pages before it draw stay.
+		for _, c := range r.clones {
+			if c.num != 0 {
+				dropped = append(dropped, c.num)
+			}
+		}
+	}
 	// The streams the pages and clones replaced, and the property lists
 	// replaced by copies without /ActualText, where nothing else uses them,
 	// so the removed text does not stay in the saved file.
-	done(false, func() { d.dropUnreachable(append(append(dropped, r.replaced...), r.scrubbed...)) })
+	done(false, func() { d.dropUnusedLater(append(append(dropped, r.replaced...), r.scrubbed...)) })
 	return failed
 }
 

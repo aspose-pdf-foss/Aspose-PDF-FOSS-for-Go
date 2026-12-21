@@ -224,12 +224,51 @@ func (d *Document) unlinkRebuilt() {
 // tookOut reports whether a call has taken something out of the document that
 // dropUnlinked has not dropped yet.
 func (d *Document) tookOut() bool {
-	return len(d.unlinked)+len(d.unlinkedPages)+len(d.unlinkedAnnots) > 0
+	return len(d.unlinked)+len(d.unlinkedPages)+len(d.unlinkedAnnots)+len(d.replaced) > 0
+}
+
+// dropUnusedLater is dropUnreachable for a call made once a page, such as
+// removing a page's text or a table: the objects are dropped before the next
+// save (dropUnlinked), those that nothing uses then. A walk over the whole
+// document on every call made such calls over the pages of a document
+// quadratic in the pages (GitHub issue #38 point 9). Unlike unlink, what the
+// objects reach is not dropped with them: a form a live XForm handle places
+// may be among it.
+func (d *Document) dropUnusedLater(ids []int) {
+	for _, id := range ids {
+		if o := d.objects[id]; o != nil {
+			if d.replaced == nil {
+				d.replaced = map[int]*pdfObject{}
+			}
+			d.replaced[id] = o
+		}
+	}
+}
+
+// dropReplacedUnused drops what dropUnusedLater recorded that nothing in
+// live uses, and no live XForm handle places. An object that is no longer
+// the one recorded, its number taken by another, stays.
+func (d *Document) dropReplacedUnused(live map[int]bool) int {
+	if len(d.replaced) == 0 {
+		return 0
+	}
+	keep := d.liveFormGraph()
+	n := 0
+	for id, o := range d.replaced {
+		if !live[id] && !keep[id] && d.objects[id] == o {
+			delete(d.objects, id)
+			n++
+		}
+	}
+	d.replaced = nil
+	return n
 }
 
 // dropUnlinked deletes the objects that only what calls have taken out of
 // the document (unlink) still used. It returns how many.
 func (d *Document) dropUnlinked() int {
+	d.dropMu.Lock()
+	defer d.dropMu.Unlock()
 	d.dropGoneFields()
 	d.pruneStructure()
 	d.unlinkRebuilt()
@@ -265,8 +304,9 @@ func (d *Document) dropUnlinked() int {
 	for id := range dead {
 		delete(d.objects, id)
 	}
+	n := len(dead) + d.dropReplacedUnused(live)
 	d.forgetLostFonts()
-	return len(dead)
+	return n
 }
 
 // forgetLostFonts clears what was recorded for the session fonts whose

@@ -52,23 +52,24 @@ func sameLook(t *testing.T, what string, got, want *Document) {
 	}
 }
 
-func TestStatesLeftOpen(t *testing.T) {
+func TestSavedStates(t *testing.T) {
 	for _, tc := range []struct {
-		content string
-		want    int
+		content      string
+		strays, left int
 	}{
-		{"", 1},
-		{"q Q", 1},
-		{"q q 1 0 0 1 5 5 cm Q", 2},
-		{"q\nq\nq", 4},
-		{"Q", 0},
-		{"Q Q q", 1},
-		{"(q q) Tj /q gs [(q)] TJ <71> Tj % q q\n", 1},
-		{"BI /W 3 /H 1 /BPC 8 /CS /G ID q q EI Q q q", 2},
-		{"q q << /A", 3}, // cut short
+		{"", 0, 0},
+		{"q Q", 0, 0},
+		{"q q 1 0 0 1 5 5 cm Q", 0, 1},
+		{"q\nq\nq", 0, 3},
+		{"Q", 1, 0},
+		{"Q Q q", 2, 1},
+		{"q Q Q q Q Q", 2, 0},
+		{"(q q) Tj /q gs [(q)] TJ <71> Tj % q q\n", 0, 0},
+		{"BI /W 3 /H 1 /BPC 8 /CS /G ID q q EI Q q q", 1, 2},
+		{"q q << /A", 0, 2}, // cut short
 	} {
-		if got := statesLeftOpen([]byte(tc.content), 1); got != tc.want {
-			t.Errorf("%q: %d states left open, want %d", tc.content, got, tc.want)
+		if strays, left := savedStates([]byte(tc.content)); strays != tc.strays || left != tc.left {
+			t.Errorf("%q: %d Q restoring nothing and %d states left open, want %d and %d", tc.content, strays, left, tc.strays, tc.left)
 		}
 	}
 }
@@ -90,8 +91,8 @@ func TestDrawingAfterContentThatLeavesStatesOpen(t *testing.T) {
 			mustT(t, pageOf(t, d, 1).AddText("x", TextStyle{Size: 12}, Rectangle{URX: 100, URY: 100}))
 			data, err := pageOf(t, d, 1).contentStreams()
 			mustT(t, err)
-			if n := statesLeftOpen(data, 0); n != 0 {
-				t.Errorf("%s: %d states left open", name, n)
+			if strays, left := savedStates(data); strays != 0 || left != 0 {
+				t.Errorf("%s: %d Q restoring nothing, %d states left open", name, strays, left)
 			}
 			continue
 		}
@@ -236,5 +237,91 @@ func TestFlattenDrawsAnAppearanceAsItIsShown(t *testing.T) {
 	mustT(t, err)
 	if !strings.Contains(string(data), "1 0 0 1 50 60 cm") {
 		t.Errorf("no /BBox: placed by %q", data)
+	}
+}
+
+// viewerStates runs the streams of a page's /Contents as a viewer does, one
+// after another with one stack of saved states, where a Q restores what the q
+// before it saved, whichever stream that was in, and with nothing saved does
+// nothing. It returns, for each stream, the operators in effect where it
+// starts: those that set the state since the start, less those a Q undid.
+func viewerStates(t *testing.T, d *Document, p *Page) [][]string {
+	t.Helper()
+	entries, _ := contentsEntries(d.objects, p.pageDict()["/Contents"])
+	var state []string
+	var stack [][]string
+	var at [][]string
+	for _, e := range entries {
+		at = append(at, append([]string(nil), state...))
+		st, ok := resolveRef(d.objects, e).(*pdfStream)
+		if !ok {
+			t.Fatalf("content %v is not a stream", e)
+		}
+		ops, err := parseContentStream(decodedStreamData(st))
+		mustT(t, err)
+		for _, op := range ops {
+			switch op.Operator {
+			case "q":
+				stack = append(stack, append([]string(nil), state...))
+			case "Q":
+				if n := len(stack); n > 0 {
+					state, stack = stack[n-1], stack[:n-1]
+				}
+			case "cm", "Tr", "Tc", "W", "gs":
+				state = append(state, op.Operator)
+			}
+		}
+	}
+	return at
+}
+
+// A Q in the page's content that restores nothing does not, in a viewer, undo
+// the state saved before the content: what is drawn after it starts from the
+// page's own state, and the content keeps the matrix ResizeContents gives it
+// (GitHub issue #38 point 2).
+func TestQRestoringNothingDoesNotUndoTheIsolation(t *testing.T) {
+	for name, content := range map[string][]string{
+		"one, as in the issue":    {"Q 0.5 0 0 0.5 0 0 cm 3 Tr\n"},
+		"two":                     {"Q Q 0.5 0 0 0.5 0 0 cm 3 Tr\n"},
+		"after a pair":            {"q Q Q 0.5 0 0 0.5 0 0 cm\n"},
+		"in the second stream":    {"q 3 Tr Q\n", "Q 0.5 0 0 0.5 0 0 cm\n"},
+		"one, and one left open":  {"Q 0.5 0 0 0.5 0 0 cm q 3 Tr\n"},
+		"none, the state is bare": {"0.5 0 0 0.5 0 0 cm 3 Tr\n"},
+		"one closed, one left":    {"q q 0.5 0 0 0.5 9 9 cm Q 0 0 1 1 re W n\n"},
+	} {
+		d := withContent(nil, content...)
+		p := pageOf(t, d, 1)
+		original := len(content)
+		mustT(t, p.AddText("first", TextStyle{Size: 12}, Rectangle{URX: 100, URY: 100}))
+		mustT(t, p.AddText("second", TextStyle{Size: 12}, Rectangle{URX: 100, URY: 100}))
+		at := viewerStates(t, d, p)
+		// The wrap's opening stream, the content, its closing stream, then
+		// what was drawn.
+		if len(at) != original+4 {
+			t.Fatalf("%s: %d content streams, want %d", name, len(at), original+4)
+		}
+		for i := original + 2; i < len(at); i++ {
+			if len(at[i]) != 0 {
+				t.Errorf("%s: stream %d starts with %v in effect", name, i, at[i])
+			}
+		}
+
+		d = withContent(nil, content...)
+		p = pageOf(t, d, 1)
+		mustT(t, p.ResizeContents(ResizePage(300, 300)))
+		mustT(t, p.AddText("after", TextStyle{Size: 12}, Rectangle{URX: 100, URY: 100}))
+		at = viewerStates(t, d, p)
+		if len(at) != original+3 {
+			t.Fatalf("%s, resized: %d content streams, want %d", name, len(at), original+3)
+		}
+		// Each stream of the content after its first Q has the scaling in effect.
+		for i := 1; i <= original; i++ {
+			if len(at[i]) == 0 || at[i][0] != "cm" {
+				t.Errorf("%s, resized: stream %d starts with %v in effect, want the scaling first", name, i, at[i])
+			}
+		}
+		if last := at[len(at)-1]; len(last) != 0 {
+			t.Errorf("%s, resized: what is drawn after starts with %v in effect", name, last)
+		}
 	}
 }

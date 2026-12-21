@@ -28,7 +28,12 @@ func (r *PDFUAValidationReport) add(rule, msg string) {
 
 // ValidatePDFUA checks the document against a subset of PDF/UA-1 (ISO 14289-1,
 // universal accessibility) and returns a report of violations. It is a
-// read-only diagnostic — it never mutates the document.
+// diagnostic: it changes nothing a save writes or a call reads. What earlier
+// calls removed (a deleted page with its structure elements) is dropped first,
+// as a save drops it, so that the report is of the file the document saves to.
+// Validations may run at once, also with ValidatePDFA; alongside other calls
+// only when nothing has been removed since the document was opened, saved or
+// validated.
 //
 // Checks performed: the document is marked as Tagged PDF (/MarkInfo /Marked) and
 // carries a logical structure tree (/StructTreeRoot with kids and a
@@ -46,7 +51,9 @@ func (r *PDFUAValidationReport) add(rule, msg string) {
 // intent of Aspose.PDF for .NET's Document.Validate(PdfFormat.PDF_UA_1).
 func (d *Document) ValidatePDFUA() *PDFUAValidationReport {
 	defer d.holdDecoded().release()
-	d.pruneStructure() // the elements of deleted pages are not the document's
+	// The checks read every stream, and the file will not have what calls
+	// have taken out of the document, nor the elements of deleted pages.
+	d.dropUnlinked()
 	r := &PDFUAValidationReport{Conformant: true}
 	d.uaCheckTagged(r)
 	d.uaCheckLang(r)

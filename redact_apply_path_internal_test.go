@@ -154,3 +154,39 @@ func TestRewritePathPassthroughText(t *testing.T) {
 		t.Errorf("expected text preserved, got %q", s)
 	}
 }
+
+// A line whose joins reach past what a number holds is still drawn outside
+// the regions; a clip that cannot be written in numbers is no clip of no area
+// (GitHub issue #38 point 7: such a number was written as 0, and the clip
+// took the line outside the regions too).
+func TestRewritePathPastWhatANumberHolds(t *testing.T) {
+	// Miter limits of 1e308, a real, and of an integer past what an int
+	// holds, which is read as the largest one.
+	for _, huge := range []string{"1" + strings.Repeat("0", 308) + ".0", "1" + strings.Repeat("0", 30)} {
+		pastANumber(t, huge)
+	}
+
+	// Under a ctm close to having no inverse the clip's corners are past
+	// what a number holds.
+	if ops, ok := clipOutside(Rectangle{URX: 1e305, URY: 1e305}, 0, [6]float64{1e-6, 0, 0, 1e-6, 0, 0},
+		[]QuadPoint{{X1: 0, Y1: 1e305, X2: 1e305, Y2: 1e305, X3: 0, Y3: 0, X4: 1e305, Y4: 0}}); ok {
+		t.Errorf("a clip past what a number holds: %v", ops)
+	}
+}
+
+func pastANumber(t *testing.T, miter string) {
+	t.Helper()
+	in := []byte("10 w " + miter + " M 0 100 m 200 100 l S\n")
+	regions := []QuadPoint{{X1: 80, Y1: 120, X2: 120, Y2: 120, X3: 80, Y3: 80, X4: 120, Y4: 80}}
+	out, err := rewritePathOperatorsInStream(in, regions, nil, nil, nil)
+	mustT(t, err)
+	img, err := pageOf(t, withContent(nil, string(out)), 1).RenderImage(RenderOptions{DPI: 72})
+	mustT(t, err)
+	at := func(x, y int) uint32 { r, _, _, _ := img.At(x, 199-y).RGBA(); return r >> 8 }
+	if v := at(20, 100); v > 50 {
+		t.Errorf("the line outside the region is gone (%d): %q", v, out)
+	}
+	if v := at(100, 100); v < 200 {
+		t.Errorf("the line is drawn in the region (%d)", v)
+	}
+}

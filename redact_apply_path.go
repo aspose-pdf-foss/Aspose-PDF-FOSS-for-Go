@@ -354,7 +354,8 @@ func shadingBBox(objects map[int]*pdfObject, resources pdfDict, op contentOp) *R
 // everything with the region as a hole in it (even-odd, ISO 32000-1
 // §8.5.3.3.3): in one path, what two regions share would be open again.
 //
-// ok is false when ctm does not invert: what is painted has no area then.
+// ok is false when ctm does not invert: what is painted has no area then; and
+// when the clip in the space of ctm is past what a number holds.
 func clipOutside(box Rectangle, reach float64, ctm [6]float64, regions []QuadPoint) (ops []contentOp, ok bool) {
 	inv, ok := invertMatrix(ctm)
 	if !ok {
@@ -363,6 +364,11 @@ func clipOutside(box Rectangle, reach float64, ctm [6]float64, regions []QuadPoi
 	// Past the edges, for a renderer that smooths the clip's edge.
 	reach += 1 + (box.URX-box.LLX+box.URY-box.LLY)/100
 	outer := Rectangle{LLX: box.LLX - reach, LLY: box.LLY - reach, URX: box.URX + reach, URY: box.URY + reach}
+	// No further than any page goes (ISO 32000-1 Annex C): the joins of a
+	// broad line with a large miter limit reach past what a number holds,
+	// or so far that a renderer draws nothing under the clip.
+	x0, y0, x1, y1 := boundsOfQuads(regions)
+	outer = intersectRects(outer, Rectangle{LLX: x0 - 14400, LLY: y0 - 14400, URX: x1 + 14400, URY: y1 + 14400})
 	for _, q := range regions {
 		x0, y0, x1, y1 := boundsOfQuad(q)
 		hole := intersectRects(outer, Rectangle{LLX: x0, LLY: y0, URX: x1, URY: y1})
@@ -372,6 +378,17 @@ func clipOutside(box Rectangle, reach float64, ctm [6]float64, regions []QuadPoi
 		ops = append(ops, rectangleOps(outer, inv)...)
 		ops = append(ops, rectangleOps(hole, inv)...)
 		ops = append(ops, contentOp{Operator: "W*"}, contentOp{Operator: "n"})
+	}
+	// A number the content cannot hold, under a ctm close to having no
+	// inverse, was written as 0: a clip of no area, which took what is
+	// outside the regions with it (GitHub issue #38 point 7). Such a thing
+	// has no clip to draw it under.
+	for _, op := range ops {
+		for _, v := range op.Operands {
+			if f, isReal := v.(float64); isReal && nonFinite(f) {
+				return nil, false
+			}
+		}
 	}
 	return ops, true
 }
