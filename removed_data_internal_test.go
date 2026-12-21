@@ -150,7 +150,10 @@ func TestFileHoldsWholeDoesNotFindTheStartOfAnotherText(t *testing.T) {
 func TestFileHoldsFindsTextHoweverItIsWritten(t *testing.T) {
 	d := NewDocument(595, 842)
 	page := d.Pages()[0]
-	if err := page.AddText("deflated "+removedMark, TextStyle{Size: 12}, Rectangle{LLX: 50, LLY: 600, URX: 500, URY: 700}); err != nil {
+	// Deflate may keep data as it is where compressing would not make it
+	// shorter, which Go 1.27 does for a stream of one short line: the text
+	// was then in the plain bytes. Repeated words make it worth compressing.
+	if err := page.AddText(strings.Repeat("deflated ", 40)+removedMark, TextStyle{Size: 12}, Rectangle{LLX: 50, LLY: 100, URX: 500, URY: 700}); err != nil {
 		t.Fatal(err)
 	}
 	if file := saved(t, d); bytes.Contains(file, []byte(removedMark)) || !fileHolds(file, removedMark) {
