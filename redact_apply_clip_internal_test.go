@@ -39,7 +39,7 @@ func paintedPage(t *testing.T, content string) (*Document, *Page) {
 			"/BitsPerComponent": 8, "/ColorSpace": pdfName("/DeviceGray"),
 		}, Data: []byte{0}, Decoded: true})},
 		"/Shading":   pdfDict{"/Sh0": add(shading("SHADING-NULL")), "/Sh1": add(boxed)},
-		"/ExtGState": pdfDict{"/Wide": pdfDict{"/LW": 40}},
+		"/ExtGState": pdfDict{"/Wide": pdfDict{"/LW": 40}, "/Dashed": pdfDict{"/D": pdfArray{pdfArray{6, 3}, 1}}},
 	}
 	if err := replacePageContents(p, []byte(content)); err != nil {
 		t.Fatal(err)
@@ -329,7 +329,7 @@ func TestRedactionLeavesNoOutlineUnderTheRegions(t *testing.T) {
 		{"path partly inside", inside + outside + "f", region, "121", "171 151 l h f"},
 		{"path partly inside, last", outside + inside + "f", region, "121", "171 151 l h f"},
 		{"rectangles", "101 101 21 21 re 171 101 9 9 re f", region, "21 21 re", "171 101 9 9 re f"},
-		{"line that goes on after the end of a subpath", inside + "181 101 l S", region, "", "121 151 l h 181 101 l S"},
+		{"line that goes on after the end of a subpath", inside + "181 101 l S", region, "121 151", "181 101 l S"},
 		{"each part in a region of its own", "q " + inside + other + "W f Q", two, "21 151", "W n"},
 		{"each part in a region of its own, no clip", "q " + inside + other + "f Q", two, "f", "q Q"},
 		{"nothing painted", inside + outside + "n", region, "121", "171 151 l h n"},

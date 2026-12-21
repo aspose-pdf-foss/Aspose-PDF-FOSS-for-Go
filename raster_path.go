@@ -14,6 +14,10 @@ type point struct{ x, y float64 }
 type subpath struct {
 	pts    []point
 	closed bool
+	// smooth marks the points that lie inside a curve, where the path has
+	// no corner: a stroke turns there as the pen does, without a join of
+	// the line join style. Nil when there are none.
+	smooth []bool
 }
 
 // devPath is a path flattened to straight segments in device space.
@@ -25,9 +29,14 @@ type flattener struct {
 	tol            float64
 	subs           []subpath
 	cur            []point
+	smooth         []bool // for cur, as subpath.smooth
 	startX, startY float64
 	curX, curY     float64
 	open           bool
+	// closed is set when h closed the last subpath: the current point is
+	// its start, and a segment drawn next begins a subpath there, as in
+	// PostScript and other viewers. It went to the segment's end instead.
+	closed bool
 }
 
 func newFlattener(tol float64) *flattener {
@@ -39,10 +48,21 @@ func newFlattener(tol float64) *flattener {
 
 func (f *flattener) flush() {
 	if f.open && len(f.cur) > 0 {
-		f.subs = append(f.subs, subpath{pts: f.cur})
+		f.subs = append(f.subs, subpath{pts: f.cur, smooth: f.smoothFor()})
 	}
-	f.cur = nil
+	f.cur, f.smooth = nil, nil
 	f.open = false
+}
+
+// smoothFor returns smooth as long as cur, or nil when no point is smooth.
+func (f *flattener) smoothFor() []bool {
+	if f.smooth == nil {
+		return nil
+	}
+	for len(f.smooth) < len(f.cur) {
+		f.smooth = append(f.smooth, false)
+	}
+	return f.smooth
 }
 
 func (f *flattener) moveTo(x, y float64) {
@@ -50,13 +70,16 @@ func (f *flattener) moveTo(x, y float64) {
 	f.cur = []point{{x, y}}
 	f.startX, f.startY = x, y
 	f.curX, f.curY = x, y
-	f.open = true
+	f.open, f.closed = true, false
 }
 
 func (f *flattener) lineTo(x, y float64) {
 	if !f.open {
-		f.moveTo(x, y)
-		return
+		if !f.closed {
+			f.moveTo(x, y)
+			return
+		}
+		f.moveTo(f.curX, f.curY)
 	}
 	f.cur = append(f.cur, point{x, y})
 	f.curX, f.curY = x, y
@@ -64,9 +87,24 @@ func (f *flattener) lineTo(x, y float64) {
 
 func (f *flattener) cubicTo(x1, y1, x2, y2, x3, y3 float64) {
 	if !f.open {
-		f.moveTo(x1, y1)
+		if f.closed {
+			f.moveTo(f.curX, f.curY)
+		} else {
+			f.moveTo(x1, y1)
+		}
 	}
+	n := len(f.cur)
 	flattenCubic(f.curX, f.curY, x1, y1, x2, y2, x3, y3, f.tol, 0, &f.cur)
+	if len(f.cur)-n > 1 {
+		// The points the curve was cut at lie inside it.
+		for len(f.smooth) < n {
+			f.smooth = append(f.smooth, false)
+		}
+		f.smooth = f.smooth[:n]
+		for k := n; k < len(f.cur); k++ {
+			f.smooth = append(f.smooth, k < len(f.cur)-1)
+		}
+	}
 	f.curX, f.curY = x3, y3
 }
 
@@ -87,9 +125,9 @@ func (f *flattener) close() {
 		if f.curX != f.startX || f.curY != f.startY {
 			f.cur = append(f.cur, point{f.startX, f.startY})
 		}
-		f.subs = append(f.subs, subpath{pts: f.cur, closed: true})
-		f.cur = nil
-		f.open = false
+		f.subs = append(f.subs, subpath{pts: f.cur, closed: true, smooth: f.smoothFor()})
+		f.cur, f.smooth = nil, nil
+		f.open, f.closed = false, true
 		f.curX, f.curY = f.startX, f.startY
 	}
 }

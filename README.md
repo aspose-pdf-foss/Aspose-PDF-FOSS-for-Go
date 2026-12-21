@@ -934,7 +934,9 @@ stays free of network code.
   sampling and quantization). An image that cannot be decoded is an error then, which
   `ValidateRedactions()` reports; a redaction over all of it removes it. What the cell of a tiling
   pattern or the group of a soft mask shows under the redaction, and nowhere outside it, is taken
-  out of them as well. An annotation lying wholly under the redaction is deleted with its pop-up
+  out of them as well. A path that crosses the redaction is cut at its edge, so that what it
+  drew under the redaction (a word set as outlines, a drawn signature) is not kept in the file
+  behind a clip. An annotation lying wholly under the redaction is deleted with its pop-up
   and replies, and a form field all of whose widgets are under it loses its value; one covered
   only in part keeps its data (what it draws under the redaction is removed). The text a document
   carries for redacted content goes with it: a structure element of a tagged document whose
