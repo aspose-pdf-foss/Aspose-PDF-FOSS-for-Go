@@ -332,11 +332,41 @@ func userLength(m [6]float64, scale float64) func(dx, dy float64) float64 {
 // applyDash splits each subpath of dp into the "on" intervals of a dash pattern
 // (lengths in the units length measures a piece of dp in), returning a path of
 // open subpaths to be stroked with caps. A nil/empty/zero-sum pattern returns
-// dp unchanged.
-func applyDash(dp *devPath, dash []float64, phase float64, length func(dx, dy float64) float64) *devPath {
+// dp unchanged, and so does one making more dashes than budget has left. One
+// whose period is under a quarter of a pixel returns dp too, with the share
+// of the period its dashes cover, each lengthened by capPx pixels for its
+// caps: the line looks that much of its colour (GHSA-v53f-qf8p-f9r4).
+func applyDash(dp *devPath, dash []float64, phase float64, length func(dx, dy float64) float64, capPx float64, budget *formWorkBudget) (*devPath, float64) {
 	pat := normalizeDash(dash)
 	if pat == nil {
-		return dp
+		return dp, 1
+	}
+	period, on, long, wide := 0.0, 0.0, 0.0, 0.0 // long in user units, wide in pixels
+	for i, d := range pat {
+		period += d
+		if i%2 == 0 {
+			on += d
+		}
+	}
+	for _, sp := range dp.subs {
+		pts := sp.pts
+		if sp.closed && len(pts) > 1 {
+			long += length(pts[0].x-pts[len(pts)-1].x, pts[0].y-pts[len(pts)-1].y)
+			wide += math.Hypot(pts[0].x-pts[len(pts)-1].x, pts[0].y-pts[len(pts)-1].y)
+		}
+		for i := 1; i < len(pts); i++ {
+			long += length(pts[i].x-pts[i-1].x, pts[i].y-pts[i-1].y)
+			wide += math.Hypot(pts[i].x-pts[i-1].x, pts[i].y-pts[i-1].y)
+		}
+	}
+	if long > 0 && period*wide/long < 0.25 {
+		if capPx > 0 {
+			on += capPx * long / wide
+		}
+		return dp, math.Min(1, on/period)
+	}
+	if long > 0 && !budget.spendDashes(long/period*float64(len(pat)/2)) {
+		return dp, 1
 	}
 	out := &devPath{}
 	for _, sp := range dp.subs {
@@ -349,7 +379,7 @@ func applyDash(dp *devPath, dash []float64, phase float64, length func(dx, dy fl
 		}
 		dashPolyline(out, pts, smooth, pat, phase, length)
 	}
-	return out
+	return out, 1
 }
 
 // normalizeDash validates a dash array: it rejects negatives and zero-sum

@@ -15,15 +15,36 @@ package asposepdf
 // A variable only so tests can lower it.
 var maxFormWorkOps = 4_000_000
 
+// maxDashRuns bounds the dashes the lines of one render are cut into: a
+// line of 200 units dashed every 1/40,000 unit made four million, 1.8 GB
+// (GHSA-v53f-qf8p-f9r4), and each dash takes about a kilobyte to stroke.
+// Past it a line is drawn solid. A variable only so
+// tests can lower it.
+var maxDashRuns = 1 << 18
+
 // formWorkBudget is one walk's allowance of maxFormWorkOps, shared by the
 // recursion (and by a renderer's sub-renderers). A nil budget is unlimited.
 type formWorkBudget struct {
-	left int
-	ops  map[formOpsKey]formOpsVal // parsed forms, by stream (formOps)
+	left   int
+	dashes int                       // what is left of maxDashRuns
+	ops    map[formOpsKey]formOpsVal // parsed forms, by stream (formOps)
 }
 
 func newFormWorkBudget() *formWorkBudget {
-	return &formWorkBudget{left: maxFormWorkOps}
+	return &formWorkBudget{left: maxFormWorkOps, dashes: maxDashRuns}
+}
+
+// spendDashes charges the dashes a line is to be cut into and reports
+// whether it may be; one refused is drawn solid.
+func (b *formWorkBudget) spendDashes(n float64) bool {
+	if b == nil {
+		return true
+	}
+	if !(n <= float64(b.dashes)) {
+		return false
+	}
+	b.dashes -= int(n)
+	return true
 }
 
 // exhausted reports whether nothing is left, so a walk can skip a form
