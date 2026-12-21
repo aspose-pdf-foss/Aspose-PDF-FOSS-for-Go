@@ -132,3 +132,80 @@ func TestDecodedImageWithinItsBytes(t *testing.T) {
 		}
 	}
 }
+
+// GHSA-v53f-qf8p-f9r4 point 9: a stroke cut at a region kept the corners and
+// ends whose miter or square cap could reach out of it, whatever the stroke's
+// join and cap: a round join reaches half the width, and so do a round or a
+// butt cap, so a corner 25 units inside a region was kept for a line of
+// 10. Each case lists the deepest point left inside the region it may keep.
+func TestRedactionOfAStrokeByItsJoinAndCap(t *testing.T) {
+	region := []Rectangle{{LLX: 100, LLY: 0, URX: 200, URY: 50}}
+	corner := " 50 25 m 150 25 l 53.14 49.87 l S" // turned at 150 25, 25 deep
+	end := " 50 25 m 106 25 l S"                  // ending 6 deep
+	for _, c := range []struct {
+		name, content string
+		deepest       float64 // how far right of the region's edge a point may lie
+	}{
+		{"miter join", "10 w 0 j" + corner, 50},
+		{"round join", "10 w 1 j" + corner, 5},
+		{"bevel join", "10 w 2 j" + corner, 5},
+		{"round join set by a state", "10 w /R gs" + corner, 5},
+		{"butt cap", "10 w 0 J" + end, 5},
+		{"round cap", "10 w 1 J" + end, 5},
+		{"square cap", "10 w 2 J" + end, 6},
+		{"square cap set by a state", "10 w /S gs" + end, 6},
+		{"butt cap after a square one", "10 w 2 J q 0 J" + end + " Q", 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, p := paintedPage(t, c.content)
+			p.pageObj().Value.(pdfDict)["/Resources"] = pdfDict{"/ExtGState": pdfDict{
+				"/R": pdfDict{"/LJ": 1},
+				"/S": pdfDict{"/LC": 2},
+			}}
+			mustT(t, redactPageContent(p, quadsOf(region), false, nil))
+			data, err := p.contentStreams()
+			mustT(t, err)
+			ops, err := parseContentStream(data)
+			mustT(t, err)
+			deepest := 0.0
+			for _, op := range ops {
+				switch op.Operator {
+				case "m", "l", "c":
+					for i := 0; i+1 < len(op.Operands); i += 2 {
+						deepest = math.Max(deepest, operandFloat(op.Operands[i])-100)
+					}
+				}
+			}
+			if deepest > c.deepest+1e-6 || deepest < c.deepest-0.01 {
+				t.Errorf("a point %v right of the edge, want %v: %s", deepest, c.deepest, data)
+			}
+		})
+	}
+}
+
+// A round join is the wedge on the outer side of the corner (ISO 32000-1
+// §8.4.3.4). It was drawn as a whole disc, which showed past the butt end of
+// a segment shorter than half the width: dashes along a curve, flattened
+// into short segments, had round ends under 1 j.
+func TestRenderOfARoundJoinBesideAButtEnd(t *testing.T) {
+	// A corner turned 45 degrees at 150 100, its last segment 5.7 long.
+	_, p := paintedPage(t, "20 w 1 j 0 J 50 100 m 150 100 l 154 104 l S")
+	img, err := p.RenderImage(RenderOptions{DPI: 72})
+	mustT(t, err)
+	h := img.Bounds().Dy()
+	for _, c := range []struct {
+		x, y   int
+		inked  bool
+		reason string
+	}{
+		{140, 100, true, "the line"},
+		{153, 93, true, "the join's wedge, on the outer side"},
+		{156, 106, false, "past the butt end"},
+		{154, 89, false, "past the wedge's arc"},
+	} {
+		r, _, _, _ := img.At(c.x, h-c.y).RGBA()
+		if inked := r < 0x8000; inked != c.inked {
+			t.Errorf("%s (%d, %d): inked %v", c.reason, c.x, c.y, inked)
+		}
+	}
+}

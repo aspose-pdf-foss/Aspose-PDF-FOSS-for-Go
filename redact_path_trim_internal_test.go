@@ -219,7 +219,8 @@ func TestRedactionCutsPathsAtTheRegions(t *testing.T) {
 		var b strings.Builder
 		width := 0.5 + rng.Float64()*7
 		miter := 1 + rng.Float64()*9
-		fmt.Fprintf(&b, "%s w %s M %d J ", num(width), num(miter), rng.Intn(3))
+		lineCap, lineJoin := rng.Intn(3), rng.Intn(3)
+		fmt.Fprintf(&b, "%s w %s M %d J %d j ", num(width), num(miter), lineCap, lineJoin)
 		switch rng.Intn(8) {
 		case 0, 1:
 			fmt.Fprintf(&b, "[%s %s] %s d ", num(2+rng.Float64()*8), num(1+rng.Float64()*6), num(rng.Float64()*5))
@@ -268,15 +269,23 @@ func TestRedactionCutsPathsAtTheRegions(t *testing.T) {
 				}
 				return false
 			}
-			// A stroke reaches in by its miter, or by its square cap; a
-			// corner it keeps is a piece a thousandth of its width long.
+			// A stroke reaches in by half its width, or by its miter under a
+			// miter join, or by its square cap; a corner it keeps is a
+			// piece a thousandth of its width long.
 			limit := 1e-6
+			reach := 1.0
+			if lineJoin == 0 {
+				reach = miter
+			}
+			if lineCap == 2 {
+				reach = math.Max(reach, math.Sqrt2)
+			}
 			op := strings.Fields(paint)[0]
 			if op == "W" || op == "W*" {
 				op = strings.Fields(paint)[1]
 			}
 			if strokes(op) {
-				limit += width / 2 * maxScale(ctm) * math.Max(miter, math.Sqrt2) * 1.002
+				limit += width / 2 * maxScale(ctm) * reach * 1.002
 			}
 			if d, at := drawnDepth(t, data, regions, shared); d > limit {
 				t.Errorf("a point %v lies %.3f inside the regions (at most %.3f)\n%s\n%s", at, d, limit, content, data)

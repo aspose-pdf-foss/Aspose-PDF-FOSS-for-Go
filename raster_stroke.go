@@ -153,7 +153,10 @@ func addJoin(out *devPath, prev, cur, next point, st strokeStyle) {
 
 	switch st.join {
 	case LineJoinRound:
-		out.subs = append(out.subs, discPolygon(cur, hw))
+		// The wedge on the outer side (ISO 32000-1 §8.4.3.4): a whole disc
+		// showed past the butt end of a segment shorter than half the width,
+		// which a curve flattened finely ends a dash with.
+		out.subs = append(out.subs, roundWedge(cur, d0x, d0y, d1x, d1y, hw))
 	case LineJoinBevel:
 		out.subs = append(out.subs, closedPoly(cur, a, b))
 	default: // LineJoinMiter, falling back to bevel past the miter limit

@@ -98,6 +98,18 @@ func rewritePathOperatorsInStream(data []byte, regions []QuadPoint, objects map[
 			}
 			out = append(out, op)
 
+		case "J":
+			if len(op.Operands) > 0 {
+				now.lineCap = LineCap(toInt(op.Operands[0]))
+			}
+			out = append(out, op)
+
+		case "j":
+			if len(op.Operands) > 0 {
+				now.lineJoin = LineJoin(toInt(op.Operands[0]))
+			}
+			out = append(out, op)
+
 		case "d":
 			if len(op.Operands) >= 2 {
 				now.setDash(op.Operands[0], op.Operands[1])
@@ -208,6 +220,8 @@ type paintState struct {
 	ctm                   [6]float64
 	clip                  *Rectangle // a box around the clip, nil when none is known
 	lineWidth, miterLimit float64
+	lineCap               LineCap
+	lineJoin              LineJoin
 	dash                  []float64 // the dash array, nil for a solid line
 	dashPhase             float64
 }
@@ -220,7 +234,8 @@ func (s *paintState) narrow(r Rectangle) {
 	s.clip = &r
 }
 
-// setState takes the line width and the miter limit of a named graphics state.
+// setState takes the line width, cap, join, miter limit and dashes of a named
+// graphics state.
 func (s *paintState) setState(objects map[int]*pdfObject, resources pdfDict, name string) {
 	states, _ := resolveRefToDict(objects, resources["/ExtGState"])
 	state, _ := resolveRefToDict(objects, states[name])
@@ -229,6 +244,12 @@ func (s *paintState) setState(objects map[int]*pdfObject, resources pdfDict, nam
 	}
 	if v := resolveRef(objects, state["/ML"]); v != nil {
 		s.miterLimit = operandFloat(v)
+	}
+	if v := resolveRef(objects, state["/LC"]); v != nil {
+		s.lineCap = LineCap(toInt(v))
+	}
+	if v := resolveRef(objects, state["/LJ"]); v != nil {
+		s.lineJoin = LineJoin(toInt(v))
 	}
 	if d, ok := resolveRef(objects, state["/D"]).(pdfArray); ok && len(d) == 2 {
 		s.setDash(resolveRef(objects, d[0]), resolveRef(objects, d[1]))
@@ -426,7 +447,8 @@ func (s *paintState) pen() pen {
 	for _, v := range s.dash {
 		dashed = dashed || v > 0
 	}
-	return pen{halfWidth: math.Abs(s.lineWidth) / 2, scale: maxScale(s.ctm), miterLimit: s.miterLimit, dashed: dashed}
+	return pen{halfWidth: math.Abs(s.lineWidth) / 2, scale: maxScale(s.ctm), miterLimit: s.miterLimit,
+		cap: s.lineCap, join: s.lineJoin, dashed: dashed}
 }
 
 // dashOp returns the operator that sets the dashes of the graphics state,
