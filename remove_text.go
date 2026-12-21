@@ -77,7 +77,7 @@ func (d *Document) removeAllText(pages []*Page) error {
 	// The streams the pages and clones replaced, and the property lists
 	// replaced by copies without /ActualText, where nothing else uses them,
 	// so the removed text does not stay in the saved file.
-	done(false, func() { d.dropUnreachable(append(append(dropped, r.replaced...), r.scrubbed...)) })
+	done(false, func() { d.dropUnusedLater(append(append(dropped, r.replaced...), r.scrubbed...)) })
 	return failed
 }
 

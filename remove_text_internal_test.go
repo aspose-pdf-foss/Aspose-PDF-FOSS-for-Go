@@ -63,7 +63,9 @@ func TestRemoveAllTextDocument(t *testing.T) {
 	if err := d.RemoveAllText(); err != nil {
 		t.Fatal(err)
 	}
-	// Both pages draw one clone; the original form, unused, is gone.
+	// Both pages draw one clone; the original form, unused, is gone by the
+	// time the document is saved.
+	d.dropUnlinked()
 	if n := formCount(d); n != 1 {
 		t.Errorf("%d forms, want 1", n)
 	}
@@ -180,6 +182,7 @@ func TestRemoveAllTextInheritingForm(t *testing.T) {
 	if s := pageText(t, p); s != "" {
 		t.Errorf("text left: %q", s)
 	}
+	d.dropUnlinked() // as a save does first
 	if found, _ := documentContainsBytes(d, "InnerSecret"); found {
 		t.Error("InnerSecret still in the document")
 	}
@@ -200,6 +203,7 @@ func TestRemoveAllTextSelfDrawingForm(t *testing.T) {
 	if err := p.RemoveAllText(); err != nil {
 		t.Fatal(err)
 	}
+	d.dropUnlinked() // as a save does first
 	if found, _ := documentContainsBytes(d, "LoopSecret"); found {
 		t.Error("LoopSecret still in the document")
 	}
@@ -268,6 +272,7 @@ func TestRemoveAllTextLeavesNoCopiesWhenAPageFails(t *testing.T) {
 	if err := d.RemoveAllText(); err == nil || !strings.Contains(err.Error(), "page 2") {
 		t.Fatalf("error %v, want one of page 2", err)
 	}
+	d.dropUnlinked() // as a save does first
 	live := d.reachableIDs(false)
 	for num := range d.objects {
 		if num >= from && !live[num] {

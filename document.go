@@ -121,6 +121,9 @@ type Document struct {
 	// unlinkedEntries is what a call took out of the resources of one page,
 	// and other resources may list (see unlinkListed).
 	unlinkedEntries map[entryKey]takenEntry
+	// replaced are the objects calls replaced and may still be used, each
+	// to be dropped on its own when nothing uses it (dropUnusedLater).
+	replaced map[int]*pdfObject
 	// gone is what the pages deleted since the structure tree was last
 	// pruned had that the tree may name. See unlinked_pages.go.
 	gone *pagesGone
@@ -716,7 +719,7 @@ func (d *Document) removeUnused(keepSessionFonts bool) int {
 	}
 	reachable := d.reachableIDs(keepSessionFonts)
 	// Everything not in use goes, what calls have taken out included.
-	d.unlinked = nil
+	d.unlinked, d.replaced = nil, nil
 
 	removed := 0
 	for id := range d.objects {

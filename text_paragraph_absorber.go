@@ -285,7 +285,7 @@ func (tp *AbsorbedTextParagraph) SetHorizontalAlignment(a HorizontalAlignment) e
 	if err := replacePageContents(p, data); err != nil {
 		return fmt.Errorf("set horizontal alignment: %w", err)
 	}
-	p.doc.dropUnreachable(old)
+	p.doc.dropUnusedLater(old)
 	for li := range tp.lines {
 		for wi := range tp.lines[li].words {
 			w := &tp.lines[li].words[wi]

@@ -96,7 +96,7 @@ func (mp *MarkupParagraph) SetText(text string) error {
 		p.doc.stopRecording()
 		return fmt.Errorf("set paragraph text: %w", err)
 	}
-	done(false, func() { p.doc.dropReplaced(old) })
+	done(false, func() { p.doc.dropUnusedLater(old) })
 	mp.Text = text
 	if text == "" {
 		return nil

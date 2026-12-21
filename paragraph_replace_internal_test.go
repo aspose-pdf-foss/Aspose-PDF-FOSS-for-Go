@@ -22,6 +22,7 @@ func TestSetTextDropsOldContent(t *testing.T) {
 	if err := m.Sections[0].Paragraphs[0].SetText("New words"); err != nil {
 		t.Fatal(err)
 	}
+	d.dropUnlinked() // as a save does first
 	if found, _ := documentContainsBytes(d, "OldParagraphWords"); found {
 		t.Error("the old text is still in the document")
 	}

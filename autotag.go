@@ -755,6 +755,9 @@ func atContentIDs(objects map[int]*pdfObject, v pdfValue) []int {
 // page or the catalog still uses them — the targeted counterpart of
 // RemoveUnusedObjects, which would also reclaim unrelated objects the
 // caller has not placed yet (an XForm still being drawn, say).
+//
+// A call that is made once a page drops what it replaced later instead
+// (dropUnusedLater).
 func (d *Document) dropUnreachable(ids []int) {
 	if len(ids) == 0 {
 		return

@@ -98,7 +98,7 @@ func removeTableContent(t *AbsorbedTable) error {
 		p.doc.stopRecording()
 		return fmt.Errorf("remove table: %w", err)
 	}
-	done(false, func() { p.doc.dropUnreachable(old) })
+	done(false, func() { p.doc.dropUnusedLater(old) })
 	return nil
 }
 
