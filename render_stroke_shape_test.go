@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // A dash is as long as the dash array says in user space, along the line,
 // also under a matrix that stretches one way four times as much as the
@@ -39,6 +42,76 @@ func TestStrokeTurnsRoundInsideACurve(t *testing.T) {
 	if top < 70 || top > 75 {
 		t.Errorf("the stroke reaches y=%d, want 70 to 75", top)
 	}
+}
+
+// A curve cut coarsely, as at a low resolution, turns sharply at every point
+// inside it. Each turn is filled on its outer side only, with as many points
+// as the line's width needs: a thin line gets a triangle. A whole disc of 16
+// points at each made a page of curves render a third slower.
+func TestStrokeInsideACurveAddsLittleAtEachTurn(t *testing.T) {
+	const n = 360 / 30
+	sp := subpath{closed: true}
+	for i := 0; i < n; i++ {
+		a := 2 * math.Pi * float64(i) / n
+		sp.pts = append(sp.pts, point{50 + 10*math.Cos(a), 50 + 10*math.Sin(a)})
+		sp.smooth = append(sp.smooth, true)
+	}
+	for _, c := range []struct {
+		hw   float64
+		most int // points of the outline at each point of the curve
+	}{{0.2, 4 + 3}, {3, 4 + 6}} {
+		out := strokeToFill(&devPath{subs: []subpath{sp}}, strokeStyle{hw: c.hw, miterLimit: 10})
+		pts := 0
+		for _, s := range out.subs {
+			pts += len(s.pts)
+		}
+		if pts > n*c.most {
+			t.Errorf("half width %v: the stroke of %d points has %d points, want at most %d", c.hw, n, pts, n*c.most)
+		}
+	}
+}
+
+// The outer side of a turn inside a curve is round: every point at the
+// line's half width from the turn, between the two segments' edges, is
+// covered, and nothing reaches further.
+func TestRoundWedgeIsTheOuterSideOfTheTurn(t *testing.T) {
+	c := point{0, 0}
+	for _, turn := range []float64{30, -30, 90, -150} {
+		r := turn * math.Pi / 180
+		d0x, d0y := 1.0, 0.0
+		d1x, d1y := math.Cos(r), math.Sin(r)
+		w := roundWedge(c, d0x, d0y, d1x, d1y, 5)
+		// The outer side is opposite the turn: the normal of d0 on that side,
+		// turned with the line.
+		out := -math.Copysign(math.Pi/2, turn)
+		for k := 0.1; k < 1; k += 0.2 {
+			a := out + r*k
+			p := point{4.9 * math.Cos(a), 4.9 * math.Sin(a)}
+			if !insidePoly(w.pts, p) {
+				t.Errorf("turn %v: (%.2f, %.2f) on the outer side is not covered", turn, p.x, p.y)
+			}
+			if q := (point{-p.x, -p.y}); insidePoly(w.pts, q) {
+				t.Errorf("turn %v: (%.2f, %.2f) on the inner side is covered", turn, q.x, q.y)
+			}
+		}
+		for _, p := range w.pts {
+			if math.Hypot(p.x, p.y) > 5+1e-9 {
+				t.Errorf("turn %v: (%.2f, %.2f) lies past the half width", turn, p.x, p.y)
+			}
+		}
+	}
+}
+
+// insidePoly tells by the crossing number whether p lies in the polygon.
+func insidePoly(pts []point, p point) bool {
+	in := false
+	for i := range pts {
+		a, b := pts[i], pts[(i+1)%len(pts)]
+		if (a.y > p.y) != (b.y > p.y) && p.x < a.x+(p.y-a.y)*(b.x-a.x)/(b.y-a.y) {
+			in = !in
+		}
+	}
+	return in
 }
 
 // After h the current point is the start of the subpath closed, and a
