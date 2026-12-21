@@ -299,15 +299,21 @@ func (p *jpegPlane) block(x, y, width int, rows [][]bool, first int) *[64]float6
 	var b [64]float64
 	var gone [64]bool
 	sum, shown := 0.0, 0
+	rowsOf := func(j int) [][]bool { return rows[first+j*p.v : first+(j+1)*p.v] }
 	for j := range 8 {
 		line := p.pix[min(y+j, p.rows-1)*p.stride:]
 		for i := range 8 {
 			sx := min(x+i, p.w-1)
-			if p.covered(sx, width, rows[first+j*p.v:first+(j+1)*p.v]) {
+			some, all := p.coverage(sx, width, rowsOf(j))
+			sample, ok := line[sx], !some
+			if some && !all {
+				sample, ok = p.beside(sx, y, j, width, rowsOf)
+			}
+			if !ok {
 				gone[j*8+i] = true
 				continue
 			}
-			v := float64(line[sx]) - 128
+			v := float64(sample) - 128
 			b[j*8+i] = v
 			sum += v
 			shown++
@@ -328,19 +334,35 @@ func (p *jpegPlane) block(x, y, width int, rows [][]bool, first int) *[64]float6
 	return &b
 }
 
-// covered reports whether every pixel a sample stands for is.
-func (p *jpegPlane) covered(sx, width int, rows [][]bool) bool {
+// coverage reports whether some and whether all of the pixels a sample
+// stands for are covered.
+func (p *jpegPlane) coverage(sx, width int, rows [][]bool) (some, all bool) {
+	all = true
 	for _, row := range rows {
-		if row == nil {
-			return false
-		}
 		for x := sx * p.h; x < min((sx+1)*p.h, width); x++ {
-			if !row[x] {
-				return false
-			}
+			covered := row != nil && row[x]
+			some, all = some || covered, all && covered
 		}
 	}
-	return true
+	return some, all
+}
+
+// beside returns, for a sample at sx of row j of the block at y that stands
+// for covered pixels and free ones, a sample next to it that stands for free
+// pixels alone: the sample is their mean, and keeps some of the colour of the
+// covered ones (GHSA-wgqr-r96r-69vj point 6). False when there is none in its
+// row or the rows of the block; the sample is then filled as a covered one.
+func (p *jpegPlane) beside(sx, y, j, width int, rowsOf func(j int) [][]bool) (byte, bool) {
+	for _, n := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+		nx, nj := sx+n[0], j+n[1]
+		if nx < 0 || nx >= p.w || nj < 0 || nj >= 8 || y+nj >= p.rows {
+			continue
+		}
+		if some, _ := p.coverage(nx, width, rowsOf(nj)); !some {
+			return p.pix[(y+nj)*p.stride+nx], true
+		}
+	}
+	return 0, false
 }
 
 // jpegCosines has the cosine transform of eight samples, a row a frequency.

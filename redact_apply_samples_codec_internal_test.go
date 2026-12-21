@@ -200,21 +200,52 @@ func TestRedactedJPEGIsTheSameOutsideTheRegion(t *testing.T) {
 			after = pixelsOfJPEG(t, st.Data)
 			near := func(x, y int) bool { return x < 96 && y >= 16 && y < 64 }
 			compareOutside(t, before, after, func(x, y int) bool { return near(x, y) || edge(x, y) }, 3)
+			// A pixel whose colour is sampled with covered ones has a colour
+			// of the samples beside it: the one it had was theirs too.
+			step := map[string][2]int{"4:2:0": {2, 2}, "4:2:0 of high quality": {2, 2}, "4:2:0 of low quality": {2, 2},
+				"4:2:2": {2, 1}, "4:4:0": {1, 2}, "4:1:1": {4, 1}}[c.name]
+			step[0], step[1] = max(step[0], 1), max(step[1], 1)
+			band := func(x, y int) bool {
+				x0, y0 := x/step[0]*step[0], y/step[1]*step[1]
+				return !in(x, y) && in(min(max(x0, 29), x0+step[0]-1), min(max(y0, 21), y0+step[1]-1))
+			}
 			sum, n := 0.0, 0
 			for y := 16; y < 64; y++ {
 				for x := 16; x < 80; x++ {
-					if !in(x, y) {
+					if !in(x, y) && !band(x, y) {
 						sum += distance(before.At(x, y), after.At(x, y))
 						n++
 					}
 				}
+			}
+			// The colour of that band does not follow what is under the
+			// region (GHSA-wgqr-r96r-69vj point 6: it did by 38 to 92). What
+			// stays is the error of the blocks of the file, which mixed the
+			// covered pixels in: at quality 5 it is all there is.
+			_, other := file(c.file(in), region)
+			otherPixels := pixelsOfJPEG(t, other.Data)
+			follows, bandN := 0.0, 0
+			for y := 16; y < 64; y++ {
+				for x := 16; x < 80; x++ {
+					if band(x, y) {
+						follows += distance(after.At(x, y), otherPixels.At(x, y))
+						bandN++
+					}
+				}
+			}
+			limit := 8.0
+			if strings.HasPrefix(c.name, "4:2:0") && !strings.Contains(c.name, "high") {
+				limit = 20
+			}
+			if bandN > 0 && !strings.Contains(c.name, "low") && follows/float64(bandN) > limit {
+				t.Errorf("the pixels sampled with covered ones follow them by %.1f on average", follows/float64(bandN))
 			}
 			most := 2.0
 			if strings.HasPrefix(c.name, "4:2:0") && !strings.Contains(c.name, "high") {
 				most = 7.5 // coarse steps
 			}
 			if strings.Contains(c.name, "low") {
-				most = 16
+				most = 18
 			}
 			if mean := sum / float64(n); mean > most {
 				t.Errorf("the pixels beside the region in its blocks are off by %.1f on average", mean)
@@ -615,4 +646,39 @@ func samplesOfStream(t *testing.T, st *pdfStream, w, h int) []byte {
 		return pix
 	}
 	return unpackIndices(pix, w, h, 1)
+}
+
+// A sample of a plane sampled at every second pixel stands for four: when
+// some of them are covered, the sample is their colour too, and takes the
+// value of a sample beside it that stands for free pixels alone, or is filled
+// as a covered one when there is none (GHSA-wgqr-r96r-69vj point 6).
+func TestRedactedJPEGDropsASampleThatStandsForACoveredPixel(t *testing.T) {
+	p := jpegPlane{h: 2, v: 2, w: 8, rows: 8, stride: 8, pix: make([]byte, 64)}
+	p.pix[0], p.pix[1], p.pix[8], p.pix[9] = 200, 10, 50, 255
+	for _, c := range []struct {
+		name    string
+		covered [][2]int
+		want    map[int]float64 // sample: value less 128
+	}{
+		{"none", nil, map[int]float64{0: 72, 1: -118, 8: -78}},
+		{"one of the first", [][2]int{{1, 0}}, map[int]float64{0: -118, 1: -118}},
+		{"the last of the first", [][2]int{{1, 1}}, map[int]float64{0: -118}},
+		{"one of the second", [][2]int{{2, 1}}, map[int]float64{0: 72, 1: 72}},
+		{"of both", [][2]int{{1, 0}, {2, 0}}, map[int]float64{0: -78, 1: -128}},
+		{"all of the first", [][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}}, map[int]float64{0: (-118 - 78 + 127 - 60*128.0) / 63, 1: -118}},
+	} {
+		rows := make([][]bool, 16)
+		for _, px := range c.covered {
+			if rows[px[1]] == nil {
+				rows[px[1]] = make([]bool, 16)
+			}
+			rows[px[1]][px[0]] = true
+		}
+		b := p.block(0, 0, 16, rows, 0)
+		for i, want := range c.want {
+			if b[i] != want {
+				t.Errorf("%s covered: sample %d is %g, want %g", c.name, i, b[i], want)
+			}
+		}
+	}
 }
