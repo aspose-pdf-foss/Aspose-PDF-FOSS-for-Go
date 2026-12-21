@@ -129,6 +129,9 @@ type Document struct {
 	// which calls that only read a document do.
 	goneWidgets map[int]bool
 	goneMu      sync.Mutex
+	// dropMu guards dropUnlinked, which the validations call, so that several
+	// may run at once: the first drops, the others find nothing left to.
+	dropMu sync.Mutex
 
 	// redacting is what the redactions being applied changed that the
 	// structure tree may stand for, while ApplyRedactions runs on a tagged

@@ -230,6 +230,8 @@ func (d *Document) tookOut() bool {
 // dropUnlinked deletes the objects that only what calls have taken out of
 // the document (unlink) still used. It returns how many.
 func (d *Document) dropUnlinked() int {
+	d.dropMu.Lock()
+	defer d.dropMu.Unlock()
 	d.dropGoneFields()
 	d.pruneStructure()
 	d.unlinkRebuilt()
