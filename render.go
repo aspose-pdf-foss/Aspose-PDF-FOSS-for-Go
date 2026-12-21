@@ -747,12 +747,17 @@ func (rd *renderer) stroke() {
 	// space: each piece is measured as long as it is in user space, which
 	// under a matrix that stretches one way more than another is not its
 	// device length times one factor.
+	cover := 1.0 // the share of the line a pattern too fine to draw covers
 	if len(rd.gs.dash) > 0 {
-		dp = applyDash(dp, rd.gs.dash, rd.gs.dashPhase, userLength(m, scale), rd.formWork)
+		capPx := 0.0 // what the caps add to a dash's length
+		if rd.gs.lineCap != LineCapButt {
+			capPx = dw
+		}
+		dp, cover = applyDash(dp, rd.gs.dash, rd.gs.dashPhase, userLength(m, scale), capPx, rd.formWork)
 	}
 	st := strokeStyle{hw: dw / 2, cap: rd.gs.lineCap, join: rd.gs.lineJoin, miterLimit: rd.gs.miterLimit}
 	outline := strokeToFill(dp, st)
-	rd.compositePath(outline, fillNonZero, rd.gs.strokeR, rd.gs.strokeG, rd.gs.strokeB, rd.gs.strokeA)
+	rd.compositePath(outline, fillNonZero, rd.gs.strokeR, rd.gs.strokeG, rd.gs.strokeB, rd.gs.strokeA*cover)
 }
 
 // dashArray converts a PDF dash-array operand into a slice of lengths.
