@@ -188,7 +188,8 @@ type Document struct {
 // no password to open (its user password is empty, as when only permissions
 // are restricted) is opened and decrypted, as a viewer would; Permissions
 // reports what it allows, and a Save keeps the encryption. ErrEncrypted is
-// returned when a password is needed.
+// returned when a password is needed. It decrypts as leniently as
+// OpenWithPassword does.
 //
 // Example:
 //
@@ -234,6 +235,15 @@ func OpenStream(r io.Reader) (*Document, error) {
 // SetPassword, SetPermissions, SetEncryption, or RemoveEncryption after
 // open, the preserved state is discarded and the document is re-encrypted
 // from the new configuration.
+//
+// Decryption is lenient, to read files that earlier versions of this library
+// and other producers wrote with some strings in the clear: an AES string
+// that is printable text or whose length is no multiple of 16 is taken as it
+// is, an RC4 string of a stream dictionary as it is when it reads as text of
+// 12 characters or more and would not once decrypted, and AES data whose
+// padding is wrong or that is cut short as far as it decrypts. A file can so
+// carry text in the clear among its encrypted strings, and nothing tells
+// which; PDF encryption does not guard the integrity of a file in any case.
 //
 // Example:
 //
