@@ -278,6 +278,10 @@ type listedWalk struct {
 	// once for a kind of entries, such as /Font: an entry may name its list
 	// again. As with seen, the first visit has the highest limit.
 	lists map[listVisit]bool
+	// anyFont takes every font for one that may be left out when nothing
+	// draws it: for an import, which takes no annotation whose /DA could name
+	// one.
+	anyFont bool
 }
 
 // listVisit is a dictionary of entries gone through for a kind of entries.
@@ -367,7 +371,7 @@ func (w *listedWalk) dict(val pdfDict, limit int, used bool, depth int, push fun
 		}
 		for _, entry := range entries {
 			id, ok := keyOfEntry(entry)
-			if ok && id.num < limit && (id.num == 0 && usedHere || w.inUse[id.num]) && holdsContent(w.objects, key, entry) {
+			if ok && id.num < limit && (id.num == 0 && usedHere || w.inUse[id.num]) && (w.anyFont && key == "/Font" || holdsContent(w.objects, key, entry)) {
 				w.add(id, takenEntry{entry, limit})
 			}
 			push(entry, usedHere, depth+1)

@@ -330,8 +330,9 @@ func testImportCutsLists(t *testing.T, objects bool) {
 }
 
 // A list an import took whole serves the next ones, whatever they draw of it.
+// Each page selects the font, which an import takes only when selected.
 func TestImportsUseTheWholeListThereIs(t *testing.T) {
-	const a, b = "q 50 0 0 50 10 10 cm /ImA Do Q ", "q 50 0 0 50 100 10 cm /ImB Do Q"
+	const a, b = "BT /F1 12 Tf ET q 50 0 0 50 10 10 cm /ImA Do Q ", "q 50 0 0 50 100 10 cm /ImB Do Q"
 	src := twoSharing(t, pdfDict{"/XObject": pdfDict{"/ImA": markedImage(keptMark + "-a"), "/ImB": markedImage(keptMark + "-b")}}, a+b, a)
 	mustT(t, src.AddBlankPage(595, 842))
 	third := src.pages[2].Value.(pdfDict)
