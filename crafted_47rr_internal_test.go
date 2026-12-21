@@ -480,7 +480,7 @@ func TestImportOfBorrowingFormPastItsAllowance(t *testing.T) {
 		want map[string]bool
 	}{
 		{maxFormWorkOps, map[string]bool{"DrawnImage": true}},
-		{1, map[string]bool{"DrawnImage": true, "SpareOfB": true}},
+		{2, map[string]bool{"DrawnImage": true, "SpareOfB": true}},
 	} {
 		was := maxFormWorkOps
 		maxFormWorkOps = c.work
@@ -546,6 +546,95 @@ func TestImportOfUnreadableBorrowingFormsDrawnOften(t *testing.T) {
 			})
 		})
 	}
+}
+
+// glyphsFont is a Type3 font of m glyphs, each 1 0 d0, all one stream: the
+// font, its /CharProcs and the glyph are objects font, font+1 and font+2.
+func glyphsFont(font, m int) []string {
+	var procs strings.Builder
+	for i := range m {
+		fmt.Fprintf(&procs, "/g%d %d 0 R ", i, font+2)
+	}
+	return []string{
+		fmt.Sprintf("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs %d 0 R /Encoding << /Differences [0 /g0] >> /FirstChar 0 /LastChar 0 /Widths [1] >>", font+1),
+		"<< " + procs.String() + ">>",
+		"<< /Length 0 >> stream\n1 0 d0\nendstream",
+	}
+}
+
+// GHSA-v53f-qf8p-f9r4 point 3: every Tf of a Type3 font went through all its
+// glyphs, in one content stream, in forms sharing their resources, and in
+// forms each with resources of its own. Where they are shared, what they
+// list and nothing draws is still left behind.
+func TestImportOfType3FontSelectedOften(t *testing.T) {
+	const n, m = 20000, 20000
+	var names, draw strings.Builder
+	for i := range n {
+		fmt.Fprintf(&names, "/X%d %d 0 R ", i, 8+i)
+		fmt.Fprintf(&draw, "/X%d Do ", i)
+	}
+	forms := func(res string) []string {
+		objs := glyphsFont(5, m)
+		for range n {
+			objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources "+res+" /Length 0 >> stream\nBT /F1 1 Tf ET\nendstream")
+		}
+		return append(objs, fmt.Sprintf("<< /Font << /F1 5 0 R >> /XObject << /Spare %d 0 R >> >>", 9+n), oneByOne("SpareImage"))
+	}
+	files := map[string][]byte{
+		"one stream": hardeningPDF(append(pageWith("", "", "<< /Font << /F1 5 0 R >> >>", "BT "+strings.Repeat("/F1 1 Tf ", 5*n)+"ET"), glyphsFont(5, m)...)...),
+		"shared":     hardeningPDF(append(pageWith("", "", "<< /XObject << "+names.String()+">> >>", draw.String()), forms(fmt.Sprintf("%d 0 R", 8+n))...)...),
+		"own":        hardeningPDF(append(pageWith("", "", "<< /XObject << "+names.String()+">> >>", draw.String()), forms("<< /Font << /F1 5 0 R >> >>")...)...),
+	}
+	for name, data := range files {
+		t.Run(name, func(t *testing.T) {
+			src := openHardening(t, data)
+			withinDeadline(t, quick, func() {
+				if out := importSaved(t, src); name == "shared" && strings.Contains(out, "/SpareImage") {
+					t.Error("an image the shared resources list and nothing draws was copied")
+				}
+			})
+		})
+	}
+}
+
+// Past maxFormWorkOps the glyphs of a Type3 font are not read, and the page
+// counts as drawing all its resources list: the image a glyph draws among it.
+func TestImportOfType3FontPastItsAllowance(t *testing.T) {
+	font := glyphsFont(5, 3)
+	font[2] = "<< /Length 0 >> stream\n1 0 d0 /Im Do\nendstream"
+	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /Font << /F1 5 0 R >> /XObject << /Im 8 0 R /Spare 9 0 R >> >>", "BT /F1 1 Tf <00> Tj ET"),
+		append(font, oneByOne("GlyphImage"), oneByOne("SpareImage"))...)...))
+	for _, c := range []struct {
+		work  int
+		spare bool
+	}{{maxFormWorkOps, false}, {0, true}} {
+		was := maxFormWorkOps
+		maxFormWorkOps = c.work
+		out := importSaved(t, src)
+		maxFormWorkOps = was
+		if !strings.Contains(out, "/GlyphImage") || strings.Contains(out, "/SpareImage") != c.spare {
+			t.Errorf("allowance %d: glyph's image copied %v, spare copied %v; want true, %v", c.work, strings.Contains(out, "/GlyphImage"), strings.Contains(out, "/SpareImage"), c.spare)
+		}
+	}
+}
+
+// importSaved imports the first page of src into a new document, places it
+// and returns the saved file.
+func importSaved(t *testing.T, src *Document) string {
+	t.Helper()
+	dst := NewDocument(595, 842)
+	f, err := dst.ImportPage(src, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mustPage(t, dst).AddForm(f, Rectangle{URX: 100, URY: 100}); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if _, err := dst.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 // A form without resources of its own whose content cannot be decoded counts

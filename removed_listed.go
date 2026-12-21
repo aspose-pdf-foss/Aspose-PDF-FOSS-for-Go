@@ -472,6 +472,9 @@ type drawnWalk struct {
 	// everything has taken, and reached the objects it has gone through.
 	taken   map[uintptr]bool
 	reached map[int]bool
+	// fonts holds the Type3 fonts whose glyphs were read, with the resources
+	// they were read with: a Tf in each of many forms went through them all.
+	fonts map[[2]uintptr]bool
 }
 
 // readContent is a content stream decoded and parsed, or why it could not be.
@@ -647,8 +650,9 @@ func (w *drawnWalk) stream(st *pdfStream, inherited pdfDict, depth int) {
 		w.borrowed[st] = c
 	}
 	// Read once for every caller with other resources: the names it takes
-	// are looked up again, and charged.
-	if w.work -= len(c.acts); w.work < 0 {
+	// are looked up again, and charged, with the read itself: a glyph that
+	// takes nothing is read for each.
+	if w.work -= 1 + len(c.acts); w.work < 0 {
 		w.everything(res)
 		return
 	}
@@ -824,8 +828,22 @@ func (w *drawnWalk) font(v pdfValue, res pdfDict, depth int) {
 	if own, ok := resolveRefToDict(w.objects, font["/Resources"]); ok {
 		res = own
 	}
+	at := [2]uintptr{dictID(font), dictID(res)}
+	if w.fonts[at] {
+		return
+	}
+	if w.fonts == nil {
+		w.fonts = map[[2]uintptr]bool{}
+	}
+	w.fonts[at] = true
 	glyphs, _ := resolveRefToDict(w.objects, font["/CharProcs"])
+	// Each glyph is charged: glyphs may all be one stream, which is read
+	// once with each resources and seen at once after that.
 	for _, glyph := range glyphs {
+		if w.work--; w.work < 0 {
+			w.everything(res)
+			return
+		}
 		if st, ok := resolveRef(w.objects, glyph).(*pdfStream); ok {
 			w.stream(st, res, depth)
 		}
