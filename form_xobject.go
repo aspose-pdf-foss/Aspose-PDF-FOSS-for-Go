@@ -166,7 +166,10 @@ func (p *Page) Forms() []*XForm {
 
 // ImportForm copies a Form XObject (and the resources it draws with: fonts,
 // images, nested forms, …) from another document into this one, returning a new
-// XForm ready to place with Page.AddForm. A form already belonging to this
+// XForm ready to place with Page.AddForm. What its resources list and its
+// content does not draw is not copied, fonts it does not select included;
+// where content cannot be read (it does not decode or parse, or nests too
+// deep), everything its resources list is. A form already belonging to this
 // document is returned unchanged.
 func (d *Document) ImportForm(form *XForm) (*XForm, error) {
 	if form == nil {

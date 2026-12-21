@@ -26,7 +26,10 @@ type importedPage struct {
 // can be placed on any page of d with Page.AddForm: the page's content and
 // the resources it draws with are copied once, and every placement draws the
 // same object. What resources shared with other pages of src list for those
-// is not copied. The form's box is the page as a viewer shows it (its CropBox,
+// is not copied, fonts included: only those the content selects are. Where a
+// form or a glyph procedure of the page cannot be read (it does not decode
+// or parse, or nests too deep), everything its resources list is copied, as
+// what it draws cannot be told. The form's box is the page as a viewer shows it (its CropBox,
 // turned by its /Rotate), so Size reports the displayed dimensions. Importing
 // the same page again returns a form for the same object, and pages of one
 // source share the fonts and images they have in common. src may be d itself.

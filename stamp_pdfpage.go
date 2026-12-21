@@ -9,7 +9,8 @@ import (
 
 // PdfPageStamp overlays (or underlays) a page from another PDF document as a
 // stamp — the source page is imported once per target document as a Form
-// XObject (the one Document.ImportPage gives) and drawn into the
+// XObject (the one Document.ImportPage gives, with what that copies of the
+// source's resources) and drawn into the
 // stamp's Rect, scaled to fit while preserving aspect ratio, positioned by
 // HAlign/VAlign, and honoring Opacity (of the page as a whole), RotateAngle and
 // Background. Mirrors

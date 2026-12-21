@@ -49,7 +49,7 @@ func (d *Document) importView(w *drawnWalk, roots ...pdfValue) *importView {
 	for num := range reached {
 		inUse[num] = true
 	}
-	lw := &listedWalk{objects: d.objects, inUse: inUse, listed: map[entryKey]takenEntry{}, seen: map[int]bool{}}
+	lw := &listedWalk{objects: d.objects, inUse: inUse, listed: map[entryKey]takenEntry{}, seen: map[int]bool{}, anyFont: true}
 	for _, root := range roots {
 		lw.value(root, math.MaxInt, true, 0)
 	}
