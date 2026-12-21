@@ -496,9 +496,11 @@ func (d *Document) fixTrueTypeEncodings() {
 		tbls["cmap"] = buildCmapFormat4(glyphs)
 		binary.BigEndian.PutUint16(tbls["cmap"][6:], 0) // encoding: symbol
 		if st := simpleToUnicode(gf.fi); st != nil {
+			d.unlink(gf.dict["/ToUnicode"])
 			gf.dict["/ToUnicode"] = pdfRef{Num: d.addObject(st)}
 		}
-		delete(gf.dict, "/Encoding")
+		d.takeOut(gf.dict, "/Encoding")
+		d.unlink(gf.dict["/FontDescriptor"]) // what the new one shares stays in use
 		// The descriptor and the program may be another font's as well.
 		own := maps.Clone(descriptor)
 		own["/Flags"] = dictGetInt(descriptor, "/Flags")&^32 | 4

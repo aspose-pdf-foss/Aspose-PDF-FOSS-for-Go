@@ -109,7 +109,7 @@ func (d *Document) removeForbiddenActions(format PDFAFormat) {
 func (d *Document) removeWidgetActions() {
 	d.pdfaWalkDicts(func(dict pdfDict) {
 		if dictGetName(dict, "/Subtype") == "/Widget" {
-			delete(dict, "/A")
+			d.takeOut(dict, "/A")
 		}
 	})
 }
@@ -191,7 +191,7 @@ func (d *Document) hasNormalAppearance(ap pdfDict) bool {
 func (d *Document) dropAppearancesWithoutN() {
 	d.pdfaEachAnnotation(func(ad pdfDict) {
 		if ap, ok := resolveRefToDict(d.objects, ad["/AP"]); ok && !d.hasNormalAppearance(ap) {
-			delete(ad, "/AP")
+			d.takeOut(ad, "/AP")
 		}
 	})
 }
@@ -215,6 +215,8 @@ func (d *Document) normalizePDFAAppearances() {
 				n = st
 			}
 		}
+		// The other appearances go: what /N keeps stays in use.
+		d.unlink(ad["/AP"])
 		ad["/AP"] = pdfDict{"/N": n}
 	})
 }
@@ -370,12 +372,12 @@ func (d *Document) fixSharedConformance(keepAS bool) {
 	if d.catalog != nil {
 		delete(d.catalog, "/NeedsRendering")
 		if form, ok := resolveRefToDict(d.objects, d.catalog["/AcroForm"]); ok {
-			delete(form, "/XFA")
+			d.takeOut(form, "/XFA")
 		}
 	}
 	for i, cfg := range d.ocConfigs() {
 		if !keepAS {
-			delete(cfg, "/AS")
+			d.takeOut(cfg, "/AS")
 		}
 		if name, _ := cfg["/Name"].(string); name == "" {
 			cfg["/Name"] = encodeFormString(fmt.Sprintf("Layers %d", i+1))
@@ -396,8 +398,7 @@ func (d *Document) fixSharedConformance(keepAS bool) {
 func (d *Document) removeTransferFunctions() {
 	d.pdfaWalkDicts(func(dict pdfDict) {
 		if hasTransferFunction(dict) {
-			delete(dict, "/TR")
-			delete(dict, "/TR2")
+			d.takeOut(dict, "/TR", "/TR2")
 		}
 	})
 }
@@ -589,10 +590,11 @@ func (d *Document) fixCIDSets(part int) {
 			continue
 		}
 		if part != 1 || !isSubsetFontName(fontBaseName(d.objects, font)) {
-			delete(desc, "/CIDSet")
+			d.takeOut(desc, "/CIDSet")
 			continue
 		}
 		if set := d.cidSetFor(font, desc, used[id]); set != nil {
+			d.unlink(desc["/CIDSet"])
 			desc["/CIDSet"] = pdfRef{Num: d.addObject(&pdfStream{Dict: pdfDict{}, Data: set, Decoded: true})}
 		}
 	}
