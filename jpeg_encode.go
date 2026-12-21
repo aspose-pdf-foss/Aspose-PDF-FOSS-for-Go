@@ -180,7 +180,7 @@ func jpegHeader(data []byte) (head []byte, frame []jpegComponent, tables [4][64]
 		body := data[p+4 : end]
 		switch {
 		case isJPEGExtra(marker):
-			kept := jpegSegment(marker, data[p:end])
+			kept := jpegSegment(marker, data[p:end], true)
 			head = append(head, kept...)
 			if marker == 0xee && kept != nil {
 				adobe = p + 15

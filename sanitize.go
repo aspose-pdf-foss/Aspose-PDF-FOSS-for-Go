@@ -20,7 +20,10 @@ type HiddenDataSanitizationOptions struct {
 	// forms, fonts), and the information of article threads (title, author).
 	// A JPEG or JPEG 2000 image loses what its file says of it (Exif with the
 	// place it was taken, XMP, IPTC, comments, thumbnails), and no pixel of
-	// it changes.
+	// it changes. A JPEG keeps its color profile only when the image has no
+	// /ColorSpace, which a reader then takes from the file. A JPEG 2000 file
+	// keeps the profile of its colr box, which decoders read, and the
+	// comments of its codestream are blanked in place, keeping their length.
 	RemoveMetadata bool
 	// RemoveAttachments drops every embedded file: document-level and
 	// page-pinned ones, those associated with a page or another object
