@@ -98,6 +98,12 @@ func rewritePathOperatorsInStream(data []byte, regions []QuadPoint, objects map[
 			}
 			out = append(out, op)
 
+		case "d":
+			if len(op.Operands) >= 2 {
+				now.setDash(op.Operands[0], op.Operands[1])
+			}
+			out = append(out, op)
+
 		case "gs":
 			if len(op.Operands) > 0 {
 				now.setState(objects, resources, operandName(op.Operands[0]))
@@ -202,6 +208,8 @@ type paintState struct {
 	ctm                   [6]float64
 	clip                  *Rectangle // a box around the clip, nil when none is known
 	lineWidth, miterLimit float64
+	dash                  []float64 // the dash array, nil for a solid line
+	dashPhase             float64
 }
 
 // narrow intersects the clip with the box of a clipping path.
@@ -222,6 +230,19 @@ func (s *paintState) setState(objects map[int]*pdfObject, resources pdfDict, nam
 	if v := resolveRef(objects, state["/ML"]); v != nil {
 		s.miterLimit = operandFloat(v)
 	}
+	if d, ok := resolveRef(objects, state["/D"]).(pdfArray); ok && len(d) == 2 {
+		s.setDash(resolveRef(objects, d[0]), resolveRef(objects, d[1]))
+	}
+}
+
+// setDash takes the dash array and phase of a d operator or a /D entry.
+func (s *paintState) setDash(array, phase pdfValue) {
+	arr, _ := array.(pdfArray)
+	s.dash = nil
+	for _, v := range arr {
+		s.dash = append(s.dash, operandFloat(v))
+	}
+	s.dashPhase = operandFloat(phase)
 }
 
 // paint emits the held path with its painting operator, as far as the regions
@@ -247,7 +268,9 @@ func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions
 		if path.leaveOut(regions); len(path.subpaths) == 0 {
 			kind = dropDo
 		} else if op.Operator == "n" {
-			kind = keepDo // paints nothing
+			// It paints nothing: what is left is the clip, cut at the
+			// regions.
+			return append(path.emitArea(out, s.ctm, regions), op)
 		}
 	}
 	var clip []contentOp
@@ -263,14 +286,157 @@ func (s *paintState) paint(out []contentOp, op contentOp, path heldPath, regions
 	case clipDo:
 		out = append(out, contentOp{Operator: "q"})
 		out = append(out, clip...)
-		out = append(path.emit(out), op, contentOp{Operator: "Q"})
+		out = append(s.trimmedPaint(out, op, path, regions), contentOp{Operator: "Q"})
 	case dropDo:
 		path.subpaths = nil
 	}
 	if path.clip != "" {
-		out = append(path.emit(out), contentOp{Operator: "n"})
+		out = append(path.emitArea(out, s.ctm, regions), contentOp{Operator: "n"})
 	}
 	return out
+}
+
+// trimmedPaint emits the path with its painting operator, the subpaths that
+// cross a region cut at its edge (redact_path_trim.go): a fill with what lies
+// inside the regions closed off along them, a stroke with what it paints
+// only inside them left out.
+func (s *paintState) trimmedPaint(out []contentOp, op contentOp, path heldPath, regions []QuadPoint) []contentOp {
+	fill := map[string]string{"f": "f", "F": "f", "f*": "f*", "B": "f", "b": "f", "B*": "f*", "b*": "f*"}[op.Operator]
+	var area []contentOp
+	areaCut := false
+	if fill != "" {
+		area, areaCut = path.areaOps(s.ctm, regions)
+	}
+	var plain []contentOp
+	var groups []strokeGroup
+	strokeCut := false
+	if strokes(op.Operator) {
+		closed := path
+		if op.Operator == "s" || op.Operator == "b" || op.Operator == "b*" {
+			// The operator closes the last subpath.
+			closed.subpaths = slices.Clone(path.subpaths)
+			last := &closed.subpaths[len(closed.subpaths)-1]
+			last.ops = append(slices.Clone(last.ops), contentOp{Operator: "h"})
+		}
+		plain, groups, strokeCut = closed.strokeParts(s.ctm, regions, s.pen())
+	}
+	if !areaCut && !strokeCut {
+		return append(path.emit(out), op)
+	}
+	if fill != "" && len(area) > 0 {
+		out = append(append(out, area...), contentOp{Operator: fill})
+	}
+	if !strokes(op.Operator) {
+		return out
+	}
+	dashed := s.pen().dashed
+	if !dashed {
+		for _, g := range groups {
+			plain = append(plain, g.sub.ops()...)
+		}
+	}
+	if len(plain) > 0 {
+		out = append(append(out, plain...), contentOp{Operator: "S"})
+	}
+	if dashed {
+		// Each part with its dashes where they were: a subpath starts them
+		// anew.
+		for _, g := range groups {
+			out = append(out, contentOp{Operator: "q"}, s.dashOp(g.from))
+			out = append(append(out, g.sub.ops()...), contentOp{Operator: "S"}, contentOp{Operator: "Q"})
+		}
+	}
+	return out
+}
+
+// areaOps returns the path for a fill or a clip with the subpaths that cross
+// a region cut at its edge; cut is false when none does.
+func (p *heldPath) areaOps(ctm [6]float64, regions []QuadPoint) (ops []contentOp, cut bool) {
+	inv, ok := invertMatrix(ctm)
+	if !ok {
+		return nil, true // a path with no area: nothing to fill or clip to
+	}
+	rects := regionRects(regions, 0)
+	for _, held := range p.subpaths {
+		var mine []contentOp
+		changed := false
+		for _, sub := range trimSubpaths(held.ops) {
+			o, c := sub.areaOps(ctm, inv, rects)
+			if !c {
+				o = sub.ops()
+			}
+			mine = append(mine, o...)
+			changed = changed || c
+		}
+		if !changed {
+			mine = held.ops
+		}
+		ops = append(ops, mine...)
+		cut = cut || changed
+	}
+	return ops, cut
+}
+
+// emitArea writes the path out for a clip, cut as areaOps cuts it.
+func (p *heldPath) emitArea(out []contentOp, ctm [6]float64, regions []QuadPoint) []contentOp {
+	if len(p.subpaths) == 0 {
+		return p.emit(out)
+	}
+	ops, cut := p.areaOps(ctm, regions)
+	if !cut {
+		return p.emit(out)
+	}
+	out = append(out, ops...)
+	if p.clip != "" {
+		if len(ops) == 0 {
+			out = append(out, reOp(0, 0, 0, 0)) // lets nothing through
+		}
+		out = append(out, contentOp{Operator: p.clip})
+	}
+	return out
+}
+
+// strokeParts returns for a stroke the subpaths that stay as they are (plain)
+// and the parts of the others; cut is false when all stay.
+func (p *heldPath) strokeParts(ctm [6]float64, regions []QuadPoint, pn pen) (plain []contentOp, groups []strokeGroup, cut bool) {
+	for _, held := range p.subpaths {
+		var mine []contentOp
+		changed := false
+		for _, sub := range trimSubpaths(held.ops) {
+			g, c := sub.strokeGroups(ctm, regions, pn)
+			if c {
+				groups = append(groups, g...)
+				changed = true
+			} else {
+				mine = append(mine, sub.ops()...)
+			}
+		}
+		if !changed {
+			mine = held.ops
+		}
+		plain = append(plain, mine...)
+		cut = cut || changed
+	}
+	return plain, groups, cut
+}
+
+// pen returns what a stroke needs of the graphics state.
+func (s *paintState) pen() pen {
+	dashed := false
+	for _, v := range s.dash {
+		dashed = dashed || v > 0
+	}
+	return pen{halfWidth: math.Abs(s.lineWidth) / 2, scale: maxScale(s.ctm), miterLimit: s.miterLimit, dashed: dashed}
+}
+
+// dashOp returns the operator that sets the dashes of the graphics state,
+// begun from further along them.
+func (s *paintState) dashOp(from float64) contentOp {
+	arr := make(pdfArray, len(s.dash))
+	for i, v := range s.dash {
+		arr[i] = v
+	}
+	return contentOp{Operator: "d", Operands: []pdfValue{arr, s.dashPhase + from}}
 }
 
 // halfLine returns half the width of a line, in the space of the regions.

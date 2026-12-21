@@ -28,7 +28,7 @@ func strokeToFill(dp *devPath, st strokeStyle) *devPath {
 	}
 	out := &devPath{}
 	for _, sp := range dp.subs {
-		pts := dedupePoints(sp.pts)
+		pts, smooth := dedupePoints(sp.pts, sp.smooth)
 		// A closed subpath whose path explicitly draws back to the start leaves
 		// the last point coincident with the first. Drop it so the seam join is
 		// computed between two real (non-zero-length) segments; otherwise the
@@ -38,14 +38,25 @@ func strokeToFill(dp *devPath, st strokeStyle) *devPath {
 			f, l := pts[0], pts[len(pts)-1]
 			if math.Abs(f.x-l.x) <= 1e-9 && math.Abs(f.y-l.y) <= 1e-9 {
 				pts = pts[:len(pts)-1]
+				if smooth != nil {
+					smooth[0] = smooth[0] && smooth[len(smooth)-1]
+					smooth = smooth[:len(smooth)-1]
+				}
 			}
 		}
-		strokeSubpath(out, pts, sp.closed, st)
+		strokeSubpath(out, pts, smooth, sp.closed, st)
 	}
 	return out
 }
 
-func strokeSubpath(out *devPath, pts []point, closed bool, st strokeStyle) {
+// smoothTurn is the turn, as the cosine of its angle, past which a point
+// inside a curve is turned round. A curve cut at points close enough to it
+// turns little at each, and is joined as before; near a cusp it turns
+// sharply between two of them, where a miter would stand out as a spike
+// the curve does not have.
+var smoothTurn = math.Cos(20 * math.Pi / 180)
+
+func strokeSubpath(out *devPath, pts []point, smooth []bool, closed bool, st strokeStyle) {
 	hw := st.hw
 	if len(pts) == 0 {
 		return
@@ -70,14 +81,25 @@ func strokeSubpath(out *devPath, pts []point, closed bool, st strokeStyle) {
 		}
 	}
 
+	join := func(prev, cur, next point, i int) {
+		if smooth != nil && smooth[i] {
+			d0x, d0y, ok0 := unit(cur.x-prev.x, cur.y-prev.y)
+			d1x, d1y, ok1 := unit(next.x-cur.x, next.y-cur.y)
+			if ok0 && ok1 && d0x*d1x+d0y*d1y < smoothTurn {
+				out.subs = append(out.subs, discPolygon(cur, hw))
+				return
+			}
+		}
+		addJoin(out, prev, cur, next, st)
+	}
 	if closed {
 		for i := 0; i < len(pts); i++ {
-			addJoin(out, pts[(i-1+len(pts))%len(pts)], pts[i], pts[(i+1)%len(pts)], st)
+			join(pts[(i-1+len(pts))%len(pts)], pts[i], pts[(i+1)%len(pts)], i)
 		}
 		return
 	}
 	for i := 1; i < len(pts)-1; i++ {
-		addJoin(out, pts[i-1], pts[i], pts[i+1], st)
+		join(pts[i-1], pts[i], pts[i+1], i)
 	}
 	addCap(out, pts[0], pts[1], st)                   // start cap (dir points outward)
 	addCap(out, pts[len(pts)-1], pts[len(pts)-2], st) // end cap
@@ -212,19 +234,30 @@ func lineIntersect(a point, d0x, d0y float64, b point, d1x, d1y float64) (point,
 	return point{a.x + d0x*t, a.y + d0y*t}, true
 }
 
-// dedupePoints drops consecutive duplicate points so direction math is stable.
-func dedupePoints(pts []point) []point {
+// dedupePoints drops consecutive duplicate points so direction math is
+// stable, and the marks of smooth points with them (nil stays nil): a point
+// kept is smooth when it and those it stands for all were.
+func dedupePoints(pts []point, smooth []bool) ([]point, []bool) {
 	if len(pts) == 0 {
-		return pts
+		return pts, smooth
 	}
-	out := pts[:1]
-	for _, p := range pts[1:] {
+	out := []point{pts[0]}
+	var sm []bool
+	if smooth != nil {
+		sm = []bool{smooth[0]}
+	}
+	for i, p := range pts[1:] {
 		last := out[len(out)-1]
 		if math.Abs(p.x-last.x) > 1e-9 || math.Abs(p.y-last.y) > 1e-9 {
 			out = append(out, p)
+			if sm != nil {
+				sm = append(sm, smooth[i+1])
+			}
+		} else if sm != nil {
+			sm[len(sm)-1] = sm[len(sm)-1] && smooth[i+1]
 		}
 	}
-	return out
+	return out, sm
 }
 
 // ensurePositiveWinding reverses the subpath's points if its signed area is
@@ -246,21 +279,43 @@ func signedArea(pts []point) float64 {
 	return a / 2
 }
 
+// userLength returns how long a device-space vector is in the user space
+// of m. A matrix that cannot be inverted gives the device length over scale.
+func userLength(m [6]float64, scale float64) func(dx, dy float64) float64 {
+	det := m[0]*m[3] - m[1]*m[2]
+	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
+		return func(dx, dy float64) float64 {
+			if scale == 0 {
+				return math.Hypot(dx, dy)
+			}
+			return math.Hypot(dx, dy) / scale
+		}
+	}
+	a, b, c, d := m[3]/det, -m[1]/det, -m[2]/det, m[0]/det
+	return func(dx, dy float64) float64 {
+		return math.Hypot(a*dx+c*dy, b*dx+d*dy)
+	}
+}
+
 // applyDash splits each subpath of dp into the "on" intervals of a dash pattern
-// (lengths in the same device units as dp), returning a path of open subpaths to
-// be stroked with caps. A nil/empty/zero-sum pattern returns dp unchanged.
-func applyDash(dp *devPath, dash []float64, phase float64) *devPath {
+// (lengths in the units length measures a piece of dp in), returning a path of
+// open subpaths to be stroked with caps. A nil/empty/zero-sum pattern returns
+// dp unchanged.
+func applyDash(dp *devPath, dash []float64, phase float64, length func(dx, dy float64) float64) *devPath {
 	pat := normalizeDash(dash)
 	if pat == nil {
 		return dp
 	}
 	out := &devPath{}
 	for _, sp := range dp.subs {
-		pts := sp.pts
+		pts, smooth := sp.pts, sp.smooth
 		if sp.closed && len(pts) > 1 {
 			pts = append(append([]point(nil), pts...), pts[0]) // include closing edge
+			if smooth != nil {
+				smooth = append(append([]bool(nil), smooth...), smooth[0])
+			}
 		}
-		dashPolyline(out, pts, pat, phase)
+		dashPolyline(out, pts, smooth, pat, phase, length)
 	}
 	return out
 }
@@ -289,7 +344,7 @@ func normalizeDash(dash []float64) []float64 {
 
 // dashPolyline walks the polyline emitting the "on" spans of the dash pattern as
 // open subpaths into out.
-func dashPolyline(out *devPath, pts []point, pat []float64, phase float64) {
+func dashPolyline(out *devPath, pts []point, smooth []bool, pat []float64, phase float64, length func(dx, dy float64) float64) {
 	if len(pts) < 2 {
 		return
 	}
@@ -309,37 +364,46 @@ func dashPolyline(out *devPath, pts []point, pat []float64, phase float64) {
 	remaining := pat[idx] - pos
 	on := idx%2 == 0
 
+	// cur is the "on" run being walked; sm marks which of its points are
+	// smooth points of pts (the ends of a run are its ends).
 	var cur []point
+	var sm []bool
+	add := func(p point, smoothHere bool) {
+		cur = append(cur, p)
+		if smooth != nil {
+			sm = append(sm, smoothHere)
+		}
+	}
 	if on {
-		cur = append(cur, pts[0])
+		add(pts[0], false)
 	}
 	flush := func() {
 		if len(cur) >= 2 {
-			out.subs = append(out.subs, subpath{pts: cur})
+			out.subs = append(out.subs, subpath{pts: cur, smooth: sm})
 		}
-		cur = nil
+		cur, sm = nil, nil
 	}
 	for i := 0; i+1 < len(pts); i++ {
 		a, b := pts[i], pts[i+1]
-		dx, dy, ok := unit(b.x-a.x, b.y-a.y)
-		if !ok {
+		segLen := length(b.x-a.x, b.y-a.y)
+		if !(segLen > 0) {
 			continue
 		}
-		segLen := math.Hypot(b.x-a.x, b.y-a.y)
 		traveled := 0.0
 		for segLen-traveled > 1e-9 {
 			step := math.Min(remaining, segLen-traveled)
 			traveled += step
 			remaining -= step
-			p := point{a.x + dx*traveled, a.y + dy*traveled}
+			f := traveled / segLen
+			p := point{a.x + (b.x-a.x)*f, a.y + (b.y-a.y)*f}
 			if on {
-				cur = append(cur, p)
+				add(p, smooth != nil && segLen-traveled <= 1e-9 && smooth[i+1])
 			}
 			if remaining <= 1e-9 { // dash boundary reached
 				if on {
 					flush()
 				} else {
-					cur = []point{p} // begin a new "on" run
+					add(p, false) // begin a new "on" run
 				}
 				on = !on
 				idx = (idx + 1) % len(pat)

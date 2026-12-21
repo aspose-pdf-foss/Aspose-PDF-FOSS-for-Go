@@ -174,7 +174,7 @@ func newRenderer(p *Page, img *image.RGBA, w, h int, base [6]float64) *renderer 
 			lineWidth:  1,
 			miterLimit: 10,
 		},
-		fl:        newFlattener(0.2),
+		fl:        newFlattener(pathFlatness),
 		res:       p.pageResources(),
 		ts:        textState{hScale: 1},
 		fontCache: map[string]*renderFont{},
@@ -323,32 +323,38 @@ func (rd *renderer) exec(ops []contentOp) {
 
 		// --- path painting ---
 		case "f", "F":
-			rd.applyPendingClip()
+			clip := rd.clipAfterPaint()
 			rd.fill(fillNonZero)
+			clip()
 		case "f*":
-			rd.applyPendingClip()
+			clip := rd.clipAfterPaint()
 			rd.fill(fillEvenOdd)
+			clip()
 		case "S":
-			rd.applyPendingClip()
+			clip := rd.clipAfterPaint()
 			rd.stroke()
+			clip()
 		case "s":
 			rd.pathClose()
-			rd.applyPendingClip()
+			clip := rd.clipAfterPaint()
 			rd.stroke()
+			clip()
 		case "B", "b":
 			if op.Operator == "b" {
 				rd.pathClose()
 			}
-			rd.applyPendingClip()
+			clip := rd.clipAfterPaint()
 			rd.fillKeep(fillNonZero)
 			rd.stroke()
+			clip()
 		case "B*", "b*":
 			if op.Operator == "b*" {
 				rd.pathClose()
 			}
-			rd.applyPendingClip()
+			clip := rd.clipAfterPaint()
 			rd.fillKeep(fillEvenOdd)
 			rd.stroke()
+			clip()
 		case "n":
 			rd.applyPendingClip()
 			rd.resetPath()
@@ -696,8 +702,13 @@ func (rd *renderer) fillKeep(rule fillRule) {
 	rd.compositePath(rd.fl.path(), rule, rd.gs.fillR, rd.gs.fillG, rd.gs.fillB, rd.gs.fillA)
 }
 
+// pathFlatness is how far, in device pixels, the segments a page's curves
+// are drawn with may lie from them. A test comparing two ways of drawing
+// the same shape lowers it, so that what it compares is the shape.
+var pathFlatness = 0.2
+
 func (rd *renderer) resetPath() {
-	rd.fl = newFlattener(0.2)
+	rd.fl = newFlattener(pathFlatness)
 	if rd.vec != nil {
 		rd.vec.resetPath()
 	}
@@ -732,14 +743,12 @@ func (rd *renderer) stroke() {
 	if dw < 1 {
 		dw = 1
 	}
-	// Dash lengths/phase are in user space; scale them like the line width into
-	// device space before splitting the (already device-space) path.
+	// Dash lengths and phase are in user space, and the path is in device
+	// space: each piece is measured as long as it is in user space, which
+	// under a matrix that stretches one way more than another is not its
+	// device length times one factor.
 	if len(rd.gs.dash) > 0 {
-		scaled := make([]float64, len(rd.gs.dash))
-		for i, d := range rd.gs.dash {
-			scaled[i] = d * scale
-		}
-		dp = applyDash(dp, scaled, rd.gs.dashPhase*scale)
+		dp = applyDash(dp, rd.gs.dash, rd.gs.dashPhase, userLength(m, scale))
 	}
 	st := strokeStyle{hw: dw / 2, cap: rd.gs.lineCap, join: rd.gs.lineJoin, miterLimit: rd.gs.miterLimit}
 	outline := strokeToFill(dp, st)

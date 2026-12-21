@@ -3,27 +3,39 @@
 package asposepdf
 
 // applyPendingClip intersects the current path into the graphics-state clip if a
-// W / W* was seen since the last paint. It is called by every painting operator
-// (and by n) before the path is cleared, because the clip update takes effect
-// only after the path-painting operation that follows the clip operator
-// (ISO 32000-1 §8.5.4). The clip is a per-pixel coverage mask in [0,1]; nil
-// means unclipped. q/Q save and restore it with the rest of the graphics state,
-// and because intersectClip allocates a fresh mask we never mutate a saved one.
-func (rd *renderer) applyPendingClip() {
+// W / W* was seen since the last paint. n calls it before the path is cleared.
+// The clip is a per-pixel coverage mask in [0,1]; nil means unclipped. q/Q save
+// and restore it with the rest of the graphics state, and because intersectClip
+// allocates a fresh mask we never mutate a saved one.
+func (rd *renderer) applyPendingClip() { rd.clipAfterPaint()() }
+
+// clipAfterPaint takes the pending W / W* with the current path and returns
+// what applies it, for a painting operator to call once it has painted: the
+// clip changes only after the path-painting operation that follows the clip
+// operator, and does not cut what that operation paints (ISO 32000-1 §8.5.4).
+// A stroke clipped to its own path came out half as wide.
+func (rd *renderer) clipAfterPaint() func() {
 	if rd.pendingClip == 0 {
-		return
+		return func() {}
 	}
 	rule := fillNonZero
 	if rd.pendingClip == 2 {
 		rule = fillEvenOdd
 	}
-	cov, bx0, by0, bx1, by1 := rd.ras.coverageBBox(rd.fl.path(), rule)
-	rd.gs.clip = intersectClipBBox(rd.clipMask(), rd.gs.clip, cov, bx0, by0, bx1, by1, rd.w)
 	rd.pendingClip = 0
+	path := rd.fl.path()
+	var vecPath string
 	if rd.vec != nil {
-		// Mirror the clip as an SVG <clipPath> chained onto the current one.
-		// The raster clip above stays live too — patches paint through it.
-		rd.gs.vecClip = rd.vec.addClip(rd.vec.pathData(), rule, rd.gs.vecClip)
+		vecPath = rd.vec.pathData()
+	}
+	return func() {
+		cov, bx0, by0, bx1, by1 := rd.ras.coverageBBox(path, rule)
+		rd.gs.clip = intersectClipBBox(rd.clipMask(), rd.gs.clip, cov, bx0, by0, bx1, by1, rd.w)
+		if rd.vec != nil {
+			// Mirror the clip as an SVG <clipPath> chained onto the current one.
+			// The raster clip above stays live too — patches paint through it.
+			rd.gs.vecClip = rd.vec.addClip(vecPath, rule, rd.gs.vecClip)
+		}
 	}
 }
 
