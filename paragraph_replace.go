@@ -90,14 +90,13 @@ func (mp *MarkupParagraph) SetText(text string) error {
 	if err == nil {
 		err = replacePageContents(p, data)
 	}
-	done(false, func() {
-		if err == nil {
-			p.doc.dropReplaced(old)
-		}
-	})
 	if err != nil {
+		// The page shows what it did: the structure keeps its text for it
+		// (GitHub issue #38 point 4).
+		p.doc.stopRecording()
 		return fmt.Errorf("set paragraph text: %w", err)
 	}
+	done(false, func() { p.doc.dropReplaced(old) })
 	mp.Text = text
 	if text == "" {
 		return nil

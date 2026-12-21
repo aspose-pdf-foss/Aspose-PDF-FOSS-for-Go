@@ -91,15 +91,12 @@ func removeTableContent(t *AbsorbedTable) error {
 	// marked content, are in the resources the page had.
 	p.doc.unlink(p.pageDict()["/Resources"])
 	done := p.doc.recordRemovals()
-	err := redactPageContent(p, []QuadPoint{region}, false, nil)
-	done(false, func() {
-		if err == nil {
-			p.doc.dropUnreachable(old)
-		}
-	})
-	if err != nil {
+	if err := redactPageContent(p, []QuadPoint{region}, false, nil); err != nil {
+		// The page shows what it did: the structure keeps its text for it.
+		p.doc.stopRecording()
 		return fmt.Errorf("remove table: %w", err)
 	}
+	done(false, func() { p.doc.dropUnreachable(old) })
 	return nil
 }
 
