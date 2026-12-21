@@ -86,7 +86,7 @@ func strokeSubpath(out *devPath, pts []point, smooth []bool, closed bool, st str
 			d0x, d0y, ok0 := unit(cur.x-prev.x, cur.y-prev.y)
 			d1x, d1y, ok1 := unit(next.x-cur.x, next.y-cur.y)
 			if ok0 && ok1 && d0x*d1x+d0y*d1y < smoothTurn {
-				out.subs = append(out.subs, discPolygon(cur, hw))
+				out.subs = append(out.subs, roundWedge(cur, d0x, d0y, d1x, d1y, hw))
 				return
 			}
 		}
@@ -193,6 +193,38 @@ func discPolygon(c point, r float64) subpath {
 	for i := 0; i < n; i++ {
 		a := 2 * math.Pi * float64(i) / float64(n)
 		pts[i] = point{c.x + r*math.Cos(a), c.y + r*math.Sin(a)}
+	}
+	return closedPolyPts(pts)
+}
+
+// arcTolerance is how far, in device pixels, the chords of roundWedge may
+// fall short of its arc.
+const arcTolerance = 0.1
+
+// roundWedge fills the outer side of a turn at c from direction d0 to d1,
+// rounded with radius r: the part of a round join the segments either side
+// leave out. Its arc has as many chords as its radius needs, none for a
+// line thinner than the tolerance. A whole disc at each of the many points
+// inside a curve made a page of curves render a third slower.
+func roundWedge(c point, d0x, d0y, d1x, d1y, r float64) subpath {
+	cross := d0x*d1y - d0y*d1x
+	// The outer side is opposite the turn.
+	sign := 1.0
+	if cross > 0 {
+		sign = -1
+	}
+	a0 := math.Atan2(sign*d0x, -sign*d0y)
+	turn := math.Atan2(cross, d0x*d1x+d0y*d1y)
+	n := 1
+	if r > arcTolerance {
+		step := 2 * math.Acos(1-arcTolerance/r)
+		n = min(int(math.Ceil(math.Abs(turn)/step)), 16)
+	}
+	pts := make([]point, 0, n+2)
+	pts = append(pts, c)
+	for i := 0; i <= n; i++ {
+		a := a0 + turn*float64(i)/float64(n)
+		pts = append(pts, point{c.x + r*math.Cos(a), c.y + r*math.Sin(a)})
 	}
 	return closedPolyPts(pts)
 }
