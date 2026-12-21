@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`FormStamp` refuses a form whose `/Matrix` leaves no box to scale from** ([#38](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/issues/38), reported by shadowhunter1470-svg). A form read from a file is fitted by its `/BBox` under its `/Matrix`; a `/Matrix` of zeros makes that box a point, and the placement was written as `+Inf 0 0 +Inf NaN NaN cm`. `NewFormStamp` and `AddStamp` now return an error for a box that is empty or not finite, or so small that no size can be scaled up from it, and `AddStamp` for a placement that overflows; the page is left as it was.
+- **A test no longer fails on Go 1.27** ([#38](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/issues/38), reported by shadowhunter1470-svg). Go 1.27 keeps a short stream uncompressed inside Deflate, so the text a test looked for in a compressed stream of one line was in the plain bytes. The library's output is valid either way.
+
 ## [0.20.1] — 2026-12-18
 
 A security release. A crafted file of a few hundred bytes to a few kilobytes could keep an import busy for ever, make the PDF/A check and conversion, redaction, `Sanitize`, text editing and the CMYK conversion take seconds to minutes and gigabytes, or end the process (GHSA-47rr-m6qm-r2rh); most of it came with 0.20.0. Also, the comment of an annotation carrying a stray `/ByteRange` was saved unencrypted in an encrypted document (a regression in 0.20.0).

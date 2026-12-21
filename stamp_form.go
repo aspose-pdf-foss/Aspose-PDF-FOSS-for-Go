@@ -20,7 +20,9 @@ type FormStamp struct {
 
 // NewFormStamp creates a stamp that draws form: one made with CreateForm, or
 // obtained from ImportForm, ImportPage or Page.Forms of the document it is to
-// be stamped on.
+// be stamped on. A form is fitted by its box under its /Matrix, which a form
+// read from a file may have; it returns an error when that box is empty or
+// not finite.
 //
 // Example:
 //
@@ -35,6 +37,9 @@ func NewFormStamp(form *XForm) (*FormStamp, error) {
 		return nil, fmt.Errorf("NewFormStamp: nil form")
 	}
 	if err := form.checkBox("NewFormStamp"); err != nil {
+		return nil, err
+	}
+	if err := checkStampBox("NewFormStamp", form.placedBox()); err != nil {
 		return nil, err
 	}
 	return &FormStamp{stampBase: stampBase{Opacity: 1}, form: form}, nil

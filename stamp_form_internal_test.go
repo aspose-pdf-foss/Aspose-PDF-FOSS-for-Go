@@ -284,3 +284,63 @@ func TestFormStampOfTheIssue(t *testing.T) {
 		}
 	}
 }
+
+// A form whose /Matrix leaves no box to scale from is refused, by
+// NewFormStamp and, when the /Matrix changed after it, by AddStamp, and the
+// page is left as it was (GitHub issue #38 point 1: the placement was written
+// with +Inf and NaN).
+func TestFormStampOfADegenerateMatrix(t *testing.T) {
+	for name, m := range map[string]pdfArray{
+		"of zeros":          {0, 0, 0, 0, 0, 0},
+		"flat":              {1, 0, 0, 0, 0, 0},
+		"vanishingly small": {1e-320, 0, 0, 1e-320, 0, 0},
+		"overflowing":       {1e308, 0, 0, 1e308, 0, 0},
+		"not a number":      {math.NaN(), 0, 0, 1, 0, 0},
+	} {
+		d := NewDocument(200, 200)
+		form := sealForm(t, d)
+		before := formStampOf(t, form, nil)
+		id, err := form.ensureBuilt()
+		mustT(t, err)
+		d.objects[id].Value.(*pdfStream).Dict["/Matrix"] = m
+		if _, err := NewFormStamp(form); err == nil {
+			t.Errorf("%s: NewFormStamp takes the form", name)
+		}
+		p := pageOf(t, d, 1)
+		n := len(p.pageDict())
+		content, _ := p.contentStreams()
+		if err := p.AddStamp(before); err == nil {
+			t.Errorf("%s: AddStamp draws the form", name)
+		}
+		after, _ := p.contentStreams()
+		if len(p.pageDict()) != n || string(after) != string(content) || p.pageResources()["/XObject"] != nil {
+			t.Errorf("%s: the page was changed: %q", name, after)
+		}
+	}
+	// A box small enough that fitting it to a large rectangle overflows.
+	d := NewDocument(200, 200)
+	form := sealForm(t, d)
+	id, err := form.ensureBuilt()
+	mustT(t, err)
+	d.objects[id].Value.(*pdfStream).Dict["/Matrix"] = pdfArray{1e-305, 0, 0, 1e-305, 0, 0}
+	s := formStampOf(t, form, func(s *FormStamp) { s.Rect = Rectangle{URX: 1e10, URY: 1e10} })
+	if err := pageOf(t, d, 1).AddStamp(s); err == nil || !strings.Contains(err.Error(), "finite") {
+		t.Errorf("a placement that overflows: error %v", err)
+	}
+	if xobjs := pageOf(t, d, 1).pageResources()["/XObject"]; xobjs != nil {
+		t.Error("a placement that overflows: the page was changed")
+	}
+
+	// A /Matrix that turns the form, scales it or moves it is fine.
+	d = NewDocument(200, 200)
+	form = sealForm(t, d)
+	id, err = form.ensureBuilt()
+	mustT(t, err)
+	d.objects[id].Value.(*pdfStream).Dict["/Matrix"] = pdfArray{0, 1e-3, -1e-3, 0, 1e6, -1e6}
+	mustT(t, pageOf(t, d, 1).AddStamp(formStampOf(t, form, nil)))
+	content, err := pageOf(t, d, 1).contentStreams()
+	mustT(t, err)
+	if strings.Contains(string(content), "Inf") || strings.Contains(string(content), "NaN") {
+		t.Errorf("content %q", content)
+	}
+}
