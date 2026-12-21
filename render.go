@@ -748,7 +748,7 @@ func (rd *renderer) stroke() {
 	// under a matrix that stretches one way more than another is not its
 	// device length times one factor.
 	if len(rd.gs.dash) > 0 {
-		dp = applyDash(dp, rd.gs.dash, rd.gs.dashPhase, userLength(m, scale))
+		dp = applyDash(dp, rd.gs.dash, rd.gs.dashPhase, userLength(m, scale), rd.formWork)
 	}
 	st := strokeStyle{hw: dw / 2, cap: rd.gs.lineCap, join: rd.gs.lineJoin, miterLimit: rd.gs.miterLimit}
 	outline := strokeToFill(dp, st)
