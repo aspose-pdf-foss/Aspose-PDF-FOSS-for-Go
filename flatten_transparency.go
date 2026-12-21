@@ -46,7 +46,10 @@ type FlattenTransparencyOptions struct {
 // FlattenTransparency rasterizes every page that paints transparently (constant
 // alpha, a blend mode, a soft mask) into a single opaque full-page image, keeping
 // its text over the image as an invisible layer (see
-// FlattenTransparencyOptions.NoTextLayer). Pages that only carry a transparency group with nothing
+// FlattenTransparencyOptions.NoTextLayer). With the text layer, a rasterized page
+// keeps what it says of its content beside the content: its thumbnail (/Thumb),
+// /PieceInfo (where Illustrator keeps the editable artwork), /Metadata and
+// /SeparationInfo; NoTextLayer takes them out. Pages that only carry a transparency group with nothing
 // translucent inside lose the group and stay as they are: many producers write one
 // on every page. Returns the number of pages rasterized. A flattened page's old
 // content-stream and resource objects (the very transparency constructs

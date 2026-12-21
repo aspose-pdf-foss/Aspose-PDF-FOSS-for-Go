@@ -111,7 +111,10 @@ func (d *Document) DeletePage(n int) error {
 // pointing at nothing. A form field shown only on removed pages leaves the
 // form with them, value included; one with widgets on other pages keeps
 // those. In a tagged document the structure elements that stood for the
-// content of the page leave the tree when the document is saved.
+// content of the page leave the tree when the document is saved. An element
+// that also has content on a page that stays keeps all it says, its /Alt,
+// /ActualText, /E and /T among it, and the attributes of elements (/A) are
+// not read.
 //
 // Example:
 //

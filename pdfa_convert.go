@@ -28,7 +28,9 @@ const nsPDFAID = "http://www.aiim.org/pdfa/ns/id/"
 //     FileAttachmentAnnotation, not just the document-level EmbeddedFiles tree);
 //   - rasterizes any page painting transparently for PDF/A-1 (FlattenTransparency;
 //     PDF/A-1 forbids it outright, PDF/A-2 and -3 permit it and are left alone).
-//     Their text stays as an invisible layer; the report's RasterizedPages names them;
+//     Their text stays as an invisible layer, and so do their thumbnail,
+//     /PieceInfo, /Metadata and /SeparationInfo; the report's RasterizedPages
+//     names them;
 //   - removes the actions of form-field widgets, which PDF/A forbids, so a submit
 //     button stops working;
 //   - sets annotation flags (Print on, Hidden/NoView off) and leaves each

@@ -260,7 +260,8 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // and replies, and a form field all of whose widgets are under them loses
 // its value (removeCoveredAnnotations, pdf-go-yggw): redacting into an
 // appearance left the annotation's own /Contents, author and link target
-// in the file. One covered in part keeps its data.
+// in the file. One covered in part keeps its data: its /Contents, its rich
+// text (/RC), its author (/T), and a field's value (/V).
 // A tiling pattern whose every fill was redacted away is now dropped from
 // the page's /Resources/Pattern (pdf-go-ifik, closed; prunePagePaints,
 // redact_apply_pattern.go), so its cell content — which can hold text —
@@ -319,6 +320,11 @@ func collectRedactRegions(p *Page) []QuadPoint {
 // `0 Tz` literally (zero-width glyphs) like the extractor and this
 // rewriter, and the q/Q snapshots hold a shared *fontInfo instead of
 // copying the whole font on every q.
+//
+// The structure tree loses the text of what was removed, alternate and
+// replacement text included; the attributes of its elements (/A, a table's
+// /Summary among them) and their user properties are not read, and keep what
+// they say.
 //
 // The rest: redacting a document that is later saved incrementally (already signed, or
 // AddValidationInfo) keeps the original text in the earlier,
