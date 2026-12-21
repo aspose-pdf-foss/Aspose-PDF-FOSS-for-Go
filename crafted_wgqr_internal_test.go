@@ -12,7 +12,11 @@ import (
 // unencrypted, the writer took any dictionary with a /ByteRange and
 // /Contents for one, and an annotation carrying a stray /ByteRange had its
 // comment saved in the clear in an encrypted file. Read back, it is the
-// comment again; a signature's /Contents stays as it is.
+// comment again; a signature's /Contents stays as it is. GHSA-v53f-qf8p-f9r4
+// point 10: a field dictionary with a stray /ByteRange, which has none of an
+// annotation's keys, still had its /Contents saved in the clear; one with any
+// key of a field (/FT, /T, /Kids, /Parent) is no signature either, but for an
+// /FT of /Sig, which some signers write into the signature dictionary.
 func TestByteRangeOutsideASignatureIsEncrypted(t *testing.T) {
 	objs := append(pageWith("", "/Annots [5 0 R 6 0 R] ", "<< >>", ""),
 		"<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (COMMENT-WITH-BYTERANGE) /ByteRange [0 0 0 0] >>",
@@ -25,7 +29,13 @@ func TestByteRangeOutsideASignatureIsEncrypted(t *testing.T) {
 		// Annotations that leave out /Type, and one of the keys they must have.
 		"<< /Subtype /Text /ByteRange [0 0 0 0] /Contents (UNTYPED-SUBTYPE) >>",
 		"<< /Rect [0 0 1 1] /ByteRange [0 0 0 0] /Contents (UNTYPED-RECT) >>",
-		"<< /Filter /Adobe.PPKLite /Contents (NO-BYTERANGE) >>")
+		"<< /Filter /Adobe.PPKLite /Contents (NO-BYTERANGE) >>",
+		// Fields, each with one of a field's keys.
+		"<< /FT /Tx /ByteRange [0 0 0 0] /Contents (FIELD-FT) >>",
+		"<< /T (f) /ByteRange [0 0 0 0] /Contents (FIELD-T) >>",
+		"<< /Kids [] /ByteRange [0 0 0 0] /Contents (FIELD-KIDS) >>",
+		"<< /Parent 4 0 R /ByteRange [0 0 0 0] /Contents (FIELD-PARENT) >>",
+		"<< /FT /Sig /Filter /Adobe.PPKMS /ByteRange [0 0 0 0] /Contents <5349474E45442D4654> >>")
 	d := openHardening(t, hardeningPDF(objs...))
 	d.SetPassword("user", "owner")
 	var b bytes.Buffer
@@ -35,7 +45,8 @@ func TestByteRangeOutsideASignatureIsEncrypted(t *testing.T) {
 	for text, clear := range map[string]bool{
 		"COMMENT-WITH-BYTERANGE": false, "COMMENT-WITHOUT": false, "WIDGET-WITH-BYTERANGE": false, "OTHER-TYPE": false,
 		"UNTYPED-SUBTYPE": false, "UNTYPED-RECT": false, "NO-BYTERANGE": false,
-		"SIGNED-TYPED": true, "SIGNED-UNTYPED": true, "SIGNED-STAMP": true,
+		"FIELD-FT": false, "FIELD-T": false, "FIELD-KIDS": false, "FIELD-PARENT": false,
+		"SIGNED-FT": true, "SIGNED-TYPED": true, "SIGNED-UNTYPED": true, "SIGNED-STAMP": true,
 	} {
 		if got := fileHolds(b.Bytes(), text); got != clear {
 			t.Errorf("%s in the clear: %v, want %v", text, got, clear)
@@ -55,7 +66,7 @@ func TestByteRangeOutsideASignatureIsEncrypted(t *testing.T) {
 			read[string(c)] = true
 		}
 	}
-	for _, want := range []string{"COMMENT-WITH-BYTERANGE", "COMMENT-WITHOUT", "WIDGET-WITH-BYTERANGE", "OTHER-TYPE", "UNTYPED-SUBTYPE", "UNTYPED-RECT", "NO-BYTERANGE", "SIGNED-TYPED", "SIGNED-UNTYPED", "SIGNED-STAMP"} {
+	for _, want := range []string{"COMMENT-WITH-BYTERANGE", "COMMENT-WITHOUT", "WIDGET-WITH-BYTERANGE", "OTHER-TYPE", "UNTYPED-SUBTYPE", "UNTYPED-RECT", "NO-BYTERANGE", "FIELD-FT", "FIELD-T", "FIELD-KIDS", "FIELD-PARENT", "SIGNED-FT", "SIGNED-TYPED", "SIGNED-UNTYPED", "SIGNED-STAMP"} {
 		if !read[want] {
 			t.Errorf("%s not read back: %v", want, read)
 		}
