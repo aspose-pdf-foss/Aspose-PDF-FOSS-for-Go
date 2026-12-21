@@ -472,13 +472,23 @@ func cellAt(grid [][]*AbsorbedCell, rowYs, colXs []float64, x, y float64) *Absor
 	return cell
 }
 
+// maxBorderPastPt bounds how far a table's border is taken past its edge:
+// a border up to 12 points wide goes whole, twice the widest Word draws.
+// Further out is not the table's. A stroke of any width is a rule, and
+// lines up to ruleSnapTolPt apart merge into one, so hatching or a broad
+// band along an edge would otherwise take what lies hundreds of points off
+// the table (GHSA-v53f-qf8p-f9r4 point 12). Of 2,055 bordered tables of the
+// test corpus, 60 reach further: what lies past the bound stays.
+const maxBorderPastPt = 6
+
 // margins are distances past each side of a rectangle.
 type margins struct{ left, bottom, right, top float64 }
 
 // borderPast returns how far the rules on the edges of r are painted past
 // each of them: half the width of a border stroked on the edge. A rule is on
 // an edge when it lies along it, within the distance rules merge at, and
-// runs along r for more than that distance.
+// runs along r for more than that distance. No side goes past
+// maxBorderPastPt.
 func borderPast(r Rectangle, hRules, vRules []rule) margins {
 	var m margins
 	on := func(rules []rule, lo, hi, from, to float64, low, high *float64) {
@@ -496,5 +506,7 @@ func borderPast(r Rectangle, hRules, vRules []rule) margins {
 	}
 	on(hRules, r.LLX, r.URX, r.LLY, r.URY, &m.bottom, &m.top)
 	on(vRules, r.LLY, r.URY, r.LLX, r.URX, &m.left, &m.right)
+	m.left, m.right = math.Min(m.left, maxBorderPastPt), math.Min(m.right, maxBorderPastPt)
+	m.bottom, m.top = math.Min(m.bottom, maxBorderPastPt), math.Min(m.top, maxBorderPastPt)
 	return m
 }
