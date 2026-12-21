@@ -3,7 +3,11 @@
 package asposepdf
 
 import (
+	"bytes"
 	"image"
+	"image/color"
+	imggif "image/gif"
+	"image/png"
 	"math"
 	"runtime"
 	"strings"
@@ -68,6 +72,63 @@ func TestDashCoverOfAFinePattern(t *testing.T) {
 		dp, cover := applyDash(line, []float64{0.01}, 0, half, c.capPx, nil)
 		if dp != line || math.Abs(cover-c.want) > 1e-9 {
 			t.Errorf("caps of %v px: cover %v (path kept: %v), want %v", c.capPx, cover, dp == line, c.want)
+		}
+	}
+}
+
+// GHSA-v53f-qf8p-f9r4 point 8: a PNG or GIF held in a /DCTDecode stream was
+// held to the pixel limit, and a 16-bit RGBA PNG of 938 KB within it took
+// 1.4 GB. What decoding takes is held to maxDecodedStream: the pixels in the
+// model the decoder makes, and again as NRGBA. Each model here just within
+// and just past 4 MiB.
+func TestDecodedImageWithinItsBytes(t *testing.T) {
+	defer func(v int) { maxDecodedStream = v }(maxDecodedStream)
+	maxDecodedStream = 4 << 20
+	encode := func(m image.Image, as string) []byte {
+		var b bytes.Buffer
+		if as == "gif" {
+			mustT(t, imggif.Encode(&b, m, nil))
+		} else {
+			mustT(t, png.Encode(&b, m))
+		}
+		return b.Bytes()
+	}
+	for _, c := range []struct {
+		name string
+		each int // bytes a pixel, the NRGBA made of it included
+		make func(r image.Rectangle) image.Image
+		as   string
+	}{
+		{"gray PNG", 5, func(r image.Rectangle) image.Image { return image.NewGray(r) }, "png"},
+		{"GIF", 5, func(r image.Rectangle) image.Image { return image.NewPaletted(r, color.Palette{color.Gray{}}) }, "gif"},
+		{"16-bit gray PNG", 6, func(r image.Rectangle) image.Image { return image.NewGray16(r) }, "png"},
+		{"opaque PNG", 8, func(r image.Rectangle) image.Image {
+			m := image.NewRGBA(r)
+			for i := 3; i < len(m.Pix); i += 4 {
+				m.Pix[i] = 0xff
+			}
+			return m
+		}, "png"},
+		{"PNG with alpha", 4, func(r image.Rectangle) image.Image { return image.NewNRGBA(r) }, "png"},
+		{"16-bit opaque PNG", 12, func(r image.Rectangle) image.Image {
+			m := image.NewRGBA64(r)
+			for i := 6; i < len(m.Pix); i += 8 {
+				m.Pix[i], m.Pix[i+1] = 0xff, 0xff
+			}
+			return m
+		}, "png"},
+		{"16-bit PNG with alpha", 12, func(r image.Rectangle) image.Image { return image.NewNRGBA64(r) }, "png"},
+	} {
+		side := int(math.Sqrt(float64(maxDecodedStream / c.each)))
+		for _, n := range []int{side, side + 2} {
+			data := encode(c.make(image.Rect(0, 0, n, n)), c.as)
+			var err error
+			got := allocatedDuring(func() { _, err = decodeExtracted(&Image{Data: data}) })
+			if within := n*n*c.each <= maxDecodedStream; (err == nil) != within {
+				t.Errorf("%s of %dx%d: %v, want decoded %v", c.name, n, n, err, within)
+			} else if err != nil && got > 1<<20 {
+				t.Errorf("%s of %dx%d: %d bytes allocated", c.name, n, n, got)
+			}
 		}
 	}
 }
