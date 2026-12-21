@@ -249,3 +249,84 @@ func TestIsolationWithinThePDFANestingLimit(t *testing.T) {
 	d := withContent(nil, strings.Repeat("q ", 28)+strings.Repeat("Q ", 28)+strays(1))
 	mustT(t, pageOf(t, d, 1).AddText("x", TextStyle{Size: 12}, Rectangle{LLX: 20, LLY: 20, URX: 100, URY: 100}))
 }
+
+// GHSA-v53f-qf8p-f9r4 point 12: TableAbsorber.Remove took a table's border
+// with it as far as it was painted past the table's edge, however far that
+// was. A rule of 500 points on the top edge took everything within 250
+// points above the table. A border reaches maxBorderPastPt at most; what
+// lies further stays, the rest of the broad rule as well.
+func TestRemoveOfATableUnderABroadRule(t *testing.T) {
+	for _, c := range []struct {
+		width float64 // of the rule on the top edge
+		gone  bool    // the text just above the table goes with it
+	}{
+		{width: 500},
+		{width: 40},
+		{width: 2 * maxBorderPastPt, gone: true},
+	} {
+		d := NewDocumentFromFormat(PageFormatA4)
+		p, _ := d.Page(1)
+		tb := NewTable().SetColumnWidths([]float64{80, 80, 80}).
+			SetDefaultCellBorder(BorderInfo{Sides: BorderSideAll, Width: 1})
+		tb.AddRows([][]string{{"Name", "Qty", "Price"}, {"Apple", "3", "1.20"}})
+		if _, err := p.AddTable(tb, Rectangle{LLX: 100, LLY: 400, URX: 340, URY: 600}); err != nil {
+			t.Fatal(err)
+		}
+		a := NewTableAbsorber()
+		if err := a.Visit(p); err != nil || len(a.TableList()) != 1 {
+			t.Fatalf("width %v: %d tables (%v)", c.width, len(a.TableList()), err)
+		}
+		top := a.TableList()[0].Rect.URY
+		if err := p.DrawLine(Point{X: 100, Y: top}, Point{X: 340, Y: top}, LineStyle{Width: c.width}); err != nil {
+			t.Fatal(err)
+		}
+		style := TextStyle{Font: FontHelvetica, Size: 10}
+		marks := map[string]float64{"FARABOVE": top + 100, "JUSTABOVE": top + c.width/2 - 4}
+		for text, y := range marks {
+			if err := p.AddTextAt(text, style, 150, y); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := a.Visit(p); err != nil || len(a.TableList()) != 1 {
+			t.Fatalf("width %v: %d tables under the rule (%v)", c.width, len(a.TableList()), err)
+		}
+		if err := a.Remove(a.TableList()[0]); err != nil {
+			t.Fatal(err)
+		}
+		text, err := p.ExtractText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text, "Apple") {
+			t.Errorf("width %v: the table is left: %q", c.width, text)
+		}
+		if !strings.Contains(text, "FARABOVE") {
+			t.Errorf("width %v: the text 100 points above the table went with it: %q", c.width, text)
+		}
+		if strings.Contains(text, "JUSTABOVE") != !c.gone {
+			t.Errorf("width %v: the text under the rule, just above the table: %q", c.width, text)
+		}
+	}
+}
+
+// TestBorderPastIsBounded: a rule on any edge, painted however far past it,
+// widens that side by maxBorderPastPt at most, and a rule within the bound
+// by as far as it is painted (GHSA-v53f-qf8p-f9r4 point 12).
+func TestBorderPastIsBounded(t *testing.T) {
+	r := Rectangle{LLX: 100, LLY: 400, URX: 340, URY: 600}
+	broad := func(pos, lo, hi float64) rule { return rule{pos: pos, lo: lo, hi: hi, below: 250, above: 250} }
+	for side, c := range map[string]struct {
+		h, v []rule
+		want margins
+	}{
+		"bottom": {h: []rule{broad(400, 100, 340)}, want: margins{bottom: maxBorderPastPt}},
+		"top":    {h: []rule{broad(600, 100, 340)}, want: margins{top: maxBorderPastPt}},
+		"left":   {v: []rule{broad(100, 400, 600)}, want: margins{left: maxBorderPastPt}},
+		"right":  {v: []rule{broad(340, 400, 600)}, want: margins{right: maxBorderPastPt}},
+		"within": {h: []rule{{pos: 600, lo: 100, hi: 340, below: 5.5, above: 5.5}}, want: margins{top: 5.5}},
+	} {
+		if got := borderPast(r, c.h, c.v); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", side, got, c.want)
+		}
+	}
+}
