@@ -55,8 +55,9 @@ func (d *Document) filterAdditionalActions(dict pdfDict, format PDFAFormat) {
 		kept[k] = v
 	}
 	if len(kept) == 0 {
-		delete(dict, "/AA")
+		d.takeOut(dict, "/AA")
 	} else if len(kept) != len(aa) {
+		d.unlink(dict["/AA"]) // what kept names stays in use
 		dict["/AA"] = kept
 	}
 }
