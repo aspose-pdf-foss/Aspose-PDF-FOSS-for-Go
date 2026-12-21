@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.2] — 2026-12-21
+
+A security release. Some calls that should take data away left it readable in the saved file (GHSA-wgqr-r96r-69vj): `ApplyRedactions` kept every point of a path that crosses a region, `ConvertToPDFA` saved what it took out, an import copied the fonts other pages draw with, `Sanitize` kept the colour profile of JPEG images and segments inside their coded data, and a redacted JPEG kept the colour of covered pixels beside the region. Also the nine points of GitHub issue #38 and four renderer fixes found on the way.
+
 ### Security
 
 - **Redaction cuts a path that crosses a region at the region's edge** ([GHSA-wgqr-r96r-69vj](https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/security/advisories/GHSA-wgqr-r96r-69vj), reported by shadowhunter1470-svg). A path lying partly under a region was kept whole, with a clip that hides what lies inside the region, so every point of it stayed in the saved file: a word set as outlines or a signature drawn as a path could be read back from the content. Each subpath that crosses a region is now cut where it goes in. A fill or a clip keeps what lies outside and is closed along the region's edge, so it covers the same area outside; one that runs round a hole between regions goes through the middle of what the regions share. A stroke leaves out what it paints only inside the regions; the parts outside are stroked on their own, a dashed one with its dashes where they were, and a corner whose miter reaches out of the region is kept as a point. What stays of a cut path are the points where it crosses the edge of a region, and corners within the line's reach of it. The clip around the regions is still written. Checked on 400 random paths (fills, strokes with every cap, join and dash, clips, shadings, under turned and sheared matrices): no point written lies further inside a region than the line reaches, and the page renders the same outside the regions.
@@ -1241,7 +1245,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.1...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.2...HEAD
+[0.20.2]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.6...v0.20.0
 [0.19.6]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.5...v0.19.6
