@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **A DeviceN space written in place in `/ColorSpace` that names itself in its `/Colorants` is checked once** (GHSA-v53f-qf8p-f9r4 point 1, regression in 0.20.0 not covered by the fix in 0.20.1, reported by shadowhunter1470-svg with a proposed fix). The PDF/A check of device colours recorded the colour spaces it went through by object number. A space written in place in the resources and named by its resource name has none, so each entry naming it sent the check into it again, eight levels deep: with 120 such entries `ValidatePDFA` took 40 seconds, and `ConvertToPDFA` reported the file conformant after as long. Such a space met again no shallower than before is not gone through again either.
+- **`ImportPage` reads a form without resources once, whatever draws it** (GHSA-v53f-qf8p-f9r4 point 2, the rest of GHSA-47rr-m6qm-r2rh point 4, reported by shadowhunter1470-svg). Such a form names what it draws in the resources of its caller. Since 0.20.1 it was parsed once, but still gone through operator by operator for every caller with other resources: 6,400 forms drawing one of 8 MB took 97 seconds in a file of 1.2 MB. The content is now read once into the names it takes from its resources, and each caller looks up those. Past `maxFormWorkOps` such lookups, a caller counts as drawing all its resources list, as for a form that cannot be read, and that is taken once for each resources dictionary.
 
 ## [0.20.2]
  — 2026-12-21

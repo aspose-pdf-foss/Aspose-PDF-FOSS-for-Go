@@ -413,30 +413,139 @@ func TestPSProgramLengthBounded(t *testing.T) {
 // GHSA-47rr-m6qm-r2rh point 5: a form without resources of its own takes
 // those of what draws it, and the import read it again for every caller with
 // other resources: n forms drawing one such form of 1 MB parsed it n times.
+// GHSA-v53f-qf8p-f9r4 point 2: parsed once, it was still gone through
+// operator by operator for every caller, drawn by the callers or by a form
+// they draw, G, which has no resources either. F draws one image many times;
+// the image nothing draws stays behind.
 func TestImportReadsBorrowingFormOnce(t *testing.T) {
-	const n = 200
-	var names, draw strings.Builder
-	objs := []string{"<< /F 6 0 R >>", flated("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", strings.Repeat("0 0 m ", 1<<18))}
+	const n = 4000
+	for _, caller := range []string{"/F Do", "/G Do"} {
+		t.Run(caller, func(t *testing.T) {
+			var names, draw strings.Builder
+			objs := []string{
+				fmt.Sprintf("<< /F 6 0 R /G %d 0 R /Im %d 0 R /Spare %d 0 R >>", 8+n, 9+n, 10+n),
+				flated("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", strings.Repeat("0 0 m /Im Do ", 1<<17)),
+			}
+			for i := range n {
+				fmt.Fprintf(&names, "/X%d %d 0 R ", i, 8+i)
+				fmt.Fprintf(&draw, "/X%d Do ", i)
+				objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject 5 0 R >> /Length 0 >> stream\n"+caller+"\nendstream")
+			}
+			objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >> stream\n/F Do /F Do /F Do /F Do\nendstream",
+				oneByOne("DrawnImage"), oneByOne("SpareImage"))
+			// Object 7 is the form ImportForm takes: it draws the n forms.
+			objs = slices.Insert(objs, 2, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << "+names.String()+">> >> /Length 0 >> stream\n"+draw.String()+"\nendstream")
+			src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /All 7 0 R >> >>", "/All Do"), objs...)...))
+			withinDeadline(t, quick, func() {
+				dst := NewDocument(595, 842)
+				f, err := dst.ImportPage(src, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := mustPage(t, dst).AddForm(f, Rectangle{URX: 100, URY: 100}); err != nil {
+					t.Fatal(err)
+				}
+				var b bytes.Buffer
+				if _, err := dst.WriteTo(&b); err != nil {
+					t.Fatal(err)
+				}
+				if out := b.String(); !strings.Contains(out, "/DrawnImage") || strings.Contains(out, "/SpareImage") {
+					t.Errorf("drawn image copied %v, spare image copied %v", strings.Contains(out, "/DrawnImage"), strings.Contains(out, "/SpareImage"))
+				}
+				forms := mustPage(t, src).Forms()
+				if len(forms) != 1 {
+					t.Fatalf("%d forms, want 1", len(forms))
+				}
+				if _, err := NewDocument(595, 842).ImportForm(forms[0]); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+// A form without resources of its own is read with the resources of each
+// caller within maxFormWorkOps, a name at a time; past it a caller counts as
+// drawing all its resources list. A and B draw F, which draws /Im; each also
+// lists an image nothing draws.
+func TestImportOfBorrowingFormPastItsAllowance(t *testing.T) {
+	image := oneByOne
+	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /A 6 0 R /B 7 0 R >> >>", "/A Do /B Do"),
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >> stream\n/Im Do\nendstream",
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /F 5 0 R /Im 8 0 R /Spare 9 0 R >> >> /Length 0 >> stream\n/F Do\nendstream",
+		"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /F 5 0 R /Im 8 0 R /Spare 10 0 R >> >> /Length 0 >> stream\n/F Do\nendstream",
+		image("DrawnImage"), image("SpareOfA"), image("SpareOfB"))...))
+	for _, c := range []struct {
+		work int
+		want map[string]bool
+	}{
+		{maxFormWorkOps, map[string]bool{"DrawnImage": true}},
+		{1, map[string]bool{"DrawnImage": true, "SpareOfB": true}},
+	} {
+		was := maxFormWorkOps
+		maxFormWorkOps = c.work
+		dst := NewDocument(595, 842)
+		f, err := dst.ImportPage(src, 1)
+		maxFormWorkOps = was
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mustPage(t, dst).AddForm(f, Rectangle{URX: 100, URY: 100}); err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		if _, err := dst.WriteTo(&b); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"DrawnImage", "SpareOfA", "SpareOfB"} {
+			if got := strings.Contains(b.String(), "/"+name); got != c.want[name] {
+				t.Errorf("allowance %d: %s copied %v, want %v", c.work, name, got, c.want[name])
+			}
+		}
+	}
+}
+
+// oneByOne is an image of one pixel named name.
+func oneByOne(name string) string {
+	return "<< /Type /XObject /Subtype /Image /Name /" + name + " /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 0 >> stream\nx\nendstream"
+}
+
+// GHSA-v53f-qf8p-f9r4 point 2: a form without resources that cannot be read
+// counts as drawing all its caller's resources list, and that was walked
+// again each time: for n callers listing the same n forms, and for one page
+// listing and drawing n such forms.
+func TestImportOfUnreadableBorrowingFormsDrawnOften(t *testing.T) {
+	const n = 20000
+	unreadable := "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode /Length 0 >> stream\nnot flate\nendstream"
+	var list, draw strings.Builder
+	// Callers: object 5 lists F (6) and the n callers (7 on), each drawing F.
+	objs := []string{"", unreadable}
+	list.WriteString("<< /F 6 0 R ")
 	for i := range n {
-		fmt.Fprintf(&names, "/X%d %d 0 R ", i, 8+i)
+		fmt.Fprintf(&list, "/X%d %d 0 R ", i, 7+i)
 		fmt.Fprintf(&draw, "/X%d Do ", i)
 		objs = append(objs, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject 5 0 R >> /Length 0 >> stream\n/F Do\nendstream")
 	}
-	// Object 7 is the form ImportForm takes: it draws the n forms.
-	objs = slices.Insert(objs, 2, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << "+names.String()+">> >> /Length 0 >> stream\n"+draw.String()+"\nendstream")
-	src := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /XObject << /All 7 0 R >> >>", "/All Do"), objs...)...))
-	withinDeadline(t, quick, func() {
-		if _, err := NewDocument(595, 842).ImportPage(src, 1); err != nil {
-			t.Fatal(err)
-		}
-		forms := mustPage(t, src).Forms()
-		if len(forms) != 1 {
-			t.Fatalf("%d forms, want 1", len(forms))
-		}
-		if _, err := NewDocument(595, 842).ImportForm(forms[0]); err != nil {
-			t.Fatal(err)
-		}
-	})
+	objs[0] = list.String() + ">>"
+	callers := hardeningPDF(append(pageWith("", "", "<< /XObject 5 0 R >>", draw.String()), objs...)...)
+	// Forms: the page lists and draws n of them (5 on).
+	list.Reset()
+	objs = objs[:0]
+	for i := range n {
+		fmt.Fprintf(&list, "/U%d %d 0 R ", i, 5+i)
+		objs = append(objs, unreadable)
+	}
+	forms := hardeningPDF(append(pageWith("", "", "<< /XObject << "+list.String()+">> >>", strings.ReplaceAll(draw.String(), "/X", "/U")), objs...)...)
+	for name, data := range map[string][]byte{"callers": callers, "forms": forms} {
+		t.Run(name, func(t *testing.T) {
+			src := openHardening(t, data)
+			withinDeadline(t, quick, func() {
+				if _, err := NewDocument(595, 842).ImportPage(src, 1); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
 }
 
 // A form without resources of its own whose content cannot be decoded counts

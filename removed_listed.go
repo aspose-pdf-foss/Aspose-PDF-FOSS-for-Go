@@ -464,15 +464,40 @@ type drawnWalk struct {
 	// borrowed holds the content of the forms without resources of their own,
 	// read once: each is read again with the resources of every caller.
 	borrowed map[*pdfStream]readContent
+	// work is what is left of maxFormWorkOps for reading borrowed content
+	// with the resources of its callers, a name at a time. Past it a caller
+	// counts as drawing all its resources list (GHSA-v53f-qf8p-f9r4).
+	work int
+	// taken holds the resources dictionaries, and the lists in them, that
+	// everything has taken, and reached the objects it has gone through.
+	taken   map[uintptr]bool
+	reached map[int]bool
 }
 
 // readContent is a content stream decoded and parsed, or why it could not be.
 type readContent struct {
-	ops      []contentOp
+	acts     []drawnAct
 	empty    bool
 	unread   bool // not decoded: what the resources list counts as drawn
 	unparsed bool
 }
+
+// drawnAct is a thing content takes from its resources, by name: what read
+// does depends on the resources only through these, so content read with
+// the resources of many callers is gone through once.
+type drawnAct struct {
+	act  byte
+	kind string // the list the name is in
+	name pdfName
+}
+
+const (
+	actUse     = iota // an entry used as it is: a shading, a property list
+	actForm           // an XObject drawn
+	actFont           // a font selected
+	actState          // a graphics state set
+	actPattern        // a pattern painted with
+)
 
 // drawnIn is a content stream with the resources it was read with: a form
 // without any has those of what draws it.
@@ -482,7 +507,7 @@ type drawnIn struct {
 }
 
 func newDrawnWalk(objects map[int]*pdfObject) *drawnWalk {
-	return &drawnWalk{objects: objects, drawn: map[entryKey]pdfValue{}, seen: map[drawnIn]bool{}}
+	return &drawnWalk{objects: objects, drawn: map[entryKey]pdfValue{}, seen: map[drawnIn]bool{}, work: maxFormWorkOps}
 }
 
 func (w *drawnWalk) use(v pdfValue) {
@@ -615,17 +640,23 @@ func (w *drawnWalk) stream(st *pdfStream, inherited pdfDict, depth int) {
 	}
 	c, ok := w.borrowed[st]
 	if !ok {
-		c = readStream(st)
+		c = w.readStream(st)
 		if w.borrowed == nil {
 			w.borrowed = map[*pdfStream]readContent{}
 		}
 		w.borrowed[st] = c
 	}
+	// Read once for every caller with other resources: the names it takes
+	// are looked up again, and charged.
+	if w.work -= len(c.acts); w.work < 0 {
+		w.everything(res)
+		return
+	}
 	w.read(c, res, depth+1)
 }
 
 // readStream decodes and parses a content stream.
-func readStream(st *pdfStream) readContent {
+func (w *drawnWalk) readStream(st *pdfStream) readContent {
 	data, err := decodeStreamOnce(st)
 	if err != nil {
 		return readContent{unread: true}
@@ -634,18 +665,30 @@ func readStream(st *pdfStream) readContent {
 		return readContent{empty: true}
 	}
 	ops, err := parseContentStream(data)
-	return readContent{ops: ops, unparsed: err != nil}
+	return readContent{acts: w.acts(ops), unparsed: err != nil}
 }
 
-// everything takes all that resources list, and what that reaches, for drawn.
+// everything takes all that resources list, and what that reaches, for drawn:
+// each dictionary once, and each object once.
 func (w *drawnWalk) everything(res pdfDict) {
+	if w.taken == nil {
+		w.taken, w.reached = map[uintptr]bool{}, map[int]bool{}
+	}
+	if w.taken[dictID(res)] {
+		return
+	}
+	w.taken[dictID(res)] = true
 	reached := map[int]*pdfObject{}
-	collectValueDepsDoc(w.objects, res, reached, map[int]bool{})
+	collectValueDepsDoc(w.objects, res, reached, w.reached)
 	for num := range reached {
 		w.use(pdfRef{Num: num})
 	}
 	for _, kind := range listedIn {
 		entries, _ := resolveRefToDict(w.objects, res[kind])
+		if entries == nil || w.taken[dictID(entries)] {
+			continue
+		}
+		w.taken[dictID(entries)] = true
 		for _, v := range entries {
 			w.use(v)
 		}
@@ -657,30 +700,23 @@ func (w *drawnWalk) content(data []byte, res pdfDict, depth int) {
 		return
 	}
 	ops, err := parseContentStream(data)
-	w.read(readContent{ops: ops, unparsed: err != nil}, res, depth)
+	w.read(readContent{acts: w.acts(ops), unparsed: err != nil}, res, depth)
 }
 
-// read goes through content read with res.
-func (w *drawnWalk) read(c readContent, res pdfDict, depth int) {
-	if c.unread {
-		w.everything(res)
-		return
-	}
-	if len(res) == 0 || c.empty {
-		return
-	}
-	ops := c.ops
-	if c.unparsed || depth > maxFormRedactDepth {
-		w.everything(res)
-		return
-	}
-	entry := func(kind string, operand pdfValue) pdfValue {
+// acts gives the distinct things ops take from their resources, in the order
+// first met.
+func (w *drawnWalk) acts(ops []contentOp) []drawnAct {
+	var acts []drawnAct
+	met := map[drawnAct]bool{}
+	add := func(act byte, kind string, operand pdfValue) {
 		name, ok := operand.(pdfName)
 		if !ok {
-			return nil
+			return
 		}
-		entries, _ := resolveRefToDict(w.objects, res[kind])
-		return entries[string(name)]
+		if a := (drawnAct{act, kind, name}); !met[a] {
+			met[a] = true
+			acts = append(acts, a)
+		}
 	}
 	// The patterns selected as the fill and the stroke colour. A form starts
 	// with the colours in effect where it is drawn, and its Do counts as
@@ -688,15 +724,6 @@ func (w *drawnWalk) read(c readContent, res pdfDict, depth int) {
 	type colours struct{ fill, stroke pdfValue }
 	var now colours
 	var saved []colours
-	pattern := func(v pdfValue) {
-		w.use(v)
-		switch p := resolveRef(w.objects, v).(type) {
-		case *pdfStream:
-			w.stream(p, res, depth)
-		case pdfDict:
-			w.state(p["/ExtGState"], res, depth)
-		}
-	}
 	for _, op := range ops {
 		var last pdfValue
 		if n := len(op.Operands); n > 0 {
@@ -710,39 +737,76 @@ func (w *drawnWalk) read(c readContent, res pdfDict, depth int) {
 				now, saved = saved[n-1], saved[:n-1]
 			}
 		case "scn":
-			now.fill = entry("/Pattern", last)
+			now.fill = last
 			if !w.painted {
-				pattern(now.fill)
+				add(actPattern, "/Pattern", last)
 			}
 		case "SCN":
-			now.stroke = entry("/Pattern", last)
+			now.stroke = last
 			if !w.painted {
-				pattern(now.stroke)
+				add(actPattern, "/Pattern", last)
 			}
 		case "sc", "cs", "g", "rg", "k":
 			now.fill = nil
 		case "SC", "CS", "G", "RG", "K":
 			now.stroke = nil
 		case "sh":
-			w.use(entry("/Shading", last))
+			add(actUse, "/Shading", last)
 		case "BDC", "DP":
-			w.use(entry("/Properties", last))
+			add(actUse, "/Properties", last)
 		case "Tf":
 			if len(op.Operands) > 1 {
-				w.font(entry("/Font", op.Operands[0]), res, depth)
+				add(actFont, "/Font", op.Operands[0])
 			}
 		case "gs":
-			w.state(entry("/ExtGState", last), res, depth)
+			add(actState, "/ExtGState", last)
 		case "Do":
-			v := entry("/XObject", last)
+			add(actForm, "/XObject", last)
+		}
+		if w.painted && patternPaintOps[op.Operator] {
+			add(actPattern, "/Pattern", now.fill)
+			add(actPattern, "/Pattern", now.stroke)
+		}
+	}
+	return acts
+}
+
+// read goes through content read with res.
+func (w *drawnWalk) read(c readContent, res pdfDict, depth int) {
+	if c.unread {
+		w.everything(res)
+		return
+	}
+	if len(res) == 0 || c.empty {
+		return
+	}
+	if c.unparsed || depth > maxFormRedactDepth {
+		w.everything(res)
+		return
+	}
+	for _, a := range c.acts {
+		entries, _ := resolveRefToDict(w.objects, res[a.kind])
+		v := entries[string(a.name)]
+		switch a.act {
+		case actUse:
+			w.use(v)
+		case actForm:
 			w.use(v)
 			if st, ok := resolveRef(w.objects, v).(*pdfStream); ok && dictGetName(st.Dict, "/Subtype") == "/Form" {
 				w.stream(st, res, depth)
 			}
-		}
-		if w.painted && patternPaintOps[op.Operator] {
-			pattern(now.fill)
-			pattern(now.stroke)
+		case actFont:
+			w.font(v, res, depth)
+		case actState:
+			w.state(v, res, depth)
+		case actPattern:
+			w.use(v)
+			switch p := resolveRef(w.objects, v).(type) {
+			case *pdfStream:
+				w.stream(p, res, depth)
+			case pdfDict:
+				w.state(p["/ExtGState"], res, depth)
+			}
 		}
 	}
 }
