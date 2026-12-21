@@ -223,8 +223,9 @@ func newContentStream(doc *Document, data []byte, extraDict pdfDict) pdfRef {
 // was no existing content at all, there is nothing to protect against
 // and nothing to wrap — the new stream simply becomes /Contents outright,
 // the same minimal single-stream shape a brand-new page always had. Content
-// that leaves states of its own saved is closed with as many `Q` more
-// (closingStream).
+// that leaves states of its own saved is closed with as many `Q` more, and
+// content with a `Q` that restores nothing opened with as many `q` more
+// (isolation).
 func (p *Page) appendToContentStream(data []byte) error {
 	if err := p.checkCanvasNotFrozen(); err != nil {
 		return err
@@ -285,8 +286,7 @@ func (p *Page) appendToContentStream(data []byte) error {
 		pageDict["/Contents"] = pdfArray(grown)
 		p.contentsBounded, p.contentsLen = true, len(grown)
 	default:
-		qRef := newContentStream(p.doc, []byte("q\n"), nil)
-		endRef := p.closingStream()
+		qRef, endRef := p.isolation("q\n")
 		wrapped := make(pdfArray, 0, len(entries)+3)
 		wrapped = append(wrapped, qRef)
 		wrapped = append(wrapped, entries...)
@@ -298,36 +298,46 @@ func (p *Page) appendToContentStream(data []byte) error {
 	return nil
 }
 
-// closingStream makes the stream that ends the page's present content, which a
-// `q` is to stand before: the `Q` of that one, and one for every `q` the
-// content leaves open. With a single `Q` the innermost of those was closed
-// instead, and what was drawn next had the matrix, clip and text state of the
-// content (pdf-go-b77z).
-func (p *Page) closingStream() pdfRef {
-	open := 1
+// isolation makes the streams to stand before and after the page's present
+// content, so that nothing it does reaches what is drawn after it: before,
+// head, which saves the state with a `q`, then a `q` for every `Q` of the
+// content that restores nothing; after, the `Q` of head and one for every `q`
+// the content leaves open. In a viewer such a `Q` restores what the `q` before
+// it saved: with head's `q` alone it was head's, and what was drawn next had
+// the matrix, clip and text state of the content (GitHub issue #38 point 2);
+// with a single `Q` after, the innermost state the content left open was
+// closed instead of head's (pdf-go-b77z).
+func (p *Page) isolation(head string) (before, after pdfRef) {
+	strays, left := 0, 0
 	if data, err := p.contentStreams(); err == nil {
-		open = statesLeftOpen(data, open)
+		strays, left = savedStates(data)
 	}
-	return newContentStream(p.doc, bytes.Repeat([]byte("Q\n"), open), pdfDict{contentAppendMarkerKey: true})
+	before = newContentStream(p.doc, append([]byte(head), bytes.Repeat([]byte("q\n"), strays)...), nil)
+	after = newContentStream(p.doc, bytes.Repeat([]byte("Q\n"), 1+left), pdfDict{contentAppendMarkerKey: true})
+	return before, after
 }
 
-// statesLeftOpen returns how many graphics states are saved after the content,
-// run with open of them saved before it. A `Q` with nothing to restore does
-// nothing. What cannot be read further ends the count.
-func statesLeftOpen(content []byte, open int) int {
+// savedStates reads content as run with no state saved before it: strays is
+// the number of its `Q` that have nothing to restore, left the number of states
+// it leaves saved. What cannot be read further ends the count.
+func savedStates(content []byte) (strays, left int) {
 	for l := newLexer(content); ; {
 		tok, err := l.Next()
 		if err != nil || tok.kind == tokEOF {
-			return open
+			return strays, left
 		}
 		if tok.kind != tokKeyword {
 			continue
 		}
 		switch string(tok.raw) {
 		case "q":
-			open++
+			left++
 		case "Q":
-			open = max(open-1, 0)
+			if left == 0 {
+				strays++
+			} else {
+				left--
+			}
 		case "BI":
 			parseInlineImage(l)
 		}
