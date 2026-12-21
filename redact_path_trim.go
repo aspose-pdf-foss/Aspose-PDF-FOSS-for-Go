@@ -94,8 +94,13 @@ func (s trimSeg) part(t0, t1 float64) trimSeg {
 	return s
 }
 
-// length returns the length of the segment.
+// length returns the length of the segment, which places dashes: a curve is
+// halved until its control polygon is close to its chord, at most
+// maxLengthDepth times. Up to 24 times, a small loop took a millisecond
+// (GHSA-v53f-qf8p-f9r4).
 func (s trimSeg) length() float64 { return s.lengthDepth(0) }
+
+const maxLengthDepth = 8
 
 func (s trimSeg) lengthDepth(depth int) float64 {
 	chord := s.end().sub(s.start()).length()
@@ -103,7 +108,7 @@ func (s trimSeg) lengthDepth(depth int) float64 {
 		return chord
 	}
 	poly := s.p[1].sub(s.p[0]).length() + s.p[2].sub(s.p[1]).length() + s.p[3].sub(s.p[2]).length()
-	if poly-chord <= 1e-9*(poly+1) || depth >= 24 {
+	if poly-chord <= 1e-9*(poly+1) || depth >= maxLengthDepth {
 		return (2*chord + poly) / 3
 	}
 	l, r := s.splitAt(0.5)
@@ -469,9 +474,13 @@ func (s trimSub) strokeGroups(ctm [6]float64, regions []QuadPoint, pn pen) (grou
 	if !slices.ContainsFunc(ps, func(p trimPiece) bool { return p.in >= 0 }) {
 		return nil, false
 	}
-	starts := make([]float64, len(segs)+1) // how far along each segment starts
-	for i, seg := range segs {
-		starts[i+1] = starts[i] + seg.length()
+	// How far along each segment starts, for dashes only: measuring is the
+	// most of the work (GHSA-v53f-qf8p-f9r4).
+	starts := make([]float64, len(segs)+1)
+	if pn.dashed {
+		for i, seg := range segs {
+			starts[i+1] = starts[i] + seg.length()
+		}
 	}
 	// The groups of pieces left: one runs on over the corners in it.
 	var cur *strokeGroup
@@ -482,7 +491,7 @@ func (s trimSub) strokeGroups(ctm [6]float64, regions []QuadPoint, pn pen) (grou
 		}
 		if cur == nil {
 			from := starts[p.at]
-			if p.t0 > 0 {
+			if p.t0 > 0 && pn.dashed {
 				from += segs[p.at].part(0, p.t0).length()
 			}
 			groups = append(groups, strokeGroup{sub: trimSub{start: p.seg.start()}, from: from})
@@ -497,8 +506,21 @@ func (s trimSub) strokeGroups(ctm [6]float64, regions []QuadPoint, pn pen) (grou
 		last.sub.segs = append(last.sub.segs, groups[0].sub.segs...)
 		groups = append([]strokeGroup{last}, groups[1:len(groups)-1]...)
 	}
-	// The corners left out whose miter reaches out of the region.
+	// The corners left out whose miter reaches out of the region. The
+	// pieces come in the order of the segments: the first and the last of
+	// each are the ones beside its corners. Looking for them among all of
+	// them for each corner made the walk quadratic (GHSA-v53f-qf8p-f9r4).
 	n := len(segs)
+	first, last := make([]int, n), make([]int, n)
+	for i := range n {
+		first[i], last[i] = -1, -1
+	}
+	for k, p := range ps {
+		if first[p.at] < 0 {
+			first[p.at] = k
+		}
+		last[p.at] = k
+	}
 	for i := range n {
 		j := i + 1
 		if j == n {
@@ -508,7 +530,7 @@ func (s trimSub) strokeGroups(ctm [6]float64, regions []QuadPoint, pn pen) (grou
 			j = 0
 		}
 		v := segs[i].end()
-		if !cornerLeftOut(ps, i, j) {
+		if !cornerLeftOut(ps, last[i], first[j]) {
 			continue
 		}
 		_, tin := segs[i].tangents()
@@ -526,18 +548,9 @@ func (s trimSub) strokeGroups(ctm [6]float64, regions []QuadPoint, pn pen) (grou
 	return groups, true
 }
 
-// cornerLeftOut reports whether the corner between segments i and j is left
-// out: the pieces either side of it are.
-func cornerLeftOut(ps []trimPiece, i, j int) bool {
-	before, after := -1, -1
-	for k, p := range ps {
-		if p.at == i {
-			before = k
-		}
-		if p.at == j && after < 0 {
-			after = k
-		}
-	}
+// cornerLeftOut reports whether the corner between pieces before and after,
+// the last of one segment and the first of the next, is left out: either is.
+func cornerLeftOut(ps []trimPiece, before, after int) bool {
 	return before >= 0 && after >= 0 && (ps[before].in >= 0 || ps[after].in >= 0)
 }
 

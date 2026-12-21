@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -58,5 +59,31 @@ func TestByteRangeOutsideASignatureIsEncrypted(t *testing.T) {
 		if !read[want] {
 			t.Errorf("%s not read back: %v", want, read)
 		}
+	}
+}
+
+// GHSA-v53f-qf8p-f9r4 point 5: for each corner of a stroke cut at a region
+// the corner's two pieces were looked for among all the pieces of its
+// subpath: 100,000 segments took 42 seconds. Point 6: every segment of a cut
+// subpath was measured, to place dashes, by halving a curve up to 24 times:
+// 20,000 small loops took 22 seconds, solid or dashed.
+func TestRedactionOfAStrokeOfManySegments(t *testing.T) {
+	regions := []Rectangle{{LLX: 100, LLY: 0, URX: 200, URY: 50}}
+	for name, content := range map[string]string{
+		"corners":       "1 w 50 25 m " + strings.Repeat("150 20 l 151 30 l ", 50000) + "S",
+		"curves":        "1 w 50 25 m 150 20 l " + strings.Repeat("190 45 110 45 150 20 c ", 20000) + "S",
+		"dashed curves": "1 w [3] 0 d 50 25 m 150 20 l " + strings.Repeat("190 45 110 45 150 20 c ", 20000) + "S",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, p := paintedPage(t, content)
+			withinDeadline(t, quick, func() {
+				mustT(t, redactPageContent(p, quadsOf(regions), false, nil))
+			})
+			data, err := p.contentStreams()
+			mustT(t, err)
+			if !strings.Contains(string(data), "50 25 m") || strings.Contains(string(data), "190 45") {
+				t.Errorf("the part outside was not kept or a curve inside was: %.200s", data)
+			}
+		})
 	}
 }
