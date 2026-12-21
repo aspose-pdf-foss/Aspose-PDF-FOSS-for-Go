@@ -961,6 +961,10 @@ type paintScan struct {
 	// element: a name in /ColorSpace leads to one with no object number, and
 	// /Colorants may name it by that name (GHSA-v53f-qf8p-f9r4).
 	arrays map[*pdfValue]int
+	// fonts holds the Type3 fonts type3 has gone through: their glyphs are
+	// all in seen then, as a use found in one ends the scan. Every Tf sorted
+	// the glyph names again (GHSA-v53f-qf8p-f9r4).
+	fonts map[uintptr]bool
 }
 
 func (s *paintScan) page(p *Page) string {
@@ -1174,9 +1178,13 @@ func (s *paintScan) content(data []byte, res pdfDict) string {
 func (s *paintScan) type3(v pdfValue, res pdfDict) string {
 	objects := s.d.objects
 	font, _ := resolveRefToDict(objects, v)
-	if dictGetName(font, "/Subtype") != "/Type3" {
+	if dictGetName(font, "/Subtype") != "/Type3" || s.fonts[dictID(font)] {
 		return ""
 	}
+	if s.fonts == nil {
+		s.fonts = map[uintptr]bool{}
+	}
+	s.fonts[dictID(font)] = true
 	if own, ok := resolveRefToDict(objects, font["/Resources"]); ok {
 		res = own
 	}

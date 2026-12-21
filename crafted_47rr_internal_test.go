@@ -597,6 +597,37 @@ func TestImportOfType3FontSelectedOften(t *testing.T) {
 	}
 }
 
+// GHSA-v53f-qf8p-f9r4 point 4: the PDF/A check of device colours sorted the
+// glyph names of a Type3 font at every Tf selecting it: 8,000 Tf of a font of
+// 4,000 glyphs took 17 seconds in ConvertToPDFA. A glyph painting in
+// DeviceCMYK is still found, and so is an undefined operator in one.
+func TestPDFAOfType3FontSelectedOften(t *testing.T) {
+	const n, m = 8000, 4000
+	for _, glyph := range []string{"1 0 d0", "1 0 d0 0 0 0 1 k 0 0 1 1 re f", "1 0 d0 nonsense"} {
+		t.Run(glyph, func(t *testing.T) {
+			font := glyphsFont(5, m)
+			font[2] = "<< /Length 0 >> stream\n" + glyph + "\nendstream"
+			d := openHardening(t, hardeningPDF(append(pageWith("", "", "<< /Font << /F1 5 0 R >> >>", "BT "+strings.Repeat("/F1 1 Tf ", n)+"ET"), font...)...))
+			var r *PDFAValidationReport
+			withinDeadline(t, quick, func() {
+				d.ValidatePDFA(PDFA2B)
+				var err error
+				if r, err = d.ConvertToPDFA(PDFA2B); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var cmyk, undefined bool
+			for _, issue := range r.Issues {
+				cmyk = cmyk || strings.Contains(issue.Message, "DeviceCMYK")
+				undefined = undefined || issue.Rule == "UNDEFINED_OPERATOR"
+			}
+			if cmyk != strings.Contains(glyph, " k ") || undefined != strings.Contains(glyph, "nonsense") {
+				t.Errorf("DeviceCMYK reported %v, undefined operator reported %v", cmyk, undefined)
+			}
+		})
+	}
+}
+
 // Past maxFormWorkOps the glyphs of a Type3 font are not read, and the page
 // counts as drawing all its resources list: the image a glyph draws among it.
 func TestImportOfType3FontPastItsAllowance(t *testing.T) {
