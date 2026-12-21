@@ -29,7 +29,9 @@ type importedPage struct {
 // is not copied, fonts included: only those the content selects are. Where a
 // form or a glyph procedure of the page cannot be read (it does not decode
 // or parse, or nests too deep), everything its resources list is copied, as
-// what it draws cannot be told. The form's box is the page as a viewer shows it (its CropBox,
+// what it draws cannot be told; so too for a form without resources of its
+// own drawn with so many others' that reading it again for each would take
+// more than maxFormWorkOps names. The form's box is the page as a viewer shows it (its CropBox,
 // turned by its /Rotate), so Size reports the displayed dimensions. Importing
 // the same page again returns a form for the same object, and pages of one
 // source share the fonts and images they have in common. src may be d itself.

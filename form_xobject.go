@@ -169,7 +169,8 @@ func (p *Page) Forms() []*XForm {
 // XForm ready to place with Page.AddForm. What its resources list and its
 // content does not draw is not copied, fonts it does not select included;
 // where content cannot be read (it does not decode or parse, or nests too
-// deep), everything its resources list is. A form already belonging to this
+// deep, or is a form without resources read with more callers' than
+// maxFormWorkOps allows), everything its resources list is. A form already belonging to this
 // document is returned unchanged.
 func (d *Document) ImportForm(form *XForm) (*XForm, error) {
 	if form == nil {
