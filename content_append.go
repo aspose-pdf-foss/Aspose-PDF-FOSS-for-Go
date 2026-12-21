@@ -306,12 +306,18 @@ func (p *Page) appendToContentStream(data []byte) error {
 // it saved: with head's `q` alone it was head's, and what was drawn next had
 // the matrix, clip and text state of the content (GitHub issue #38 point 2);
 // with a single `Q` after, the innermost state the content left open was
-// closed instead of head's (pdf-go-b77z).
+// closed instead of head's (pdf-go-b77z). The `q` added before do not take
+// the page past the nesting PDF/A allows (pdfaMaxQNesting) with head's and
+// the content's own: content with more `Q` that restore nothing than that
+// leaves room for, which no producer writes, restores head's state with the
+// rest, and what is drawn after it is not guarded (GHSA-v53f-qf8p-f9r4: 28
+// such `Q` made a page fail PDF/A after AddText).
 func (p *Page) isolation(head string) (before, after pdfRef) {
-	strays, left := 0, 0
+	strays, left, peak := 0, 0, 0
 	if data, err := p.contentStreams(); err == nil {
-		strays, left = savedStates(data)
+		strays, left, peak = savedStates(data)
 	}
+	strays = min(strays, max(pdfaMaxQNesting-1-peak, 0))
 	before = newContentStream(p.doc, append([]byte(head), bytes.Repeat([]byte("q\n"), strays)...), nil)
 	after = newContentStream(p.doc, bytes.Repeat([]byte("Q\n"), 1+left), pdfDict{contentAppendMarkerKey: true})
 	return before, after
@@ -319,12 +325,13 @@ func (p *Page) isolation(head string) (before, after pdfRef) {
 
 // savedStates reads content as run with no state saved before it: strays is
 // the number of its `Q` that have nothing to restore, left the number of states
-// it leaves saved. What cannot be read further ends the count.
-func savedStates(content []byte) (strays, left int) {
+// it leaves saved, and peak the most states it has saved at once beyond those
+// its stray `Q` close. What cannot be read further ends the count.
+func savedStates(content []byte) (strays, left, peak int) {
 	for l := newLexer(content); ; {
 		tok, err := l.Next()
 		if err != nil || tok.kind == tokEOF {
-			return strays, left
+			return strays, left, peak
 		}
 		if tok.kind != tokKeyword {
 			continue
@@ -332,6 +339,7 @@ func savedStates(content []byte) (strays, left int) {
 		switch string(tok.raw) {
 		case "q":
 			left++
+			peak = max(peak, left-strays)
 		case "Q":
 			if left == 0 {
 				strays++

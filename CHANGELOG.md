@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Content appended to a page stays within the `q` nesting PDF/A allows** (GHSA-v53f-qf8p-f9r4 point 11, new in 0.20.2, reported by shadowhunter1470-svg). To keep what is drawn after a page's content out of its state, `AddText` and the other drawing calls, and `ResizeContents`, write a `q` before the content for each of its `Q` that restores nothing. With 28 such `Q`, the page nested `q` 29 deep and `ValidatePDFA` reported it. No more `q` are written than leave the page within 28, with the content's own nesting counted; content with more such `Q` than that, which no producer writes, is not guarded past them.
 - **A round line join is drawn as a wedge** (found while testing the fix for GHSA-v53f-qf8p-f9r4 point 9). The renderer drew it as a whole disc, which showed past the butt end of a segment shorter than half the line width: dashes along a curve had round ends under `1 j`. It is now the wedge on the outer side of the corner (ISO 32000-1 §8.4.3.4).
 
 ## [0.20.2]

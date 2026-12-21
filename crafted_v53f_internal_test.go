@@ -209,3 +209,43 @@ func TestRenderOfARoundJoinBesideAButtEnd(t *testing.T) {
 		}
 	}
 }
+
+// GHSA-v53f-qf8p-f9r4 point 11: to keep what is drawn after a page's content
+// out of its state, a `q` is written before it for each of its `Q` that
+// restores nothing. 28 of them, and AddText or ResizeContents made the page
+// nest `q` 29 deep, past what PDF/A allows. The `q` written stop at that
+// limit, with the content's own nesting counted.
+func TestIsolationWithinThePDFANestingLimit(t *testing.T) {
+	strays := func(n int) string { return strings.Repeat("Q ", n) + "0 0 10 10 re f\n" }
+	nested := strings.Repeat("q ", 20) + strings.Repeat("Q ", 20)
+	for _, c := range []struct {
+		name, content string
+		guarded       bool // whether every stray Q is matched
+	}{
+		{"27 stray Q", strays(27), true},
+		{"28 stray Q", strays(28), false},
+		{"7 stray Q after nesting 20 deep", nested + strays(7), true},
+		{"8 stray Q after nesting 20 deep", nested + strays(8), false},
+	} {
+		for call, do := range map[string]func(p *Page) error{
+			"AddText": func(p *Page) error {
+				return p.AddText("x", TextStyle{Size: 12}, Rectangle{LLX: 20, LLY: 20, URX: 100, URY: 100})
+			},
+			"ResizeContents": func(p *Page) error { return p.ResizeContents(ResizeMargins(10, 10, 10, 10)) },
+		} {
+			d := withContent(nil, c.content)
+			mustT(t, do(pageOf(t, d, 1)))
+			if hasPDFARule(d.ValidatePDFA(PDFA2B), "GRAPHICS_STATE_NESTING_TOO_DEEP") {
+				t.Errorf("%s, %s: nested past the PDF/A limit", c.name, call)
+			}
+			data, err := pageOf(t, d, 1).contentStreams()
+			mustT(t, err)
+			if unmatched, _, _ := savedStates(data); (unmatched == 0) != c.guarded {
+				t.Errorf("%s, %s: %d Q restoring nothing, want them all matched: %v", c.name, call, unmatched, c.guarded)
+			}
+		}
+	}
+	// Content nested as deep as PDF/A allows leaves no room: no `q` is added.
+	d := withContent(nil, strings.Repeat("q ", 28)+strings.Repeat("Q ", 28)+strays(1))
+	mustT(t, pageOf(t, d, 1).AddText("x", TextStyle{Size: 12}, Rectangle{LLX: 20, LLY: 20, URX: 100, URY: 100}))
+}

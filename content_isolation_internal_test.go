@@ -54,22 +54,23 @@ func sameLook(t *testing.T, what string, got, want *Document) {
 
 func TestSavedStates(t *testing.T) {
 	for _, tc := range []struct {
-		content      string
-		strays, left int
+		content            string
+		strays, left, peak int
 	}{
-		{"", 0, 0},
-		{"q Q", 0, 0},
-		{"q q 1 0 0 1 5 5 cm Q", 0, 1},
-		{"q\nq\nq", 0, 3},
-		{"Q", 1, 0},
-		{"Q Q q", 2, 1},
-		{"q Q Q q Q Q", 2, 0},
-		{"(q q) Tj /q gs [(q)] TJ <71> Tj % q q\n", 0, 0},
-		{"BI /W 3 /H 1 /BPC 8 /CS /G ID q q EI Q q q", 1, 2},
-		{"q q << /A", 0, 2}, // cut short
+		{"", 0, 0, 0},
+		{"q Q", 0, 0, 1},
+		{"q q 1 0 0 1 5 5 cm Q", 0, 1, 2},
+		{"q\nq\nq", 0, 3, 3},
+		{"Q", 1, 0, 0},
+		{"Q Q q", 2, 1, 0},
+		{"q Q Q q Q Q", 2, 0, 1},
+		{"Q q q q Q Q Q Q", 2, 0, 2},
+		{"(q q) Tj /q gs [(q)] TJ <71> Tj % q q\n", 0, 0, 0},
+		{"BI /W 3 /H 1 /BPC 8 /CS /G ID q q EI Q q q", 1, 2, 1},
+		{"q q << /A", 0, 2, 2}, // cut short
 	} {
-		if strays, left := savedStates([]byte(tc.content)); strays != tc.strays || left != tc.left {
-			t.Errorf("%q: %d Q restoring nothing and %d states left open, want %d and %d", tc.content, strays, left, tc.strays, tc.left)
+		if strays, left, peak := savedStates([]byte(tc.content)); strays != tc.strays || left != tc.left || peak != tc.peak {
+			t.Errorf("%q: %d Q restoring nothing, %d states left open, %d at most, want %d, %d and %d", tc.content, strays, left, peak, tc.strays, tc.left, tc.peak)
 		}
 	}
 }
@@ -91,7 +92,7 @@ func TestDrawingAfterContentThatLeavesStatesOpen(t *testing.T) {
 			mustT(t, pageOf(t, d, 1).AddText("x", TextStyle{Size: 12}, Rectangle{URX: 100, URY: 100}))
 			data, err := pageOf(t, d, 1).contentStreams()
 			mustT(t, err)
-			if strays, left := savedStates(data); strays != 0 || left != 0 {
+			if strays, left, _ := savedStates(data); strays != 0 || left != 0 {
 				t.Errorf("%s: %d Q restoring nothing, %d states left open", name, strays, left)
 			}
 			continue

@@ -289,7 +289,8 @@ func (p *Page) applyResize(rp resizePlan) {
 	// The closing Q carries the append marker: the original content is now
 	// isolated in its own q…Q, so later drawing appends after it, in the
 	// new page's coordinates, without another wrap. A Q of the content that
-	// restores nothing takes one of the q after the cm, not the cm.
+	// restores nothing takes one of the q after the cm, not the cm, as far as
+	// the nesting PDF/A allows (isolation).
 	start, end := p.isolation(cm)
 	wrapped := make(pdfArray, 0, len(entries)+2)
 	wrapped = append(wrapped, start)
