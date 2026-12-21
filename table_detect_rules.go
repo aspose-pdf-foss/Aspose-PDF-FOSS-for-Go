@@ -310,10 +310,13 @@ const (
 )
 
 // rule is one canonical ruling line. For horizontal rules pos = Y and lo/hi
-// span X; vertical rules mirror.
+// span X; vertical rules mirror. below and above are how far the line is
+// painted on either side of pos: half its width, or more where lines a
+// little apart were taken for one.
 type rule struct {
-	pos    float64
-	lo, hi float64
+	pos          float64
+	lo, hi       float64
+	below, above float64
 }
 
 // shadedRect is a larger filled rectangle (cell shading) with its colour.
@@ -341,18 +344,21 @@ func pageRules(p *Page) (hRules, vRules []rule, fillBoxes []shadedRect) {
 		case paintNone:
 			return
 		case paintStroke, paintBoth:
+			half := math.Abs(pv.strokeW) / 2
 			for _, s := range pv.segs {
 				if math.Abs(s.Y2-s.Y1) <= ruleAxisTolPt {
 					y := (s.Y1 + s.Y2) / 2
-					hRaw = append(hRaw, rule{pos: y, lo: minf(s.X1, s.X2), hi: maxf(s.X1, s.X2)})
+					hRaw = append(hRaw, rule{pos: y, lo: minf(s.X1, s.X2), hi: maxf(s.X1, s.X2), below: half, above: half})
 				} else if math.Abs(s.X2-s.X1) <= ruleAxisTolPt {
 					x := (s.X1 + s.X2) / 2
-					vRaw = append(vRaw, rule{pos: x, lo: minf(s.Y1, s.Y2), hi: maxf(s.Y1, s.Y2)})
+					vRaw = append(vRaw, rule{pos: x, lo: minf(s.Y1, s.Y2), hi: maxf(s.Y1, s.Y2), below: half, above: half})
 				}
 			}
 			for _, r := range pv.rects {
-				hRaw = append(hRaw, rule{pos: r.LLY, lo: r.LLX, hi: r.URX}, rule{pos: r.URY, lo: r.LLX, hi: r.URX})
-				vRaw = append(vRaw, rule{pos: r.LLX, lo: r.LLY, hi: r.URY}, rule{pos: r.URX, lo: r.LLY, hi: r.URY})
+				hRaw = append(hRaw, rule{pos: r.LLY, lo: r.LLX, hi: r.URX, below: half, above: half},
+					rule{pos: r.URY, lo: r.LLX, hi: r.URX, below: half, above: half})
+				vRaw = append(vRaw, rule{pos: r.LLX, lo: r.LLY, hi: r.URY, below: half, above: half},
+					rule{pos: r.URX, lo: r.LLY, hi: r.URY, below: half, above: half})
 			}
 		}
 		if pv.paint == paintFill || pv.paint == paintBoth {
@@ -360,9 +366,9 @@ func pageRules(p *Page) (hRules, vRules []rule, fillBoxes []shadedRect) {
 				w, h := r.URX-r.LLX, r.URY-r.LLY
 				switch {
 				case h <= ruleThinFillPt && w > h:
-					hRaw = append(hRaw, rule{pos: (r.LLY + r.URY) / 2, lo: r.LLX, hi: r.URX})
+					hRaw = append(hRaw, rule{pos: (r.LLY + r.URY) / 2, lo: r.LLX, hi: r.URX, below: h / 2, above: h / 2})
 				case w <= ruleThinFillPt && h > w:
-					vRaw = append(vRaw, rule{pos: (r.LLX + r.URX) / 2, lo: r.LLY, hi: r.URY})
+					vRaw = append(vRaw, rule{pos: (r.LLX + r.URX) / 2, lo: r.LLY, hi: r.URY, below: w / 2, above: w / 2})
 				default:
 					fillBoxes = append(fillBoxes, shadedRect{Rectangle: r, col: pv.fill})
 				}
@@ -396,21 +402,29 @@ func normalizeRules(raw []rule) []rule {
 			psum += r.pos * w
 		}
 		pos := psum / wsum
-		// Join collinear pieces along the span axis.
+		// Join collinear pieces along the span axis; a joined rule is painted
+		// as far as the furthest of its pieces.
 		sort.Slice(group, func(a, b int) bool { return group[a].lo < group[b].lo })
-		curLo, curHi := group[0].lo, group[0].hi
+		joined := rule{pos: pos, lo: group[0].lo, hi: group[0].hi}
+		paint := func(r rule) {
+			joined.below = maxf(joined.below, pos-(r.pos-r.below))
+			joined.above = maxf(joined.above, r.pos+r.above-pos)
+		}
+		paint(group[0])
 		for _, r := range group[1:] {
-			if r.lo <= curHi+ruleJoinTolPt {
-				curHi = maxf(curHi, r.hi)
+			if r.lo <= joined.hi+ruleJoinTolPt {
+				joined.hi = maxf(joined.hi, r.hi)
+				paint(r)
 				continue
 			}
-			if curHi-curLo >= ruleMinLenPt {
-				out = append(out, rule{pos: pos, lo: curLo, hi: curHi})
+			if joined.hi-joined.lo >= ruleMinLenPt {
+				out = append(out, joined)
 			}
-			curLo, curHi = r.lo, r.hi
+			joined = rule{pos: pos, lo: r.lo, hi: r.hi}
+			paint(r)
 		}
-		if curHi-curLo >= ruleMinLenPt {
-			out = append(out, rule{pos: pos, lo: curLo, hi: curHi})
+		if joined.hi-joined.lo >= ruleMinLenPt {
+			out = append(out, joined)
 		}
 		i = j
 	}

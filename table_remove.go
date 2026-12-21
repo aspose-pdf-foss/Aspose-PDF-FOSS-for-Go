@@ -9,14 +9,13 @@ import "fmt"
 // Replace(Page, AbsorbedTable, Table). What the page draws inside the table's
 // rectangle — text, rules, fills, images — is removed with the redaction
 // machinery: glyphs by their position, paths and images clipped to the
-// rectangle. Annotations over the table are left alone.
-
-// tableRemovePad widens the table's rectangle so its own border rules, drawn
-// on the rectangle's edges, go with it.
-const tableRemovePad = 1.5
+// rectangle. The rectangle is widened on each side by as much of the
+// table's own border as is painted past it, and no further. Annotations over
+// the table are left alone.
 
 // Remove deletes the table from the page it was found on and from the
-// absorber's list. The text marked content and the structure tree carry for
+// absorber's list. What the page draws within the table's rectangle goes,
+// with the border on its edges; what lies past the border stays. The text marked content and the structure tree carry for
 // it (/ActualText, /Alt, /E, and /T of an element) goes with it, as after
 // ApplyRedactions.
 func (ta *TableAbsorber) Remove(t *AbsorbedTable) error {
@@ -79,12 +78,15 @@ func tableWidth(t *Table) float64 {
 
 func removeTableContent(t *AbsorbedTable) error {
 	p := t.page
-	r := t.Rect
+	// The table's own border rules, drawn on its edges, go with it; what
+	// lies past them stays (GitHub issue #38 point 8: a fixed 1.5 pt took
+	// what touched a table with a thin border too).
+	r, b := t.Rect, t.border
 	region := QuadPoint{
-		X1: r.LLX - tableRemovePad, Y1: r.URY + tableRemovePad,
-		X2: r.URX + tableRemovePad, Y2: r.URY + tableRemovePad,
-		X3: r.LLX - tableRemovePad, Y3: r.LLY - tableRemovePad,
-		X4: r.URX + tableRemovePad, Y4: r.LLY - tableRemovePad,
+		X1: r.LLX - b.left, Y1: r.URY + b.top,
+		X2: r.URX + b.right, Y2: r.URY + b.top,
+		X3: r.LLX - b.left, Y3: r.LLY - b.bottom,
+		X4: r.URX + b.right, Y4: r.LLY - b.bottom,
 	}
 	old := contentStreamIDs(p.pageDict()["/Contents"])
 	// The images and forms of the table, and the property lists of its
