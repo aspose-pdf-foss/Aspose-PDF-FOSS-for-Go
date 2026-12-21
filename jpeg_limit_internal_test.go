@@ -65,7 +65,7 @@ func TestJPEGLimits(t *testing.T) {
 		{"as it is", jpegSized(t, 8, 8), true},
 		{"a size its data cannot hold", jpegSized(t, 8000, 8000), false},
 		{"over the limit of pixels", padded(jpegSized(t, 2048, 1024), 1<<20), false},
-		{"64 scans", progressiveJPEG(512, 64), true},
+		{"64 scans", padded(progressiveJPEG(512, 64), 1<<10), true}, // 279 pixels a byte as it is
 		{"4,000 scans of a small image", progressiveJPEG(512, 4000), true},
 		{"4,100 scans of it", progressiveJPEG(512, 4100), false},
 		{"not a JPEG", []byte("\xff\xd8 and no more"), false},
@@ -92,12 +92,13 @@ func TestJPEGLimits(t *testing.T) {
 			t.Errorf("%d scans of 17 million pixels: %v", scans, err)
 		}
 	}
-	// At 512 pixels a byte the decoder is tried, and finds the data missing.
+	// At 256 pixels a byte the decoder is tried, and finds the data missing
+	// (GHSA-v53f-qf8p-f9r4 point 8: 512 let 280 KB be decoded into a gigabyte).
 	for _, c := range []struct {
 		pad  int
 		want string
-	}{{0, fmt.Sprintf("JPEG of 512x%d in %d bytes", size+1, size)}, {1, "invalid JPEG format: missing 0xff00 sequence"}} {
-		if _, err := decodeJPEG(padded(jpegSized(t, 512, size+1), c.pad)); err == nil || err.Error() != c.want {
+	}{{0, fmt.Sprintf("JPEG of 256x%d in %d bytes", size+1, size)}, {1, "invalid JPEG format: missing 0xff00 sequence"}} {
+		if _, err := decodeJPEG(padded(jpegSized(t, 256, size+1), c.pad)); err == nil || err.Error() != c.want {
 			t.Errorf("%d bytes more: %v, want %s", c.pad, err, c.want)
 		}
 	}

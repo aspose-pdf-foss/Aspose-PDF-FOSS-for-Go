@@ -191,7 +191,7 @@ func TestJPXCodingStyleIsChecked(t *testing.T) {
 	}
 }
 
-// The images of the test corpus, 287 of them, take up to 0.32 of the limit.
+// The images of the test corpus, 7,694 of them, take up to 0.95 of the limit.
 func TestJPXWorkLimit(t *testing.T) {
 	for _, c := range []struct{ samples, size, want int }{
 		{0, 0, jpxWorkFloor},

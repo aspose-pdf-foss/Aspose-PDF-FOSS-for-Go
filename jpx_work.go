@@ -18,8 +18,11 @@ const (
 	jpxWorkFloor     = 16 << 20
 	jpxWorkPerSample = 128
 	// Whatever the header says, no more than jpxWorkMost and jpxWorkPerByte
-	// for each byte of the stream. The images of the corpus take up to 950 a
-	// byte.
+	// for each byte of the stream. Not less: a blank scan of 26 million
+	// samples in 1,143 bytes takes 227 MiB, about 9 a sample, which no fixed
+	// amount much under 1 GiB leaves room for at larger sizes, and one of 194
+	// million samples in 408 KB takes 1,742 MiB, 0.95 of its limit (the
+	// 7,694 images of the corpus, GHSA-v53f-qf8p-f9r4 point 8).
 	jpxWorkMost    = 1 << 30
 	jpxWorkPerByte = 2048
 
