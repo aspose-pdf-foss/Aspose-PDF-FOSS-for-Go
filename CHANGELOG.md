@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3] — 2026-12-22
+
+A security release (GHSA-v53f-qf8p-f9r4). Crafted documents of a few kilobytes could hold `ValidatePDFA`, `ConvertToPDFA`, the imports (`ImportPage`, `ImportForm`, `PdfPageStamp`, `NUp`, `Booklet`) or `ApplyRedactions` for minutes, or make rendering and image decoding take more than a gigabyte of memory. `ApplyRedactions` kept the corners of a stroke with a round or bevel join inside a region, and a form field with a stray `/ByteRange` kept its `/Contents` unencrypted. Also two bugs from the same report and a renderer fix found on the way.
+
 ### Security
 
 - **A DeviceN space written in place in `/ColorSpace` that names itself in its `/Colorants` is checked once** (GHSA-v53f-qf8p-f9r4 point 1, regression in 0.20.0 not covered by the fix in 0.20.1, reported by shadowhunter1470-svg with a proposed fix). The PDF/A check of device colours recorded the colour spaces it went through by object number. A space written in place in the resources and named by its resource name has none, so each entry naming it sent the check into it again, eight levels deep: with 120 such entries `ValidatePDFA` took 40 seconds, and `ConvertToPDFA` reported the file conformant after as long. Such a space met again no shallower than before is not gone through again either.
@@ -1264,7 +1268,8 @@ Initial public release. Pure Go PDF library — no external dependencies, standa
 - Beads-based issue/task tracking (`bd` CLI)
 - All public API documented in `CLAUDE.md` and per-feature sections of `README.md`
 
-[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.2...HEAD
+[Unreleased]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.3...HEAD
+[0.20.3]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/aspose-pdf-foss/aspose-pdf-foss-for-go/compare/v0.19.6...v0.20.0
