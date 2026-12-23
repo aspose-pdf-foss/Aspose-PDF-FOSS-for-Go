@@ -315,33 +315,28 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		return img, nil
 	}
 
-	if filter == "/JBIG2Decode" || filter == "/JBIG2" {
+	var rawPixels []byte
+	switch {
+	case filter == "/JBIG2Decode" || filter == "/JBIG2":
+		// JBIG2 gives 1-bit samples, 0 for black as jbig2Decode packs them,
+		// which go on as any others: through /Decode, a palette, /Mask and
+		// /SMask. They were drawn as grey here and the image returned, so an
+		// Indexed palette and a /Mask were not looked at, and a JBIG2 image
+		// whose shape a stencil /Mask gives was drawn as a solid bar
+		// (pdf-go-9ted). One component but a palette is drawn as grey, as
+		// before.
 		decoded, err := jbig2DecodeImage(objects, stream, img.Width, img.Height)
 		if err != nil {
 			return nil, err
 		}
-		var alphaMask []byte
-		if soft := softMaskOf(objects, stream.Dict["/SMask"]); soft != nil {
-			alphaMask = resampleAlpha(soft.alpha, soft.w, soft.h, img.Width, img.Height)
+		rawPixels = decoded
+		img.BPC = 1
+		if img.ColorSpace != ColorSpaceIndexed {
+			img.ColorSpace = ColorSpaceDeviceGray
 		}
-		// A fully inverted /Decode [1 0] flips the 1-bpp samples (scanned
-		// documents store the image black-on-white but invert via /Decode);
-		// the JBIG2 early return bypasses the generic /Decode handling.
-		if decodeFullyInverted(stream.Dict["/Decode"], 1) {
-			decoded = invertSamples(decoded)
-		}
-		// JBIG2 output is 1-bpp DeviceGray (0 = black, as packed by jbig2Decode).
-		if err := img.setSamples(decoded, img.Width, img.Height, 1, 1, alphaMask); err != nil {
-			return nil, err
-		}
-		img.Format = ImageFormatPNG
-		return img, nil
-	}
-
-	var rawPixels []byte
-	if stream.Decoded {
+	case stream.Decoded:
 		rawPixels = stream.Data
-	} else {
+	default:
 		var err error
 		rawPixels, err = decodeStreamOnce(stream)
 		if err != nil {
