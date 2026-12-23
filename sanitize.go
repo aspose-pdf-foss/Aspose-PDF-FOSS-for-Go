@@ -20,7 +20,10 @@ type HiddenDataSanitizationOptions struct {
 	// forms, fonts), and the information of article threads (title, author).
 	// A JPEG or JPEG 2000 image loses what its file says of it (Exif with the
 	// place it was taken, XMP, IPTC, comments, thumbnails), and no pixel of
-	// it changes. A JPEG keeps its color profile only when the image has no
+	// it changes; so does a JPEG written in a content stream (an inline
+	// image) of a page, form, tiling pattern, Type3 glyph or annotation
+	// appearance, whose stream is then written again: text found on such a
+	// page before cannot be edited after. A JPEG keeps its color profile only when the image has no
 	// /ColorSpace, which a reader then takes from the file. A JPEG 2000 file
 	// keeps the profile of its colr box, which decoders read, and the
 	// comments of its codestream are blanked in place, keeping their length.
@@ -180,6 +183,7 @@ func (d *Document) Sanitize(opts HiddenDataSanitizationOptions) (HiddenDataSanit
 		d.ClearXMP()
 		d.removeObjectMetadata()
 		d.removeImageFileMetadata()
+		d.removeInlineImageMetadata()
 		d.removeThreadInfo()
 		res.MetadataRemoved = true
 		didWork = true

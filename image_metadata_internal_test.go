@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -281,4 +282,134 @@ func TestSanitizeRemovesWhatAnImageFileSays(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A JPEG written in a content stream (BI … ID … EI) loses what its file says
+// of itself with RemoveMetadata too, wherever the content is: a page, a form,
+// a tiling cell, a Type3 glyph, an annotation's appearance; written as it was,
+// in hex, or with what reads as its end inside once its comment is gone,
+// which is then written in hex (pdf-go-4q9i). The pictures stay as they were.
+func TestSanitizeRemovesWhatAnInlineImageFileSays(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 8, 8))
+	for i := range 64 {
+		img.SetGray(i%8, i/8, color.Gray{Y: uint8(i * 4)})
+	}
+	var plain bytes.Buffer
+	mustT(t, jpeg.Encode(&plain, img, nil))
+	file := func(name string, extra ...[]byte) []byte {
+		return slices.Concat(plain.Bytes()[:2], slices.Concat(extra...), jpegSeg(0xfe, removedMark+name), plain.Bytes()[2:])
+	}
+	inline := func(name string) string {
+		return "q 8 0 0 8 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 /F /DCT ID " + string(file(name)) + "\nEI Q "
+	}
+	// What a reader may take for the end of the image, in a segment that stays.
+	endInside := file("-endinside", jpegSeg(0xee, "Adobe\nEI \x00\x00\x00"))
+	build := func(t *testing.T) *Document {
+		d := NewDocument(200, 200)
+		content := func(data string, dict pdfDict) pdfRef {
+			return asObject(d, &pdfStream{Dict: dict, Decoded: true, Data: []byte(data)})
+		}
+		form := content(inline("-form"), pdfDict{"/Type": pdfName("/XObject"), "/Subtype": pdfName("/Form"), "/BBox": pdfArray{0, 0, 8, 8}})
+		cell := content(inline("-pattern"), pdfDict{"/Type": pdfName("/Pattern"), "/PatternType": 1, "/PaintType": 1, "/TilingType": 1,
+			"/BBox": pdfArray{0, 0, 8, 8}, "/XStep": 8, "/YStep": 8, "/Resources": pdfDict{}})
+		glyph := content("8 0 d0 "+inline("-glyph"), pdfDict{})
+		type3 := asObject(d, pdfDict{"/Type": pdfName("/Font"), "/Subtype": pdfName("/Type3"), "/FontBBox": pdfArray{0, 0, 8, 8},
+			"/FontMatrix": pdfArray{0.125, 0, 0, 0.125, 0, 0}, "/CharProcs": pdfDict{"/a": glyph}, "/Resources": pdfDict{},
+			"/Encoding":  pdfDict{"/Type": pdfName("/Encoding"), "/Differences": pdfArray{97, pdfName("/a")}},
+			"/FirstChar": 97, "/LastChar": 97, "/Widths": pdfArray{8}})
+		look := content(inline("-appearance"), pdfDict{"/BBox": pdfArray{0, 0, 8, 8}})
+		state := content(inline("-state"), pdfDict{"/BBox": pdfArray{0, 0, 8, 8}})
+		page := pageOf(t, d, 1).pageDict()
+		page["/Resources"] = pdfDict{"/XObject": pdfDict{"/Fm": form}, "/Pattern": pdfDict{"/P": cell}, "/Font": pdfDict{"/T3": type3}}
+		page["/Annots"] = pdfArray{asObject(d, pdfDict{"/Type": pdfName("/Annot"), "/Subtype": pdfName("/Square"),
+			"/Rect": pdfArray{150, 150, 190, 190}, "/AP": pdfDict{"/N": look, "/D": pdfDict{"/On": state}}})}
+		hexed := "q 8 0 0 8 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 /F [/AHx /DCT] ID " + hex.EncodeToString(file("-hex")) + "> EI Q "
+		page["/Contents"] = content("q 3 0 0 3 10 10 cm "+inline("-page")+"Q q 3 0 0 3 50 10 cm "+hexed+
+			"Q q 3 0 0 3 90 10 cm q 8 0 0 8 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 /F /DCT /DP << /ColorTransform 0 >> ID "+string(endInside)+"\nEI Q Q "+
+			"q 3 0 0 3 10 60 cm /Fm Do Q /Pattern cs /P scn 50 60 24 24 re f "+
+			"BT /T3 24 Tf 100 60 Td (a) Tj ET", pdfDict{})
+		return d
+	}
+	builtAndOpened(t, build, func(t *testing.T, d *Document) {
+		want := pagePixels(t, d, 1)
+		_, err := d.Sanitize(HiddenDataSanitizationOptions{RemoveMetadata: true})
+		mustT(t, err)
+		if !slices.Equal(want, pagePixels(t, d, 1)) {
+			t.Error("the page is drawn otherwise than before")
+		}
+		saved := saved(t, d)
+		checkMarks(t, saved, []string{"-page", "-hex", "-endinside", "-form", "-pattern", "-glyph", "-appearance", "-state"}, nil)
+		checkSavedFile(t, d, saved)
+		back := reopened(t, saved)
+		if !slices.Equal(want, pagePixels(t, back, 1)) {
+			t.Error("the page of the saved file is drawn otherwise than before")
+		}
+		data, err := pageOf(t, back, 1).contentStreams()
+		mustT(t, err)
+		ops, err := parseContentStream(data)
+		mustT(t, err)
+		var filters [][]string
+		var parms []pdfValue
+		for _, op := range ops {
+			if op.Operator == "BI" {
+				filters = append(filters, filterChain(op.Operands[0].(pdfDict)))
+				parms = append(parms, op.Operands[0].(pdfDict)["/DecodeParms"])
+			}
+		}
+		if want := [][]string{{"/DCTDecode"}, {"/FlateDecode", "/DCTDecode"}, {"/ASCIIHexDecode", "/DCTDecode"}}; len(filters) != 3 ||
+			!slices.Equal(filters[0], want[0]) || !slices.Equal(filters[2], want[2]) {
+			t.Errorf("the images of the page have the filters %v, want %v (the second packed again)", filters, want)
+		}
+		// The parameters of DCTDecode stay its own, after the null of ASCIIHex.
+		p, _ := parms[len(parms)-1].(pdfArray)
+		if dct, _ := at(contentOp{Operands: p}, 1).(pdfDict); len(p) != 2 || p[0] != (pdfNull{}) ||
+			len(dct) != 1 || dct["/ColorTransform"] != 0 {
+			t.Errorf("the image written in hex has the parameters %v, want [null <</ColorTransform 0>>]", parms[len(parms)-1])
+		}
+	})
+}
+
+// A page whose content is written again for an inline image moves to a new
+// content generation, so text found on it before is not edited by position;
+// a page left as it was stays where it was.
+func TestSanitizeInlineImageMovesItsPageOn(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 8, 8))
+	var plain bytes.Buffer
+	mustT(t, jpeg.Encode(&plain, img, nil))
+	file := slices.Concat(plain.Bytes()[:2], jpegSeg(0xfe, removedMark+"-gen"), plain.Bytes()[2:])
+	d := NewDocument(100, 100)
+	mustT(t, d.AddBlankPage(100, 100))
+	pageOf(t, d, 1).pageDict()["/Contents"] = asObject(d, &pdfStream{Dict: pdfDict{}, Decoded: true,
+		Data: []byte("q 8 0 0 8 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 /F /DCT ID " + string(file) + "\nEI Q")})
+	// A JPEG with nothing to take out leaves its page as it was.
+	pageOf(t, d, 2).pageDict()["/Contents"] = asObject(d, &pdfStream{Dict: pdfDict{}, Decoded: true,
+		Data: []byte("q 8 0 0 8 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 /F /DCT ID " + plain.String() + "\nEI Q")})
+	gens := func() [2]int {
+		return [2]int{pageOf(t, d, 1).pageObj().contentGen, pageOf(t, d, 2).pageObj().contentGen}
+	}
+	before := gens()
+	_, err := d.Sanitize(HiddenDataSanitizationOptions{RemoveMetadata: true})
+	mustT(t, err)
+	if after := gens(); after[0] == before[0] || after[1] != before[1] {
+		t.Errorf("content generations %v, then %v: want the first page's moved, the second's not", before, after)
+	}
+}
+
+// What the parser may take for the end of an inline image is what makes
+// stripInlineImage write the data in hex: EI after white space or '>' and
+// before a delimiter or the end. Each case is also read by the parser, which
+// must find the data whole whenever inlineEndInside says no.
+func TestInlineEndInside(t *testing.T) {
+	for data, want := range map[string]bool{
+		"ab\nEI cd": true, "ab EI": true, "ab>EI/x": true, "ab\rEI(": true, "ab\nEI": true,
+		"abEI cd": false, "ab\nEIx": false, "ab\nE I": false,
+	} {
+		if got := inlineEndInside([]byte(data)); got != want {
+			t.Errorf("inlineEndInside(%q) = %v, want %v", data, got, want)
+		}
+		ops, err := parseContentStream([]byte("BI /W 1 /H 1 /CS /G /BPC 8 ID " + data + "\nEI Q"))
+		if !want && (err != nil || len(ops) == 0 || ops[0].Operands[1] != data) {
+			t.Errorf("%q: the parser does not read it whole: %v %v", data, ops, err)
+		}
+	}
 }
