@@ -154,6 +154,54 @@ const (
 		"dnZ2IDhQaICWrcPawal4SEI8YISEhCA4UGiAnrza+J9HT1dYWXaTk5MgOFBogJ+/3v6VLT1NW2mFoaGhIDhQaIChwuP/jBQsRF96lbCwsA=="
 )
 
+// Three components coded alike but for what a COC gives each, put together
+// from one codestream OpenJPEG 2.5.4 wrote for each component (CPRL, one
+// tile, one layer: a component's packets follow one another); OpenJPEG
+// reads each back to jpxSample. 19x11.
+const (
+	// The main header's COD: 3 levels, code-blocks of 4x4, 5/3. COC: the
+	// second 1 level and code-blocks of 8x8, the third 2 levels and the 9/7
+	// wavelet; a QCC for each.
+	jpxCOC = "" +
+		"/0//UQAvAAAAAAATAAAACwAAAAAAAAAAAAAAEwAAAAsAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAEAAEAAwAAAAH/UwAJAQABAQEAAf9TAAkCAAIA" +
+		"AAAA/1wADUBASEhQSEhQSEhQ/10ACAFAQEhIUP9dABICQl9SUAVQBVBHV9NX01di/5AACgAAAAACYQAB/5PPtCAIvXILbdl+T8PqBYPnBx+AGA2X" +
+		"gmB/CpvVC2ip4/aE31AmP2hX7QTH8AufUBgaS8qXMGoyC48LoO8vHbRvZ7mcHalVHwA9Ox8au/SeHN6UaF6MKQr7w+j+0H36gN+0GaX7Qj/gCv2g" +
+		"bR/gEf8AE/gBgB8+RtC8HlAOL98KhFbaJQ8fPkbQux1NFw9lfW2vCyp5H3V+HWatsn8QHwwJBe/gXX2hoBIe5cfFQcPWN+HpHILPh0qnFqBvJSVH" +
+		"mWES1LmRlGNdWRs4h2hgW4/CuLgyqY8ReFwUxODucSbRDDgr4/aJftBc/gI/wCcfwDf4AgAvB9/yJkx4rn8Kuwf3kQzT/38JeRUbHy7FbQjv46Jj" +
+		"m7/t0A58b/9/BzKiDW8Z9IfPKeI2N4eVRvwYK3//fxeYVF/j+YhfgCAIOiyGvcDYJe5LCZu53ZcJBQTDX+H7Q2+oEx/AO/gC4/gH32ggFOPBoMib" +
+		"4cmLVXRbpwGoez8ZLIu8Wybh7JTE3kQNSQGnJE6vGQGGNc1K1gnbNcam4mHfC6FH7/GfUFX2h+fqBP4BN9oTfOC4z6gr+Aj/YBc+oEvtBYfID432" +
+		"g/8Alv2gt9oJfaCwdBAk3vqm+hmSRUSLGVaaLyqUW0PGZDSuS7VvAkUdPxH0mlYwcV0yHw8yNyhGYgz3jwXOJCNf9P81GNnyvwE/sr0PEhMxBp8m" +
+		"Q1x6eMp/DFrZeqa5gZXC/38MyiE8D+J0Jr8DkH8k42Z3fZnrChZCVOBGBumrA27z2Eahj/9/Ani9138Njzk/Dhy1b98H/9k="
+	// COD: 2 levels, code-blocks of 8x8. COC: the second precincts of 8x8
+	// at 3 levels, the third no level at all.
+	jpxCOCPrecincts = "" +
+		"/0//UQAvAAAAAAATAAAACwAAAAAAAAAAAAAAEwAAAAsAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAEAAEAAgEBAAH/UwANAQEDAAAAAQARIjP/UwAJ" +
+		"AgAAAAAAAf9cAApAQEhIUEhIUP9dAA4BQEBISFBISFBISFD/XQAFAkBA/5AACgAAAAACyAAB/5PfgJAGtjEOH6mloFrRlV1lemyglivH2hcfaGx+" +
+		"AcAaTS6L23GT0tRmgR14Ppce1tVJIwsN9xsavYBX5XgYH2BNaV+3EeP2hd9QHl9oV/AGx/AK/gBAM8UNHEo0S6CnaAYOMpszz9x4N6blfzsfD2QG" +
+		"+E4/NAMqKCJHtgj/fw/334AQBx/B84GH1AUH1AQJBr8Jn8D5AcHzg4PqAxB7fxB7bxCArMHzhIPnCQ+0ECR3/38kd/9/JHf/f8fUBAVvwDoM/ACg" +
+		"+oCAAQSfAs/D6gSfgDQ+0EAQf1XAC33lDRw/C3lKMcfaET8AmPwBwBqVAj1sFMd/GkGT9PUVByJJANvFdZHGP8fUAgfH2gQEN8faBz8AOPwAwAuw" +
+		"ZwwkJgrJt8faBz8AWH2gYAnsagdN6hoiC3/bx9QEAz/D6gIDH8Hzg5+AHH4AYARDfwuv0QE6o8faDT8AWPwAwA8yNn5Jvw/0h/9nDhy7x9QEAs/A" +
+		"OggHwPkBR9oHD7QQCX8KnWkKov9/x9oLB84KH2gQGOGUZLIDMw/Xx9QCAYDA+QFH2gMD5wQEPwkFf8faBT8AOPwAQArjAuYfBPv+AjfaIb9oh+0Q" +
+		"7+0NvtEb7RD9ol+0R/aG79oZ+0N37Q79od/tChIL0z/SSZk0yEFMryk8uTl/ENuxLDOoBq5fx2/S1TIhrxJa/lRoVTu/RgmsJpH/C58DRkjbZNnr" +
+		"l4UdUitNLL2vCDThPVoUv1iJCMf42xFQ50akU6jKDmLTFiU8VsB/Ghd1E/tTGnHCnbaRYlZSSQ5VUGh0LcvATanLffn4LcLevxDiIcCJI2twfWRp" +
+		"NUqUhV8fCNtfb8YHdOWJd5VJ1yBzLccubhlzRK46ywItj1hN/o3XhjkN8CcGg0wTNcZTHlsOs3AelQpQ0iCoJBg8iXkDgzXABlNtv8F4B+1E0//Z"
+	// The main header: COD 1 level in LRCP order, the second component 3
+	// levels by a COC, and a QCC for it with three guard bits, not two. The
+	// tile: COD in CPRL order and QCD of 2 levels, which the second component
+	// takes, and for the third a COC and a QCC of 3 levels.
+	jpxCOCInTile = "" +
+		"/0//UQAvAAAAAAATAAAACwAAAAAAAAAAAAAAEwAAAAsAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAAAAEAAQAAAAH/UwAJAQADAAAAAf9cAAdAQEhI" +
+		"UP9dAA4BYEBISFBISFBISFD/kAAKAAAAAAKVAAH/UgAMAAQAAQACAAAAAf9cAApAQEhIUEhIUP9TAAkCAAMAAAAB/10ADgJAQEhIUEhIUEhIUP+T" +
+		"7+AffaCABqYPjg5PQjCI/Nr5hzsfAvbLbeP2hN9QJj9oV+0Ex/ALn1AYGkvKlzBqMguPC6DvLx20b2e5nB2pVR8APTsfGrv0nhzelGhejCkK+8Po" +
+		"/tB9+oDftBml+0I/4Ar9oG0f4BH/ABP4AYAfPkbQvB5QDi/fCoRW2iUPHz5G0LsdTRcPZX1trwsqeR91fh1mrbJ/EB8MCQXv4B0+oEAGwnc/EkEZ" +
+		"mVxU0XIVfwl9oePi+oK/aCZ/AO/gCY/gGfwBQB9nYxSQD1Nz47UL+XB7FC+cksg5phCIPOXQDtMMIDwwDH+vfB/+cYgP43mHCxRUQX/xnzhP2hH+" +
+		"0D/aDftBf2gXMfOE/gE/8AX+ALHzgv4AfG+0E/gD99oH/ADvtAv4AIAkd/9/GpUCPWwUx38J7GoPMjZ+Sb8Y4ZRksgrjJHf/fxpBk/T1FQciSQdN" +
+		"6hoiD/SH/2cDMwLmHyR3/38A28V1kcY/C3/bDhy7D9cE34A4CAGIAbxLN8faCx9oJH4AYAtJCytnCmnsfwvgF+H6gv8oEz+Ab/AFx/APn1AgFCHg" +
+		"wZraSEJouMELEvJ/IUNltAMfr6R8SXScfwsMKll/GQGJZXmZy8Zsx+6Z3+f9C5uqr/M+oEvtCc/UBfwBb7Qb9QFzfaC/wC/+ANPqA/4AsfOB4/wB" +
+		"P4BP/AC/gBfwAwAk43YPAbN4LVU6RNNvAq8R5znGnw8yNnQ1zwefJHIuu38BP7K6Xq5yGMwS7wxa1+NElwzMfw/0h/9nBCTjdhkJ2WASzr0BVyMC" +
+		"qw23Dhy7/9k="
+)
+
 // jpxSample is component c of the pixel x, y of every codestream above.
 func jpxSample(x, y, c int) byte {
 	return byte(x*[]int{11, 3, 7, 23}[c] + y*[]int{5, 17, 9, 2}[c] + x*y*(c+1))
@@ -214,6 +262,76 @@ func TestJPXDecodesEveryTile(t *testing.T) {
 				if d := int(got) - int(want); d > c.mayDiffer || d < -c.mayDiffer {
 					t.Fatalf("component %d at %d,%d is %d, want %d", i%ncomp, x, y, got, want)
 				}
+			}
+		})
+	}
+}
+
+// A COC was skipped, and a component coded otherwise than the COD says was
+// read as the COD says: the image failed to decode. A tile's own COD and QCD
+// stand before the main header's COC and QCC (A.6), not behind them.
+func TestJPXComponentCodingStyle(t *testing.T) {
+	for _, c := range []struct {
+		name, code string
+		mayDiffer  [3]int
+	}{
+		{"levels, code-blocks and the wavelet", jpxCOC, [3]int{0, 0, 2}},
+		{"precincts, and no level", jpxCOCPrecincts, [3]int{}},
+		{"the tile's own", jpxCOCInTile, [3]int{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			px, ncomp, w, h, err := jpxDecode(jpxStream(t, c.code))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w != 19 || h != 11 || ncomp != 3 {
+				t.Fatalf("%dx%d, %d components", w, h, ncomp)
+			}
+			for i, got := range px {
+				x, y, k := i/3%w, i/3/w, i%3
+				if d := int(got) - int(jpxSample(x, y, k)); d > c.mayDiffer[k] || d < -c.mayDiffer[k] {
+					t.Fatalf("component %d at %d,%d is %d, want %d", k, x, y, got, jpxSample(x, y, k))
+				}
+			}
+		})
+	}
+}
+
+// Predictable termination is how the coder ends a pass and changes nothing
+// read; it was refused, and 7 corpus images with it were left out. The
+// other code-block styles are still refused.
+func TestJPXCodeblockStyle(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		style   byte
+		coc, ok bool
+	}{
+		{"predictable termination", 0x10, false, true},
+		{"the same, in a COC", 0x10, true, true},
+		{"arithmetic-coding bypass", 0x01, false, false},
+		{"termination on each pass", 0x04, false, false},
+		{"vertically causal context", 0x08, false, false},
+		{"vertically causal context, in a COC", 0x08, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := jpxStream(t, jpxCOC)
+			marker := []byte{0xff, 0x52}
+			at := 12 // the marker, Lcod, Scod, the order, layers, the transform, levels, code-blocks
+			if c.coc {
+				marker, at = []byte{0xff, 0x53, 0, 9, 2}, 9 // the third component's: Ccoc, Scoc
+			}
+			i := bytes.Index(b, marker)
+			b[i+at] |= c.style
+			px, _, _, _, err := jpxDecode(b)
+			if !c.ok {
+				if err == nil {
+					t.Fatal("decoded")
+				}
+				return
+			}
+			want, _, _, _, _ := jpxDecode(jpxStream(t, jpxCOC))
+			if err != nil || !bytes.Equal(px, want) {
+				t.Fatalf("%v", err)
 			}
 		})
 	}

@@ -27,7 +27,7 @@ const (
 	jpxWorkPerByte = 2048
 
 	// What things take: about their size, and no less than their time.
-	jpxWorkTilePart   = 256 // beside 8 for each entry of the quantization list copied
+	jpxWorkTilePart   = 256 // beside 8 for each entry of the main quantization list
 	jpxWorkBand       = 256
 	jpxWorkCodeblock  = 256
 	jpxWorkPacket     = 16 // beside one for each of its code-blocks
