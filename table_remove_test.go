@@ -230,3 +230,109 @@ func filledRuleTable(t *testing.T, p *pdf.Page, width float64) {
 		}
 	}
 }
+
+// fourTablesDoc draws four ruled tables one under another, each with a word
+// of its own in every cell.
+func fourTablesDoc(t *testing.T) (*pdf.Document, *pdf.Page, []string) {
+	t.Helper()
+	doc := pdf.NewDocumentFromFormat(pdf.PageFormatA4)
+	p, _ := doc.Page(1)
+	words := []string{"Alpha", "Bravo", "Charlie", "Delta"}
+	for i, w := range words {
+		tb := pdf.NewTable().SetColumnWidths([]float64{90, 90}).
+			SetDefaultCellBorder(pdf.BorderInfo{Sides: pdf.BorderSideAll, Width: 1})
+		tb.AddRows([][]string{{w + "1", w + "2"}, {w + "3", w + "4"}})
+		top := 780 - float64(i)*180
+		if _, err := p.AddTable(tb, pdf.Rectangle{LLX: 100, LLY: top - 120, URX: 280, URY: top}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return doc, p, words
+}
+
+// TestTableAbsorberRemoveInALoop: removing every table of TableList in a
+// loop removes each of them. TableList handed out the absorber's own slice,
+// which Remove shifted: every second table was passed over and the last one
+// removed twice, without an error (pdf-go-13aw: 30415.pdf kept 2 of 5).
+func TestTableAbsorberRemoveInALoop(t *testing.T) {
+	_, p, words := fourTablesDoc(t)
+	a := absorb(t, p)
+	tables := a.TableList()
+	if len(tables) != len(words) {
+		t.Fatalf("%d tables, want %d", len(tables), len(words))
+	}
+	for i, tb := range tables {
+		if err := a.Remove(tb); err != nil {
+			t.Fatalf("table %d: %v", i, err)
+		}
+	}
+	if n := len(a.TableList()); n != 0 {
+		t.Errorf("the absorber still lists %d tables", n)
+	}
+	s, _ := p.ExtractText()
+	for _, w := range words {
+		if strings.Contains(s, w) {
+			t.Errorf("the text of table %s stays: %q", w, s)
+		}
+	}
+	if n := len(absorb(t, p).TableList()); n != 0 {
+		t.Errorf("%d tables found again after removing all", n)
+	}
+}
+
+// TestTableAbsorberListIsACopy: what a caller does to the list TableList
+// gave does not change the absorber's.
+func TestTableAbsorberListIsACopy(t *testing.T) {
+	_, p, _ := fourTablesDoc(t)
+	a := absorb(t, p)
+	l := a.TableList()
+	first := l[0]
+	l[0] = nil
+	if got := a.TableList()[0]; got != first {
+		t.Errorf("the absorber's first table is %v after the caller's list changed", got)
+	}
+}
+
+// TestTableAbsorberRemoveRefusesWhatItNoLongerLists: a table removed or
+// replaced already, one from an earlier Visit and one another absorber found
+// are refused, and the page keeps what is drawn there. Removing a table
+// again took the table drawn in its place by Replace.
+func TestTableAbsorberRemoveRefusesWhatItNoLongerLists(t *testing.T) {
+	_, p, _ := fourTablesDoc(t)
+	a := absorb(t, p)
+	l := a.TableList()
+	if err := a.Remove(l[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Remove(l[0]); err == nil {
+		t.Error("a table removed already was removed again")
+	}
+	nt := pdf.NewTable().SetColumnWidths([]float64{90, 90}).
+		SetDefaultCellBorder(pdf.BorderInfo{Sides: pdf.BorderSideAll, Width: 1})
+	nt.AddRows([][]string{{"Echo1", "Echo2"}})
+	if err := a.Replace(p, l[1], nt); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Remove(l[1]); err == nil {
+		t.Error("a table replaced already was removed")
+	}
+	if err := a.Replace(p, l[1], nt); err == nil {
+		t.Error("a table replaced already was replaced again")
+	}
+	if s, _ := p.ExtractText(); !strings.Contains(s, "Echo1") {
+		t.Errorf("the table drawn by Replace is gone: %q", s)
+	}
+	other := absorb(t, p)
+	if err := a.Remove(other.TableList()[0]); err == nil {
+		t.Error("a table another absorber found was removed")
+	}
+	if err := a.Visit(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Remove(l[2]); err == nil {
+		t.Error("a table from an earlier Visit was removed")
+	}
+	if s, _ := p.ExtractText(); !strings.Contains(s, "Charlie1") || !strings.Contains(s, "Delta1") {
+		t.Errorf("a refused removal took text: %q", s)
+	}
+}

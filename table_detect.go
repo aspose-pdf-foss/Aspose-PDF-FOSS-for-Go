@@ -33,9 +33,11 @@ func NewTableAbsorber() *TableAbsorber {
 	return &TableAbsorber{}
 }
 
-// TableList returns the tables recognized by the last Visit, top-to-bottom.
+// TableList returns the tables recognized by the last Visit, top-to-bottom,
+// less those removed or replaced since. It is a copy of the list: removing
+// the tables of one in a loop removes each of them.
 func (ta *TableAbsorber) TableList() []*AbsorbedTable {
-	return ta.tables
+	return append([]*AbsorbedTable(nil), ta.tables...)
 }
 
 // AbsorbedTable is one recognized table.
