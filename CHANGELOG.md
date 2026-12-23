@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **JPEG 2000 images coded with predictable termination decode** (since 0.3.0). The option says how the coder ends its passes, not what a decoder reads, and such an image was refused: 7 images of our test corpus were left out of their pages. They now agree with OpenJPEG exactly.
+
+- **A JPEG 2000 image whose components are coded with different settings decodes** (since 0.3.0). The marker that gives a component its own levels, code-blocks, wavelet or precincts (COC) was skipped, and the component was read with the settings of the others: a wrong picture, or none. Where a tile has coding or quantization settings of its own, they now also stand before what the main header says for a single component, as the standard has it.
+
 - **JPEG 2000 images in the RPCL, PCRL and CPRL progression orders decode** (since 0.3.0). Only the LRCP and RLCP orders were read, and an image in one of the three others was read as LRCP: a picture of noise, or none. Packets are now taken in the order the standard gives for each, as OpenJPEG does; on 197 images written by OpenJPEG in all five orders, with tiles, precincts and quality layers, every sample agrees with OpenJPEG within 3 levels.
 
 - **A JPEG 2000 image coded with the reversible transform but not sent whole is decoded as OpenJPEG and MuPDF decode it** (since 0.3.0). Such an image is lossy: where the last bits of a value were not sent, the decoder took the lowest value they allow, not the middle one: such an image was darker in its detail, up to 71 levels off. Of the 3,086 JPEG 2000 images of our test corpus OpenJPEG reads in grey or RGB, 67 changed and now agree with it exactly; none moved away.

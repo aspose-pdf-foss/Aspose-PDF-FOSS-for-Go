@@ -15,8 +15,8 @@ import (
 // RCT/ICT colour transform. Epic pdf-go-8ju. Supported subset: any tile grid,
 // scalar quantization, standard (non-bypass) code-blocks, the five progression
 // orders; not supported: arithmetic-coding bypass / per-pass termination /
-// vertically causal / predictable termination (these set jpxErr), and COC,
-// POC, PPM, PPT and RGN, which are skipped.
+// vertically causal (these set jpxErr), and POC, PPM, PPT and RGN, which are
+// skipped.
 
 // --- parsed codestream structures (mirroring pdf.js context) ---
 
@@ -80,6 +80,8 @@ type jpxTile struct {
 	dataEnd    int
 	partIndex  int
 	partsCount int
+	// What the tile's own header says; the main header's, in ctx, stand
+	// behind it (jpxStyle).
 	COD        *jpxCOD
 	COC        []*jpxCOD
 	QCD        *jpxQuant
@@ -277,6 +279,26 @@ func jpxParseCodestream(ctx *jpxContext, data []byte) (*jpxImageOut, error) {
 			} else {
 				ctx.currentTile.COD = cod
 			}
+		case 0xff53: // COC
+			length = ru16(data, pos)
+			j := pos + 2
+			var ccoc int
+			if ctx.SIZ.Csiz < 257 {
+				ccoc = int(data[j])
+				j++
+			} else {
+				ccoc = ru16(data, j)
+				j += 2
+			}
+			cod := &jpxCOD{entropyCoderWithCustomPrecincts: data[j]&1 != 0}
+			if e := jpxReadSPcod(cod, data, j+1, pos+length); e != nil {
+				return nil, e
+			}
+			if ctx.mainHeader {
+				ctx.COC = jpxSetAt(ctx.COC, ccoc, cod)
+			} else {
+				ctx.currentTile.COC = jpxSetAt(ctx.currentTile.COC, ccoc, cod)
+			}
 		case 0xff90: // SOT
 			length = ru16(data, pos)
 			t := &jpxTile{
@@ -300,12 +322,6 @@ func jpxParseCodestream(ctx *jpxContext, data []byte) (*jpxImageOut, error) {
 			}
 			ctx.mainHeader = false
 			ctx.work.need(jpxWorkTilePart+8*len(ctx.QCC), 1)
-			if t.partIndex == 0 {
-				ctx.tiles[t.index].COD = ctx.COD
-				ctx.tiles[t.index].COC = append([]*jpxCOD(nil), ctx.COC...)
-				ctx.tiles[t.index].QCD = ctx.QCD
-				ctx.tiles[t.index].QCC = append([]*jpxQuant(nil), ctx.QCC...)
-			}
 			ctx.currentTile = ctx.tiles[t.index]
 			ctx.currentTile.dataEnd = t.dataEnd
 			ctx.currentTile.partIndex = t.partIndex
@@ -324,7 +340,7 @@ func jpxParseCodestream(ctx *jpxContext, data []byte) (*jpxImageOut, error) {
 				jpxBuildPackets(ctx)
 			}
 			jpxParseTilePackets(ctx, data, pos, length)
-		case 0xff53, 0xff55, 0xff57, 0xff58, 0xff64, 0xff5e, 0xff5f, 0xff60, 0xff61, 0xff63: // COC/TLM/PLM/PPM/COM/RGN/POC/PPT/PLT/CRG: skip
+		case 0xff55, 0xff57, 0xff58, 0xff64, 0xff5e, 0xff5f, 0xff60, 0xff61, 0xff63: // TLM/PLM/PPM/COM/RGN/POC/PPT/PLT/CRG: skip
 			length = ru16(data, pos)
 		default:
 			return nil, fmt.Errorf("jpx: unknown marker %04x at %d", code, pos-2)
@@ -442,6 +458,15 @@ func jpxReadCOD(data []byte, j, end int) (*jpxCOD, error) {
 	j += 2
 	cod.multipleComponentTransform = int(data[j])
 	j++
+	if err := jpxReadSPcod(cod, data, j, end); err != nil {
+		return nil, err
+	}
+	return cod, nil
+}
+
+// jpxReadSPcod reads what a COD and a COC both give (A.6.1, A.6.2): levels,
+// code-blocks, their style, the transform, the precincts.
+func jpxReadSPcod(cod *jpxCOD, data []byte, j, end int) error {
 	cod.decompositionLevelsCount = int(data[j])
 	j++
 	cod.xcb = int(data[j]&0xf) + 2
@@ -468,15 +493,17 @@ func jpxReadCOD(data []byte, j, end int) (*jpxCOD, error) {
 	// The limits of the standard (A.6.1, B.6, B.7): code-blocks of 4,096 samples
 	// and no side under 4, and above the lowest level precincts that halve.
 	if cod.decompositionLevelsCount > 32 || cod.xcb+cod.ycb > 12 {
-		return nil, fmt.Errorf("jpx: %d levels, code-blocks of 2^%d by 2^%d", cod.decompositionLevelsCount, cod.xcb, cod.ycb)
+		return fmt.Errorf("jpx: %d levels, code-blocks of 2^%d by 2^%d", cod.decompositionLevelsCount, cod.xcb, cod.ycb)
 	}
 	for r, pp := range cod.precinctsSizes {
 		if r > 0 && (pp.PPx == 0 || pp.PPy == 0) {
-			return nil, fmt.Errorf("jpx: precincts of one sample at level %d", r)
+			return fmt.Errorf("jpx: precincts of one sample at level %d", r)
 		}
 	}
-	if cod.bypass || cod.termEachPass || cod.vertStripe || cod.predictableTerm {
-		return nil, jpxErr
+	// Predictable termination (D.4.2) is how the coder ends a pass, so that
+	// damage can be told; the data reads the same (OpenJPEG only checks it).
+	if cod.bypass || cod.termEachPass || cod.vertStripe {
+		return jpxErr
 	}
-	return cod, nil
+	return nil
 }

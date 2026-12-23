@@ -77,18 +77,36 @@ func jpxInitializeTile(ctx *jpxContext, tileIndex int) {
 		comp.width = comp.tcx1 - comp.tcx0
 		comp.height = comp.tcy1 - comp.tcy0
 		tile.components[c] = comp
-		if c < len(tile.QCC) && tile.QCC[c] != nil {
-			comp.quant = tile.QCC[c]
-		} else {
-			comp.quant = tile.QCD
-		}
-		if c < len(tile.COC) && tile.COC[c] != nil {
-			comp.coding = tile.COC[c]
-		} else {
-			comp.coding = tile.COD
-		}
+		comp.quant = jpxStyle(c, tile.QCC, tile.QCD, ctx.QCC, ctx.QCD)
+		comp.coding = jpxStyle(c, tile.COC, tile.COD, ctx.COC, ctx.COD)
 	}
-	tile.codingStyleDefault = tile.COD
+	// What only a COD gives (markers, order, layers, the component
+	// transform) is read from here, never from a component's COC.
+	tile.codingStyleDefault = jpxFirst(tile.COD, ctx.COD)
+}
+
+// jpxStyle is what a component of a tile is coded or quantized with: the
+// tile's own value for it, else the tile's default, else the main header's
+// value for it, else its default (A.6). A main header's value for a
+// component used to stand before the tile's default.
+func jpxStyle[T any](c int, own []*T, tileDefault *T, main []*T, mainDefault *T) *T {
+	if c < len(own) && own[c] != nil {
+		return own[c]
+	}
+	if tileDefault != nil {
+		return tileDefault
+	}
+	if c < len(main) && main[c] != nil {
+		return main[c]
+	}
+	return mainDefault
+}
+
+func jpxFirst[T any](a, b *T) *T {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 type jpxBlocksDim struct{ PPx, PPy, xcb_, ycb_ int }
