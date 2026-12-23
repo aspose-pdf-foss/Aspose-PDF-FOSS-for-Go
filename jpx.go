@@ -13,9 +13,10 @@ import (
 // tier-2 packet parsing with tag trees, tier-1 EBCOT (sharing the MQ arithmetic
 // decoder with JBIG2, jbig2_mq.go), inverse 5/3 / 9/7 wavelet transforms and the
 // RCT/ICT colour transform. Epic pdf-go-8ju. Supported subset: any tile grid,
-// scalar quantization, standard (non-bypass) code-blocks, LRCP and RLCP
-// progressions (the other three are read as LRCP); not supported: arithmetic-coding bypass / per-pass termination / vertically
-// causal / predictable termination (these set jpxErr).
+// scalar quantization, standard (non-bypass) code-blocks, the five progression
+// orders; not supported: arithmetic-coding bypass / per-pass termination /
+// vertically causal / predictable termination (these set jpxErr), and COC,
+// POC, PPM, PPT and RGN, which are skipped.
 
 // --- parsed codestream structures (mirroring pdf.js context) ---
 

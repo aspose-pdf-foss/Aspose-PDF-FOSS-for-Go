@@ -84,11 +84,18 @@ func jpxCopyCoefficients(work *codecWork, coefficients []float32, levelWidth, le
 			for k := 0; k < blockWidth; k++ {
 				n := float64(magnitude[p])
 				if n != 0 {
-					n = (n + magnitudeCorrection) * delta
+					nb := int(bitsDecoded[p])
+					correction := magnitudeCorrection
+					if reversible && nb < mb {
+						// The bit-planes not sent leave an interval: its middle,
+						// as OpenJPEG and MuPDF take it, not its lower end
+						// (pdf-go-vvc3).
+						correction = 0.5
+					}
+					n = (n + correction) * delta
 					if sign[p] != 0 {
 						n = -n
 					}
-					nb := int(bitsDecoded[p])
 					var coeffPos int
 					if interleave {
 						coeffPos = levelOffset + (offset << 1)

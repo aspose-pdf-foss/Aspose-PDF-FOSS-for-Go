@@ -91,6 +91,67 @@ const (
 	jpxOnePixel = "" +
 		"/0//UQApAAAAAAADAAAAEgAAAAIAAAARAAAAEAAAABAAAAABAAAAEAABBwEB/1IADAAAAAEAAwQEAAH/XAANQEBISFBISFBISFD/kAAKAAAAAA" +
 		"ASAAH/k9+YCAf/2Q=="
+
+	// 21x13 from 3,2 in tiles of 16x16, three levels, precincts of 8x8 and
+	// code-blocks of 4x4, two layers, in the three orders that go by position.
+	jpxRPCL = "" +
+		"/0//UQAvAAAAAAAYAAAADwAAAAMAAAACAAAAEAAAABAAAAAAAAAAAAADBwEBBwEBBwEB/1IADwECAAIAAgAAAAERIjP/XAAKQEBISFBISFD/ZAAl" +
+		"AAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAJkAAH/k8+wCAgvwM+kEAi/9ADPpBAIb/QAgMfUBAalgM+0DAX8L4DH" +
+		"1AYFY2fOCAYk/UAgp4DPtAwLR7eAz7QMBaU/gM+0FA16e3KDyIAA6f2AYNxZo4DPtBgExMU6qn+AwDoMD5AQAwZ/gMAQw+oCgBCAAwdHC4DAOgwf" +
+		"OCgDoIADB7sKgMHzgoPnCQD4Qws/Bo3ZPw5gf4DD6gOPtBY/AFALXt8ONXeJqQ/KhQ1/gMHzg4+0Fh9oIAWjfw3Op4SCDBbytIDAOhQPkBQAhAIf" +
+		"Cy8Kk4IMTMHzgp+AJ+ACCkkMTSlfPoDH2gcPqBIfaBgK9osG6v9/BwifyIAQfv3gcfaCx+AMvzN/EEPPZ4YPaU0aQL+nBAM3x9oN9oHD7QYN15t6" +
+		"4n/rO38FmMqQQ3+REAbSx9oLH2gv3gYMMuZUTw5+SDJPAdGBgMD5AYAJZSeAwPkBgA5ZsoDB84UADlm3LX+AwPkBgBvvL4DB84WPtBIfaBgbLoDl" +
+		"qCDFSucbNp+Az8AifgDR+AMAIYumsV0NOZwhTKguM+AahpURBX+AwfOEABFovoSAx9oXH2gkfgCgHdV8G+y7yKma1VIUd76rE+nBudeAz8AqH1Ac" +
+		"fgCAH4NN6pWp1JRirxTZpRs9ln+Az8A2PtB4/AHAIDhpRaUrgmrGEF/8Vxm8G17QxT8X3pgyNbtvgM/AQn4BcfgDgCTDWzBvemF034KhjeNvGV8P" +
+		"cwgSEopA9hgHfw+crrWXI2+Az8BGPtCI/AHAIxT5CB14jKV/tBJobzHc3j8K+jFDQcsc8wSr5W1ErV//kAAKAAEAAAGwAAH/k4DPtAwCdV+Aw+cE" +
+		"CtuAw+cEAyPIgAvL/YBgJEangMfUCgf32Am/gMHyBACmzxOAx9oJPwBZ+YMAC/Bvfwt+Z/HtDWEuz10DgMHzg5+ANH4AoAw2jwtOXqsjbxBopvbb" +
+		"gMPqAo+0Fn5gwAkeCNgvBZQPmIAOtA2Ax9oLH2gsPtBABdTjNycHdOzHBAScnhCnBguoKsPqBftA4faCgAw0iby/BLkHAXhenpGnwBgLWf7D6gX6" +
+		"gKfmDAuBh2t/02cM7Ici/n+Ax9oXH2hEfgEAFC+aHB1qqfbmjJ8Mc5bTSLEn7AzGmRqmGKwPgMfaEz8AiPwBwBsw3rMKTfY4vxSnNogFwab4Dn2S" +
+		"CQn/f4DH2hU/ALj8AYAYT7UvqHcJRM1/C3zTUqWQ5n6DR38Lkm6UAX+Az8AuPtBY/AEAJMP0Hr3s0UBuiGwG8+BvfyC+yp+Az8A+fgFR+AMAID+C" +
+		"KXsJssehoslT5JJvDkjrDGd5qJghjxi3sRxpaIDH2h0/ALj8AgAPR6jDnch7ql5Qs+P/LAv2Vb/8EQYmUu1TDzRUKvjY0y//2Q=="
+
+	jpxPCRL = "" +
+		"/0//UQAvAAAAAAAYAAAADwAAAAMAAAACAAAAEAAAABAAAAAAAAAAAAADBwEBBwEBBwEB/1IADwEDAAIAAgAAAAERIjP/XAAKQEBISFBISFD/ZAAl" +
+		"AAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAJkAAH/k8+wCAgvwIDAOgwPkBADBn+AwPkBgAllJ8+kEAi/9ACAwBDD" +
+		"6gKAEIADB0cLgMD5AYAOWbLPpBAIb/QAgMA6DB84KAOggAMHuwqAwfOFAA5Zty1/gMfUBAalgMHzgoPnCQD4Qws/Bo3ZPw5gf4DA+QGAG+8vgM+0" +
+		"DAX8L4DD6gOPtBY/AFALXt8ONXeJqQ/KhQ1/gMHzhY+0Eh9oGBsugOWoIMVK5xs2n4DH1AYFY2eAwfODj7QWH2ggBaN/Dc6nhIIMFvK0gM/AIn4A" +
+		"0fgDACGLprFdDTmcIUyoLjPgGoaVEQV/zggGJP1AIKeAwDoUD5AUAIQCHwsvCoDB84QAEWi+hIDPtAwLR7eTggxMwfOCn4An4AIKSQxNKV8+gMfa" +
+		"Fx9oJH4AoB3VfBvsu8ipmtVSFHe+qxPpwbnXgM+0DAWlP4DH2gcPqBIfaBgK9osG6v9/BwifgM/AKh9QHH4AgB+DTeqVqdSUYq8U2aUbPZZ/gM+0" +
+		"FA16e3KDyIAQfv3gcfaCx+AMvzN/EEPPZ4YPaU0aQL+Az8A2PtB4/AHAIDhpRaUrgmrGEF/8Vxm8G17QxT8X3pgyNbtvyIAA6f2AYNxZo6cEAzfH" +
+		"2g32gcPtBg3Xm3rif+s7fwWYypBDf4DPwEJ+AXH4A4Akw1swb3phdN+CoY3jbxlfD3MIEhKKQPYYB38PnK61lyNvgM+0GATExTqqf5EQBtLH2gsf" +
+		"aC/eBgwy5lRPDn5IMk8B0YGAz8BGPtCI/AHAIxT5CB14jKV/tBJobzHc3j8K+jFDQcsc8wSr5W1ErV//kAAKAAEAAAGwAAH/k4DPtAwCdV+Ax9oJ" +
+		"PwBZ+YMAC/Bvfwt+Z/HtDWEuz10DgMfaFx9oRH4BABQvmhwdaqn25oyfDHOW00ixJ+wMxpkaphisD4DD5wQK24DB84OfgDR+AKAMNo8LTl6rI28Q" +
+		"aKb224DH2hM/AIj8AcAbMN6zCk32OL8UpzaIBcGm+A59kgkJ/3+Aw+cEAyOAw+oCj7QWfmDACR4I2C8FlA+YgA60DYDH2hU/ALj8AYAYT7UvqHcJ" +
+		"RM1/C3zTUqWQ5n6DR38Lkm6UAX/IgAvL/YBgJEangMfaCx9oLD7QQAXU4zcnB3TsxwQEnJ4QgM/ALj7QWPwBACTD9B697NFAbohsBvPgb38gvsqf" +
+		"gMfUCgf32Am/pwYLqCrD6gX7QOH2goAMNIm8vwS5BwF4Xp6RgM/APn4BUfgDACA/gil7CbLHoaLJU+SSbw5I6wxneaiYIY8Yt7EcaWiAwfIEAKbP" +
+		"E6fAGAtZ/sPqBfqAp+YMC4GHa3/TZwzshyL+f4DH2h0/ALj8AgAPR6jDnch7ql5Qs+P/LAv2Vb/8EQYmUu1TDzRUKvjY0y//2Q=="
+
+	jpxCPRL = "" +
+		"/0//UQAvAAAAAAAYAAAADwAAAAMAAAACAAAAEAAAABAAAAAAAAAAAAADBwEBBwEBBwEB/1IADwEEAAIAAgAAAAERIjP/XAAKQEBISFBISFD/ZAAl" +
+		"AAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAJkAAH/k8+wCAgvwIDAOgwPkBADBn+AwPkBgAllJ4DH1AQGpYDB84KD" +
+		"5wkA+EMLPwaN2T8OYH+AwPkBgBvvL84IBiT9QCCngMA6FA+QFACEAh8LLwqAwfOEABFovoSAz7QUDXp7coPIgBB+/eBx9oLH4Ay/M38QQ89nhg9p" +
+		"TRpAv4DPwDY+0Hj8AcAgOGlFpSuCasYQX/xXGbwbXtDFPxfemDI1u2/PpBAIv/QAgMAQw+oCgBCAAwdHC4DA+QGADlmygM+0DAX8L4DD6gOPtBY/" +
+		"AFALXt8ONXeJqQ/KhQ1/gMHzhY+0Eh9oGBsugOWoIMVK5xs2n4DPtAwLR7eTggxMwfOCn4An4AIKSQxNKV8+gMfaFx9oJH4AoB3VfBvsu8ipmtVS" +
+		"FHe+qxPpwbnXyIAA6f2AYNxZo6cEAzfH2g32gcPtBg3Xm3rif+s7fwWYypBDf4DPwEJ+AXH4A4Akw1swb3phdN+CoY3jbxlfD3MIEhKKQPYYB38P" +
+		"nK61lyNvz6QQCG/0AIDAOgwfOCgDoIADB7sKgMHzhQAOWbctf4DH1AYFY2eAwfODj7QWH2ggBaN/Dc6nhIIMFvK0gM/AIn4A0fgDACGLprFdDTmc" +
+		"IUyoLjPgGoaVEQV/gM+0DAWlP4DH2gcPqBIfaBgK9osG6v9/BwifgM/AKh9QHH4AgB+DTeqVqdSUYq8U2aUbPZZ/gM+0GATExTqqf5EQBtLH2gsf" +
+		"aC/eBgwy5lRPDn5IMk8B0YGAz8BGPtCI/AHAIxT5CB14jKV/tBJobzHc3j8K+jFDQcsc8wSr5W1ErV//kAAKAAEAAAGwAAH/k4DPtAwCdV+Ax9oJ" +
+		"PwBZ+YMAC/Bvfwt+Z/HtDWEuz10DgMfaFx9oRH4BABQvmhwdaqn25oyfDHOW00ixJ+wMxpkaphisD8iAC8v9gGAkRqeAx9oLH2gsPtBABdTjNycH" +
+		"dOzHBAScnhCAz8AuPtBY/AEAJMP0Hr3s0UBuiGwG8+BvfyC+yp+Aw+cECtuAwfODn4A0fgCgDDaPC05eqyNvEGim9tuAx9oTPwCI/AHAGzDeswpN" +
+		"9ji/FKc2iAXBpvgOfZIJCf9/gMfUCgf32Am/pwYLqCrD6gX7QOH2goAMNIm8vwS5BwF4Xp6RgM/APn4BUfgDACA/gil7CbLHoaLJU+SSbw5I6wxn" +
+		"eaiYIY8Yt7EcaWiAw+cEAyOAw+oCj7QWfmDACR4I2C8FlA+YgA60DYDH2hU/ALj8AYAYT7UvqHcJRM1/C3zTUqWQ5n6DR38Lkm6UAX+AwfIEAKbP" +
+		"E6fAGAtZ/sPqBfqAp+YMC4GHa3/TZwzshyL+f4DH2h0/ALj8AgAPR6jDnch7ql5Qs+P/LAv2Vb/8EQYmUu1TDzRUKvjY0y//2Q=="
+
+	// 19x13 gray, reversible, its lower bit-planes not sent; and the samples
+	// OpenJPEG 2.5.4 decodes it to.
+	jpxTruncated = "" +
+		"/0//UQApAAAAAAATAAAADQAAAAAAAAAAAAAAEwAAAA0AAAAAAAAAAAABBwEB/1IADAAAAAEAAgAAAAH/XAAKQEBISFBISFD/ZAAlAAFDcmVhdGVk" +
+		"IGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAAsAAH/k++HuDASC9V/o7JKFEJG5xFGLHgwH7RxXAAEH1PlgP/Z"
+
+	jpxTruncatedOpenJPEG = "" +
+		"AAAAECAsOERQWWJrdJzEvLS0tAAADh0sN0NOWmp7hY+sysvNzc0ADhwqOENOWWV8lJ+rvdDb5ubmEB0qN0ROWWRviKGnrs7uuoeHhyAsOERQWmVv" +
+		"epSusLLf/5ooKCggLz5NXGp5h5agq6+0m4NRHx8fIDJEVmh6jaCzraivtlgACBcXFyA1Sl90hJWmt8jZqHhCDSlGRkYgOFBogI+erbzj/6I6LSBL" +
+		"dnZ2IDhQaICWrcPawal4SEI8YISEhCA4UGiAnrza+J9HT1dYWXaTk5MgOFBogJ+/3v6VLT1NW2mFoaGhIDhQaIChwuP/jBQsRF96lbCwsA=="
 )
 
 // jpxSample is component c of the pixel x, y of every codestream above.
@@ -134,6 +195,10 @@ func TestJPXDecodesEveryTile(t *testing.T) {
 		{"one column at an odd place", jpxOneWide, 1, 5, 1, 0},
 		{"one row at an odd place", jpxOneHigh, 5, 1, 1, 0},
 		{"one pixel, its lower levels empty", jpxOnePixel, 1, 1, 1, 0},
+		// Read as LRCP, they came out as noise (pdf-go-vvc3).
+		{"RPCL, tiles, precincts and layers", jpxRPCL, 21, 13, 3, 0},
+		{"PCRL, the same", jpxPCRL, 21, 13, 3, 0},
+		{"CPRL, the same", jpxCPRL, 21, 13, 3, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			px, ncomp, w, h, err := jpxDecode(jpxStream(t, c.code))
@@ -524,5 +589,24 @@ func TestShortImageUnderALargerMask(t *testing.T) {
 		check(t, grownImage(t, dict, jpxStream(t, jpxOneTile), stencil), func(x, y int) color.Color {
 			return color.Gray{Y: jpxSample(x/2, y/2, 0)}
 		}, 0)
+	}
+}
+
+// A reversible coefficient whose lower bit-planes were not sent stands for the
+// middle of the interval they leave, as OpenJPEG and MuPDF read it; its lower
+// end made such an image differ by up to 70 levels (pdf-go-vvc3).
+func TestJPXTruncatedReversibleData(t *testing.T) {
+	px, ncomp, w, h, err := jpxDecode(jpxStream(t, jpxTruncated))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := jpxStream(t, jpxTruncatedOpenJPEG)
+	if ncomp != 1 || w != 19 || h != 13 || len(px) != len(want) {
+		t.Fatalf("%dx%d, %d components, %d samples", w, h, ncomp, len(px))
+	}
+	for i := range px {
+		if d := int(px[i]) - int(want[i]); d > 1 || d < -1 {
+			t.Fatalf("sample at %d,%d is %d, OpenJPEG's %d", i%w, i/w, px[i], want[i])
+		}
 	}
 }

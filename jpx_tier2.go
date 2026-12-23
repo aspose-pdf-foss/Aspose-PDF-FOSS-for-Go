@@ -6,8 +6,8 @@ import "math"
 
 // JPEG2000 tier-2: tile/resolution/subband/precinct/code-block geometry, the
 // packet iterators (all five progression orders), tag trees for code-block
-// inclusion and zero-bit-planes, and the packet-header parser. Faithful port of
-// pdf.js (jpx.js).
+// inclusion and zero-bit-planes, and the packet-header parser. A port of
+// pdf.js (jpx.js), but for the orders that go by position (jpxPositionPackets).
 
 type jpxResolution struct {
 	trx0, try0, trx1, try1 int
@@ -321,7 +321,9 @@ func newJPXPacketIterator(ctx *jpxContext) *jpxPacketIterator {
 			}
 			return nil
 		}
-	default: // RPCL/PCRL/CPRL and others: fall back to LRCP-like (covers prog 0)
+	case 2, 3, 4: // RPCL, PCRL, CPRL
+		it.next = jpxPositionPackets(ctx, prog, layers, maxLevels)
+	default: // no such order: read as LRCP
 		l, r, i, k := 0, 0, 0, 0
 		it.next = func() *jpxPacket {
 			for ; l < layers; l++ {
@@ -348,6 +350,143 @@ func newJPXPacketIterator(ctx *jpxContext) *jpxPacketIterator {
 		}
 	}
 	return it
+}
+
+// jpxPrecinctRef names a precinct of a tile: component, resolution, number.
+type jpxPrecinctRef struct{ c, r, k int }
+
+// jpxPositionPackets yields the packets of the tile in an order that goes by
+// position, RPCL (2), PCRL (3) or CPRL (4), as ISO/IEC 15444-1 B.12.1.3-5 and
+// OpenJPEG have it: positions on the reference grid of the tile, stepped by the
+// smallest precinct in that grid, each component and resolution taking the
+// precinct that starts there, and its layers in turn. They were read as LRCP (pdf-go-vvc3), which pdf.js does for
+// none of them but goes by precinct number for RPCL, wrong when precincts of
+// components or resolutions do not line up.
+func jpxPositionPackets(ctx *jpxContext, prog, layers, maxLevels int) func() *jpxPacket {
+	tile := ctx.currentTile
+	ncomp := ctx.SIZ.Csiz
+	tx0, ty0, tx1, ty1 := ctx.SIZ.tileArea(tile.index)
+	X0, Y0, X1, Y1 := int64(tx0), int64(ty0), int64(tx1), int64(ty1)
+	// log2 of a precinct's size in its resolution.
+	log2 := func(v int) int64 {
+		n := int64(0)
+		for v > 1 {
+			v >>= 1
+			n++
+		}
+		return n
+	}
+	// A shift past what a tile can span stands for a step no tile reaches.
+	shl := func(v, n int64) int64 {
+		if n > 40 {
+			n = 40
+		}
+		return v << uint(n)
+	}
+	// The step: the smallest precinct of any component and resolution, in the
+	// reference grid. A smaller one would give the same order, more slowly.
+	sx, sy := int64(math.MaxInt64), int64(math.MaxInt64)
+	for c := 0; c < ncomp; c++ {
+		comp := tile.components[c]
+		of := ctx.components[c]
+		nl := comp.coding.decompositionLevelsCount
+		for r := 0; r <= nl; r++ {
+			pp := comp.resolutions[r].precinct
+			sx = min(sx, shl(int64(of.XRsiz), log2(pp.precinctWidth)+int64(nl-r)))
+			sy = min(sy, shl(int64(of.YRsiz), log2(pp.precinctHeight)+int64(nl-r)))
+		}
+	}
+	seen := make([][][]bool, ncomp)
+	for c := range seen {
+		seen[c] = make([][]bool, len(tile.components[c].resolutions))
+	}
+	var order []jpxPrecinctRef
+	// at adds the precinct of component c and resolution r starting at x, y.
+	at := func(c, r int, x, y int64) {
+		ctx.work.need(1, 1)
+		comp := tile.components[c]
+		nl := comp.coding.decompositionLevelsCount
+		if r > nl {
+			return
+		}
+		res := comp.resolutions[r]
+		pp := res.precinct
+		if pp.numprecincts == 0 {
+			return
+		}
+		of := ctx.components[c]
+		level := int64(nl - r)
+		dx, dy := int64(of.XRsiz), int64(of.YRsiz)
+		pdx, pdy := log2(pp.precinctWidth), log2(pp.precinctHeight)
+		trx0, try0 := int64(res.trx0), int64(res.try0)
+		if !(y%shl(dy, pdy+level) == 0 || y == Y0 && shl(try0, level)%shl(1, pdy+level) != 0) {
+			return
+		}
+		if !(x%shl(dx, pdx+level) == 0 || x == X0 && shl(trx0, level)%shl(1, pdx+level) != 0) {
+			return
+		}
+		ceil := func(a, b int64) int64 { return (a + b - 1) / b }
+		prci := ceil(x, shl(dx, level))>>uint(pdx) - trx0>>uint(pdx)
+		prcj := ceil(y, shl(dy, level))>>uint(pdy) - try0>>uint(pdy)
+		k := prci + prcj*int64(pp.numprecinctswide)
+		if prci < 0 || prcj < 0 || prci >= int64(pp.numprecinctswide) || k >= int64(pp.numprecincts) {
+			return
+		}
+		if seen[c][r] == nil {
+			seen[c][r] = make([]bool, pp.numprecincts)
+		}
+		if seen[c][r][k] {
+			return
+		}
+		seen[c][r][k] = true
+		order = append(order, jpxPrecinctRef{c, r, int(k)})
+	}
+	// positions calls f at each position of the tile.
+	positions := func(f func(x, y int64)) {
+		for y := Y0; y < Y1; y += sy - y%sy {
+			for x := X0; x < X1; x += sx - x%sx {
+				f(x, y)
+			}
+		}
+	}
+	switch prog {
+	case 2: // RPCL
+		for r := 0; r <= maxLevels; r++ {
+			positions(func(x, y int64) {
+				for c := 0; c < ncomp; c++ {
+					at(c, r, x, y)
+				}
+			})
+		}
+	case 3: // PCRL
+		positions(func(x, y int64) {
+			for c := 0; c < ncomp; c++ {
+				for r := 0; r <= maxLevels; r++ {
+					at(c, r, x, y)
+				}
+			}
+		})
+	case 4: // CPRL
+		for c := 0; c < ncomp; c++ {
+			positions(func(x, y int64) {
+				for r := 0; r <= maxLevels; r++ {
+					at(c, r, x, y)
+				}
+			})
+		}
+	}
+	i, l := 0, 0
+	return func() *jpxPacket {
+		if i >= len(order) {
+			return nil
+		}
+		p := order[i]
+		packet := jpxCreatePacket(ctx.work, tile.components[p.c].resolutions[p.r], p.k, l)
+		if l++; l >= layers {
+			i, l = i+1, 0
+		}
+		return packet
+	}
 }
 
 func jpxParseTilePackets(ctx *jpxContext, data []byte, offset, dataLength int) int {
