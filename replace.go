@@ -223,7 +223,11 @@ func (p *Page) ReplaceText(old, replacement string, opts ...ReplaceOptions) (int
 		return 0, err
 	}
 	done := p.doc.recordRemovals()
-	n, err := applyReplaceToPage(p, re, replacement, adj, lay, newReplaceFonts(opts), replaceToSearchOptions(opts).Regex)
+	var n int
+	err = p.doc.recordPage(p, func() (err error) {
+		n, err = applyReplaceToPage(p, re, replacement, adj, lay, newReplaceFonts(opts), replaceToSearchOptions(opts).Regex)
+		return err
+	})
 	done(true, func() {
 		if n > 0 {
 			p.doc.sweepUnused()
@@ -259,7 +263,11 @@ func (d *Document) ReplaceText(old, replacement string, opts ...ReplaceOptions) 
 	}
 	for i := range d.pages {
 		p := &Page{doc: d, index: i}
-		n, err := applyReplaceToPage(p, re, replacement, adj, lay, fonts, replaceToSearchOptions(opts).Regex)
+		var n int
+		err := d.recordPage(p, func() (err error) {
+			n, err = applyReplaceToPage(p, re, replacement, adj, lay, fonts, replaceToSearchOptions(opts).Regex)
+			return err
+		})
 		total += n
 		if err != nil {
 			// As with ApplyRedactions: any EARLIER page that already

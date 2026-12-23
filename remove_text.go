@@ -57,7 +57,11 @@ func (d *Document) removeAllText(pages []*Page) error {
 	var failed error
 	done := d.recordRemovals()
 	for _, p := range pages {
-		ids, err := r.page(p)
+		var ids []int
+		err := d.recordPage(p, func() (err error) {
+			ids, err = r.page(p)
+			return err
+		})
 		if err != nil {
 			failed = fmt.Errorf("remove text: page %d: %w", p.Number(), err)
 			break // what the pages before it held goes all the same
