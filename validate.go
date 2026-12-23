@@ -4,6 +4,7 @@ package asposepdf
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strconv"
 )
@@ -372,6 +373,12 @@ type rawDocument struct {
 	// every parsed object except the one at encryptObjNum.
 	encState      *encryptState
 	encryptObjNum int
+	// invalidData is the first object that is no ciphertext under
+	// OpenOptions.StrictDecryption: it fails the open.
+	invalidData error
+	// hints are the offsets of the linearization hint streams, which are
+	// read as they are (hintStreams).
+	hints map[int64]bool
 	// eager is the budget streams are decoded within while the document
 	// is opened: budget.streams, or nothing for a reader of dictionaries.
 	eager *eagerBudget
@@ -460,10 +467,14 @@ func (d *rawDocument) getObject(num int) (*pdfObject, error) {
 			return nil, fmt.Errorf("entry %d is at object %d", num, at)
 		}
 		obj, err = parseIndirectObjectIn(d.data, entry.Offset, d.eager, d.lengthOf)
-		if err == nil && d.encState != nil && num != d.encryptObjNum {
+		if err == nil && d.encState != nil && num != d.encryptObjNum && !d.hints[entry.Offset] {
 			d.encState.eager = d.eager
 			if err := decryptObject(obj, d.encState); err != nil {
-				return nil, fmt.Errorf("decrypt object %d: %w", num, err)
+				err = fmt.Errorf("decrypt object %d: %w", num, err)
+				if d.invalidData == nil && errors.Is(err, ErrInvalidEncryptedData) {
+					d.invalidData = err
+				}
+				return nil, err
 			}
 		}
 	}
@@ -472,6 +483,13 @@ func (d *rawDocument) getObject(num int) (*pdfObject, error) {
 	}
 	d.cache[num] = obj
 	return obj, nil
+}
+
+// decryptWith sets up decryption of the objects read from here on: with
+// state, all but the encryption dictionary encNum and the hint streams of a
+// linearized file.
+func (d *rawDocument) decryptWith(state *encryptState, encNum int) {
+	d.encState, d.encryptObjNum, d.hints = state, encNum, hintStreams(d.data)
 }
 
 // objectNumberAt returns the number in the object header ("N G obj") at

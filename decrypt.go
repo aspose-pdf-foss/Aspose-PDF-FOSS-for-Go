@@ -23,6 +23,14 @@ var ErrEncrypted = errors.New("PDF is encrypted; use OpenWithPassword")
 // of the file. Mirrors Aspose.PDF for .NET's InvalidPasswordException.
 var ErrInvalidPassword = errors.New("invalid password")
 
+// ErrInvalidEncryptedData is returned by the Open functions given
+// OpenOptions.StrictDecryption when a string or stream of an encrypted file
+// is not ciphertext of its algorithm: text in the clear, an AES value of a
+// length that is no whole number of blocks after its IV, or one whose
+// padding is wrong. The error names the object. Without the option such
+// values are read as they are.
+var ErrInvalidEncryptedData = errors.New("encrypted PDF holds data that is not encrypted")
+
 // encryptionSetupError wraps a failure to set up decryption for a file whose
 // /Encrypt dictionary was read — a wrong password, an unsupported handler, a
 // tampered /Perms. openStreamCore treats it as final rather than retrying
@@ -240,23 +248,32 @@ func pdfStringBytes(v pdfValue) ([]byte, error) {
 // decryptObject mutates obj's value tree in place: every string, those of a
 // stream's dictionary included, and a stream's raw data are decrypted with
 // the key of the object, and the data is then decoded via the /Filter chain.
-// The /Encrypt dict itself is never decrypted by this function — callers must
-// skip it.
+// The /Encrypt dict the trailer names is skipped by callers; another
+// encryption dictionary, which a producer that encrypted the file again with
+// new settings may leave behind (13 of 388 encrypted files of the test
+// corpus), is not encrypted either (ISO 32000-1 §7.6.1) and is left as it is.
 func decryptObject(obj *pdfObject, state *encryptState) error {
 	st, isStream := obj.Value.(*pdfStream)
 	if isStream && streamExemptFromEncryption(st, state) {
+		return nil
+	}
+	if d, ok := obj.Value.(pdfDict); ok && isSecurityHandlerDict(d) {
 		return nil
 	}
 	c, err := state.cipherOf(obj.Num, obj.Gen)
 	if err != nil {
 		return err
 	}
+	c.strict = state.strict
 	if !isStream {
 		obj.Value = c.value(obj.Value, false)
-		return nil
+		return c.invalid
 	}
 	c.value(st.Dict, true)
 	c.stream(st)
+	if c.invalid != nil {
+		return c.invalid
+	}
 	// The decrypted data is decoded here, within the document's budget.
 	state.eager.decode(st)
 	return nil
@@ -269,9 +286,23 @@ func decryptObject(obj *pdfObject, state *encryptState) error {
 // strings left in the clear beside encrypted ones, the data of a signature or
 // the dates in the dictionary of a form, and values cut short. That the key is
 // right was verified with the password.
+//
+// Under strict (OpenOptions.StrictDecryption) every string and stream is
+// taken for ciphertext, and the first that cannot be one is recorded in
+// invalid; RC4 has no such value, so there it only means that a string is
+// never taken for text in the clear.
 type objectCipher struct {
-	key []byte
-	aes bool // AES in CBC mode with the IV in front, else RC4
+	key     []byte
+	aes     bool // AES in CBC mode with the IV in front, else RC4
+	strict  bool
+	invalid error // under strict, the first value that is no ciphertext
+}
+
+// fail records under strict that what is described is no ciphertext.
+func (c *objectCipher) fail(what string, n int) {
+	if c.invalid == nil {
+		c.invalid = fmt.Errorf("%s of %d bytes: %w", what, n, ErrInvalidEncryptedData)
+	}
 }
 
 func (s *encryptState) cipherOf(num, gen int) (objectCipher, error) {
@@ -291,7 +322,7 @@ func (s *encryptState) cipherOf(num, gen int) (objectCipher, error) {
 
 // value decrypts the strings of v, in place where v is a container. ofStream
 // is for the dictionary of a stream.
-func (c objectCipher) value(v pdfValue, ofStream bool) pdfValue {
+func (c *objectCipher) value(v pdfValue, ofStream bool) pdfValue {
 	switch val := v.(type) {
 	case string:
 		return c.text(val, ofStream)
@@ -322,13 +353,21 @@ const minPlainText = 12
 // In RC4 any bytes may be ciphertext. This library wrote the strings of stream
 // dictionaries in the clear up to v0.19.6, as others have, so there a string
 // that reads as text, and would not once decrypted, is taken for one of those.
-func (c objectCipher) text(s string, ofStream bool) string {
+func (c *objectCipher) text(s string, ofStream bool) string {
 	if !c.aes {
 		plain := string(rc4Decrypted([]byte(s), c.key))
-		if ofStream && len(s) >= minPlainText && readable(s) && !readable(plain) {
+		if !c.strict && ofStream && len(s) >= minPlainText && readable(s) && !readable(plain) {
 			return s
 		}
 		return plain
+	}
+	if c.strict {
+		text, ok := c.whole([]byte(s))
+		if !ok {
+			c.fail("a string", len(s))
+			return s
+		}
+		return string(text)
 	}
 	if len(s)%aes.BlockSize != 0 || readable(s) {
 		return s
@@ -360,7 +399,7 @@ func readable(s string) bool {
 
 // blocks decrypts the whole blocks of AES ciphertext, the padding included.
 // nil when there is nothing after the IV.
-func (c objectCipher) blocks(in []byte) []byte {
+func (c *objectCipher) blocks(in []byte) []byte {
 	n := len(in) / aes.BlockSize * aes.BlockSize
 	if n <= aes.BlockSize {
 		return nil
@@ -374,6 +413,22 @@ func (c objectCipher) blocks(in []byte) []byte {
 	return plain
 }
 
+// whole decrypts AES ciphertext that is whole: an IV, then blocks ending in
+// PKCS#7 padding, as ISO 32000-1 §7.6.2 has it. An empty value is one block
+// of padding after its IV; nothing at all, or an IV alone, as producers
+// write one (19 of 388 encrypted files of the test corpus), is taken for one
+// too, since it can carry nothing.
+func (c *objectCipher) whole(in []byte) ([]byte, bool) {
+	if len(in) == 0 || len(in) == aes.BlockSize {
+		return nil, true
+	}
+	if len(in)%aes.BlockSize != 0 {
+		return nil, false
+	}
+	text, err := stripPKCS7(c.blocks(in))
+	return text, err == nil
+}
+
 // stream decrypts a stream's data. The parser tries to decode at parse time;
 // on encrypted data this almost always fails (RC4 output is not a valid
 // zlib/ASCIIHex/ASCII85 stream) and the parser preserves raw bytes with
@@ -382,7 +437,7 @@ func (c objectCipher) blocks(in []byte) []byte {
 // bytes kept there are decrypted instead.
 //
 // Of AES data cut short the whole blocks are decrypted, as MuPDF does.
-func (c objectCipher) stream(s *pdfStream) {
+func (c *objectCipher) stream(s *pdfStream) {
 	src, ok := encryptedStreamBytes(s)
 	if !ok {
 		return
@@ -391,6 +446,12 @@ func (c objectCipher) stream(s *pdfStream) {
 	switch {
 	case !c.aes:
 		plain = rc4Decrypted(src, c.key)
+	case c.strict:
+		if data, ok := c.whole(src); ok {
+			plain = data
+		} else {
+			c.fail("a stream", len(src))
+		}
 	case len(src) >= aes.BlockSize:
 		plain = c.blocks(src)
 		if data, err := stripPKCS7(plain); err == nil {
