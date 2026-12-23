@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **JPEG 2000 images in the RPCL, PCRL and CPRL progression orders decode** (since 0.3.0). Only the LRCP and RLCP orders were read, and an image in one of the three others was read as LRCP: a picture of noise, or none. Packets are now taken in the order the standard gives for each, as OpenJPEG does; on 197 images written by OpenJPEG in all five orders, with tiles, precincts and quality layers, every sample agrees with OpenJPEG within 3 levels.
+
+- **A JPEG 2000 image coded with the reversible transform but not sent whole is decoded as OpenJPEG and MuPDF decode it** (since 0.3.0). Such an image is lossy: where the last bits of a value were not sent, the decoder took the lowest value they allow, not the middle one: such an image was darker in its detail, up to 71 levels off. Of the 3,086 JPEG 2000 images of our test corpus OpenJPEG reads in grey or RGB, 67 changed and now agree with it exactly; none moved away.
+
 - **An image whose soft mask is a JPEG or JPEG 2000 file is drawn and extracted with its transparency** (in every version). Such a mask was refused and the image drawn opaque: a picture cut out of its background showed as a rectangle, and extraction gave the image without its alpha. The mask is now decoded as the images are; its size is the file's, and `/Decode` applies to a JPEG, not to JPEG 2000, as the standard has it. Of the 140 documents of our test corpus with such masks, 67 render differently, and nearer to MuPDF on 60.
 
 - **An image with a soft mask of its own is drawn through that mask alone** (since 0.3.0). Drawn under a graphics state with a soft mask, it was drawn through both, as MuPDF and poppler do not: Illustrator writes a shadow with both, and the renderer drew it at half its strength.
