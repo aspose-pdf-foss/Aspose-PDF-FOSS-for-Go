@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Removing the tables of `TableList` in a loop removes each of them** (since 0.17.0). `TableList` returned the absorber's own list, which `Remove` and `Replace` shifted: a loop over it passed over every second table and removed the last one twice, without an error, and the tables passed over kept their text (5 tables on a page, 2 left). `TableList` now returns a copy, as `TextFragmentAbsorber.TextFragments` does, and `Remove` and `Replace` refuse a table the absorber no longer lists: removed or replaced already, found by an earlier `Visit` or by another absorber. Removing a table again took what `Replace` had drawn in its place.
+
 ## [0.20.3] — 2026-12-22
 
 A security release (GHSA-v53f-qf8p-f9r4). Crafted documents of a few kilobytes could hold `ValidatePDFA`, `ConvertToPDFA`, the imports (`ImportPage`, `ImportForm`, `PdfPageStamp`, `NUp`, `Booklet`) or `ApplyRedactions` for minutes, or make rendering and image decoding take more than a gigabyte of memory. `ApplyRedactions` kept the corners of a stroke with a round or bevel join inside a region, and a form field with a stray `/ByteRange` kept its `/Contents` unencrypted. Also two bugs from the same report and a renderer fix found on the way.

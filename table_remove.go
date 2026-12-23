@@ -2,7 +2,10 @@
 
 package asposepdf
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Removing or replacing a table TableAbsorber found (pdf-go-6jxp), mirroring
 // Aspose.PDF for .NET's TableAbsorber.Remove(AbsorbedTable) and
@@ -17,10 +20,13 @@ import "fmt"
 // absorber's list. What the page draws within the table's rectangle goes,
 // with the border on its edges; what lies past the border stays. The text marked content and the structure tree carry for
 // it (/ActualText, /Alt, /E, and /T of an element) goes with it, as after
-// ApplyRedactions.
+// ApplyRedactions. It returns an error when t is not in the absorber's
+// list: removed or replaced already, found by an earlier Visit or by
+// another absorber. Removing it again would take what the page draws in
+// its place since.
 func (ta *TableAbsorber) Remove(t *AbsorbedTable) error {
-	if t == nil || t.page == nil {
-		return fmt.Errorf("remove table: not a table this absorber found")
+	if !ta.lists(t) {
+		return fmt.Errorf("remove table: not a table this absorber lists")
 	}
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := t.page.doc.ApplyTextChanges(); err != nil {
@@ -35,10 +41,11 @@ func (ta *TableAbsorber) Remove(t *AbsorbedTable) error {
 
 // Replace removes the table and draws table in its place, its top-left
 // corner where the old table's was. The new table runs to the page's
-// right and bottom edge at most, and continues on new pages if longer.
+// right and bottom edge at most, and continues on new pages if longer. Like
+// Remove, it returns an error when t is not in the absorber's list.
 func (ta *TableAbsorber) Replace(page *Page, t *AbsorbedTable, table *Table) error {
-	if t == nil || t.page == nil {
-		return fmt.Errorf("replace table: not a table this absorber found")
+	if !ta.lists(t) {
+		return fmt.Errorf("replace table: not a table this absorber lists")
 	}
 	// Pending text edits are drawn first: this rewrites page content.
 	if err := t.page.doc.ApplyTextChanges(); err != nil {
@@ -102,11 +109,15 @@ func removeTableContent(t *AbsorbedTable) error {
 	return nil
 }
 
+// lists reports whether t is in the absorber's list.
+func (ta *TableAbsorber) lists(t *AbsorbedTable) bool {
+	return t != nil && t.page != nil && slices.Contains(ta.tables, t)
+}
+
+// forget takes t out of the list. TableList hands out copies, so no list
+// a caller holds shifts (pdf-go-13aw).
 func (ta *TableAbsorber) forget(t *AbsorbedTable) {
-	for i, x := range ta.tables {
-		if x == t {
-			ta.tables = append(ta.tables[:i], ta.tables[i+1:]...)
-			return
-		}
+	if i := slices.Index(ta.tables, t); i >= 0 {
+		ta.tables = slices.Delete(ta.tables, i, i+1)
 	}
 }
