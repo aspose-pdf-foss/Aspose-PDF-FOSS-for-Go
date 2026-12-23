@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A JBIG2 image is drawn in the colours of its palette and through its `/Mask`** (since 0.3.0). Such an image was always drawn black and white, and a mask given in `/Mask` was not applied: a line of text whose shape the mask gives was drawn as a solid black bar, and one page of our test corpus came out all black. It now goes the way of any image: `/Decode`, an `/Indexed` palette, `/Mask` as a stencil or a colour key, and `/SMask`. Extraction gives the same image.
+
 - **JPEG 2000 images of fewer than 8 bits a sample are drawn** (since 0.3.0). Such an image came out a flat grey whatever it showed. Its samples are now taken as the share of the colour range they stand for, as for any image of fewer bits: the white of a 4-bit image is 255, not 240 as in MuPDF. 5 images of our test corpus, text set in 4 bits, show again.
 
 - **JPEG 2000 images coded with predictable termination decode** (since 0.3.0). The option says how the coder ends its passes, not what a decoder reads, and such an image was refused: 7 images of our test corpus were left out of their pages. They now agree with OpenJPEG exactly.
