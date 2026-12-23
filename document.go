@@ -189,17 +189,44 @@ type Document struct {
 // are restricted) is opened and decrypted, as a viewer would; Permissions
 // reports what it allows, and a Save keeps the encryption. ErrEncrypted is
 // returned when a password is needed. It decrypts as leniently as
-// OpenWithPassword does.
+// OpenWithPassword does, unless OpenOptions.StrictDecryption is set.
 //
 // Example:
 //
 //	doc, err := asposepdf.Open("input.pdf")
-func Open(path string) (*Document, error) {
+func Open(path string, opts ...OpenOptions) (*Document, error) {
 	data, err := readFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("open PDF: %w", err)
 	}
-	return withSourceName(path)(OpenStream(bytes.NewReader(data)))
+	return withSourceName(path)(OpenStream(bytes.NewReader(data), opts...))
+}
+
+// OpenOptions are what the Open functions take besides the file and what
+// unlocks it.
+type OpenOptions struct {
+	// StrictDecryption opens an encrypted file only when every string and
+	// stream it encrypts is ciphertext of its algorithm, as ISO 32000-1
+	// §7.6.2 has it; the call returns ErrInvalidEncryptedData otherwise.
+	// By default decryption is lenient (see OpenWithPassword), and a file can
+	// so carry text in the clear among encrypted values unnoticed. For AES,
+	// strict takes no value that is printable text, or no whole number of
+	// blocks after its IV, or wrongly padded; for RC4, where any bytes are
+	// ciphertext, it decrypts every string, so a string this library wrote
+	// in the clear into a stream dictionary up to v0.19.6 reads as noise.
+	// Exempt as the standard has them: signature /Contents, cross-reference
+	// streams, and /Metadata under /EncryptMetadata false. A file opened so
+	// and saved again is written whole and opens strictly. No effect on a
+	// file that is not encrypted.
+	StrictDecryption bool
+}
+
+// openOptions merges the options of a call; the last given wins.
+func openOptions(opts []OpenOptions) OpenOptions {
+	if len(opts) == 0 {
+		return OpenOptions{}
+	}
+	return opts[len(opts)-1]
 }
 
 // withSourceName records the file a document was opened from.
@@ -219,8 +246,8 @@ func withSourceName(path string) func(*Document, error) (*Document, error) {
 // Example:
 //
 //	doc, err := asposepdf.OpenStream(file)
-func OpenStream(r io.Reader) (*Document, error) {
-	return openStreamCore(r, nil)
+func OpenStream(r io.Reader, opts ...OpenOptions) (*Document, error) {
+	return openStreamCore(r, nil, openOptions(opts))
 }
 
 // OpenWithPassword opens a password-protected PDF file. Use Open for
@@ -244,16 +271,17 @@ func OpenStream(r io.Reader) (*Document, error) {
 // padding is wrong or that is cut short as far as it decrypts. A file can so
 // carry text in the clear among its encrypted strings, and nothing tells
 // which; PDF encryption does not guard the integrity of a file in any case.
+// OpenOptions.StrictDecryption refuses such a file instead.
 //
 // Example:
 //
 //	doc, err := asposepdf.OpenWithPassword("locked.pdf", "secret")
-func OpenWithPassword(path, password string) (*Document, error) {
+func OpenWithPassword(path, password string, opts ...OpenOptions) (*Document, error) {
 	data, err := readFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("open PDF: %w", err)
 	}
-	return withSourceName(path)(OpenStreamWithPassword(bytes.NewReader(data), password))
+	return withSourceName(path)(OpenStreamWithPassword(bytes.NewReader(data), password, opts...))
 }
 
 // OpenStreamWithPassword reads a password-protected PDF from r. Plain
@@ -262,8 +290,8 @@ func OpenWithPassword(path, password string) (*Document, error) {
 // up front whether the input is encrypted.
 //
 // See OpenWithPassword for the edit-in-place preservation semantics.
-func OpenStreamWithPassword(r io.Reader, password string) (*Document, error) {
-	return openStreamCore(r, &openCredentials{password: &password})
+func OpenStreamWithPassword(r io.Reader, password string, opts ...OpenOptions) (*Document, error) {
+	return openStreamCore(r, &openCredentials{password: &password}, openOptions(opts))
 }
 
 // OpenWithCertificate opens a PDF encrypted for certificate recipients
@@ -276,18 +304,18 @@ func OpenStreamWithPassword(r io.Reader, password string) (*Document, error) {
 // Example:
 //
 //	doc, err := asposepdf.OpenWithCertificate("secret.pdf", cert, key)
-func OpenWithCertificate(path string, cert *x509.Certificate, key crypto.Decrypter) (*Document, error) {
+func OpenWithCertificate(path string, cert *x509.Certificate, key crypto.Decrypter, opts ...OpenOptions) (*Document, error) {
 	data, err := readFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("open PDF: %w", err)
 	}
-	return withSourceName(path)(OpenStreamWithCertificate(bytes.NewReader(data), cert, key))
+	return withSourceName(path)(OpenStreamWithCertificate(bytes.NewReader(data), cert, key, opts...))
 }
 
 // OpenStreamWithCertificate reads a certificate-encrypted PDF from r.
 // See OpenWithCertificate.
-func OpenStreamWithCertificate(r io.Reader, cert *x509.Certificate, key crypto.Decrypter) (*Document, error) {
-	return openStreamCore(r, &openCredentials{cert: cert, key: key})
+func OpenStreamWithCertificate(r io.Reader, cert *x509.Certificate, key crypto.Decrypter, opts ...OpenOptions) (*Document, error) {
+	return openStreamCore(r, &openCredentials{cert: cert, key: key}, openOptions(opts))
 }
 
 // openCredentials carries whatever the caller supplied to unlock an
@@ -301,7 +329,7 @@ type openCredentials struct {
 
 // openStreamCore is the shared implementation. cred == nil means "no
 // credentials supplied"; an encrypted file then returns ErrEncrypted.
-func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
+func openStreamCore(r io.Reader, cred *openCredentials, opts OpenOptions) (*Document, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, fmt.Errorf("read PDF: %w", err)
@@ -344,7 +372,7 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 		if primaryTrailer == nil {
 			primaryTrailer = trailer
 		}
-		doc, err = buildWithEmptyUserPassword(data, xref, trailer, cred, budget)
+		doc, err = buildWithEmptyUserPassword(data, xref, trailer, cred, opts, budget)
 		if err == nil {
 			doc.source = data
 			doc.ownStreams(len(data))
@@ -399,7 +427,7 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 			}
 		}
 	}
-	doc, derr := buildWithEmptyUserPassword(data, xref, trailer, cred, budget)
+	doc, derr := buildWithEmptyUserPassword(data, xref, trailer, cred, opts, budget)
 	if fromTable != nil && (derr != nil || len(doc.pages) < len(fromTable.pages)) {
 		return fromTable, nil
 	}
@@ -431,14 +459,15 @@ func openStreamCore(r io.Reader, cred *openCredentials) (*Document, error) {
 // may be done with it but needs no password to open, and every viewer opens
 // it without asking. ErrEncrypted stays the answer when a password is
 // actually needed, or the file is encrypted for certificate recipients.
-func buildWithEmptyUserPassword(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials, budget *openBudget) (*Document, error) {
-	doc, err := buildFromXRef(data, xref, trailer, cred, budget)
+func buildWithEmptyUserPassword(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials, opts OpenOptions, budget *openBudget) (*Document, error) {
+	doc, err := buildFromXRef(data, xref, trailer, cred, opts, budget)
 	if cred != nil || !errors.Is(err, ErrEncrypted) {
 		return doc, err
 	}
 	empty := ""
-	if doc, err := buildFromXRef(data, xref, trailer, &openCredentials{password: &empty}, budget); err == nil {
-		return doc, nil
+	doc, err = buildFromXRef(data, xref, trailer, &openCredentials{password: &empty}, opts, budget)
+	if err == nil || errors.Is(err, ErrInvalidEncryptedData) {
+		return doc, err
 	}
 	return nil, ErrEncrypted
 }
@@ -455,7 +484,7 @@ func coalesceErr(first, second error) error {
 // cross-reference table and trailer. Returns ErrEncrypted (unwrapped) when
 // the file is encrypted and no password was supplied. Streams are decoded
 // within budget.
-func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials, budget *openBudget) (*Document, error) {
+func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCredentials, opts OpenOptions, budget *openBudget) (*Document, error) {
 	raw := newRawDocumentBudget(data, xref, trailer, budget)
 
 	// pendingEncrypt is set when the file was opened with a password so
@@ -485,8 +514,8 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 		if err != nil {
 			return nil, &encryptionSetupError{err: err}
 		}
-		raw.encState = state
-		raw.encryptObjNum = encRef.Num
+		state.strict = opts.StrictDecryption
+		raw.decryptWith(state, encRef.Num)
 		// Capture the parsed encryptState verbatim so re-Save can reuse the
 		// original /O, /U, /P, and /ID bytes without re-deriving from a single
 		// password.  Both original passwords (user and owner) continue to work
@@ -510,6 +539,10 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 	objects, err := parseAllObjectsFrom(raw)
 	if err != nil {
 		return nil, err
+	}
+	if raw.invalidData != nil {
+		// Final: a rebuilt cross-reference table reads the same objects.
+		return nil, &encryptionSetupError{err: raw.invalidData}
 	}
 
 	resolveIndirectStreamFilters(objects, raw.eager)

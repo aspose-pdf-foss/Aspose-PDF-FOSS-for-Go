@@ -58,7 +58,7 @@ func TestDecryptStreamInPlaceASCII85(t *testing.T) {
 
 	// Step 4: decrypt RC4, then ASCII85-decode (as decryptObject does after
 	// objectCipher.stream, within the document's budget).
-	objectCipher{key: perObjectKey}.stream(streamObj)
+	(&objectCipher{key: perObjectKey}).stream(streamObj)
 	(*eagerBudget)(nil).decode(streamObj)
 
 	if !streamObj.Decoded {

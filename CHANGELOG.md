@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`OpenOptions{StrictDecryption: true}` opens an encrypted file only when everything it encrypts is ciphertext.** Decryption is lenient, to read files that producers, and this library up to 0.19.6, wrote with some strings in the clear: text among AES strings, AES data cut short or wrongly padded, and readable RC4 strings of stream dictionaries are read as they are. A file can so carry text in the clear among its encrypted values unnoticed. With the option every AES value must be whole and padded, and every RC4 string is decrypted; the open fails with `ErrInvalidEncryptedData` otherwise, naming the object. What the standard leaves unencrypted stays so, and an empty value written as nothing or as an IV alone is taken, as producers write it. All six Open functions take the option as a last argument. Of the 388 encrypted files of our test corpus that open without a password, 379 open strictly; the other 9 hold values in the clear. Every one of them saved again by this library opens strictly.
+
 ### Fixed
+
+- **An encryption dictionary a file no longer uses, and the hint streams of a linearized file, are read as they are** (in every version). A producer that encrypts a file again may leave the old encryption dictionary in it, and the hint streams of a linearized file are written in the clear; both were decrypted as other objects, into noise. Neither holds content, so nothing read changes.
 
 - **`Sanitize` with `RemoveMetadata` takes what the file says of itself out of a JPEG written in a content stream too** (since 0.20.0). Such an image (`BI … ID … EI`, an inline image) kept its Exif, XMP, IPTC, comments and thumbnails: only image objects were cleaned. The content streams of pages, forms, tiling patterns, Type3 glyphs and annotation appearances are now read, and one holding such an image is written again without them, the pixels as they were. Where the cleaned file has bytes a reader would take for the end of the image, the image is written in hex.
 

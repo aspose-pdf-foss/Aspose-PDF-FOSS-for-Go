@@ -254,6 +254,9 @@ type encryptState struct {
 	// envelopes written to (or read from) /Recipients (pubsec.go).
 	pubSec     bool
 	recipients [][]byte
+	// strict is OpenOptions.StrictDecryption of the call that opened the
+	// file: a value that is no ciphertext fails the open (objectCipher).
+	strict bool
 }
 
 // newEncryptState derives all encryption parameters from cfg.

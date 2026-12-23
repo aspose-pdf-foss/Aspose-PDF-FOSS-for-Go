@@ -8,7 +8,10 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -260,5 +263,38 @@ func TestPubSecDefaultAlgorithm(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("/AESV2")) || bytes.Contains(buf.Bytes(), []byte("/AESV3")) {
 		t.Error("default certificate encryption is not AES-128 (/AESV2)")
+	}
+}
+
+// A certificate-encrypted file opens strictly, and with its title in the
+// clear only without the option.
+func TestPubSecOpensStrictly(t *testing.T) {
+	key, cert := newRecipientKey(t, "Alice")
+	doc := pdf.NewDocument(400, 200)
+	doc.SetInfo(pdf.DocumentInfo{Title: "A title of thirty-one letters.."})
+	doc.SetEncryption(pdf.EncryptionOptions{Recipients: []pdf.Recipient{{Certificate: cert}}, Algorithm: pdf.EncryptionAlgAES256})
+	var buf bytes.Buffer
+	if _, err := doc.WriteTo(&buf); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	strict := pdf.OpenOptions{StrictDecryption: true}
+	if _, err := pdf.OpenStreamWithCertificate(bytes.NewReader(data), cert, key, strict); err != nil {
+		t.Fatalf("strictly: %v", err)
+	}
+	m := regexp.MustCompile(`/Title ?<([0-9a-fA-F]+)>`).FindSubmatchIndex(data)
+	if m == nil {
+		t.Fatal("no encrypted title in the file")
+	}
+	copy(data[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2])+")")
+	if _, err := pdf.OpenStreamWithCertificate(bytes.NewReader(data), cert, key); err != nil {
+		t.Errorf("the title in the clear, without the option: %v", err)
+	}
+	path := t.TempDir() + "/clear.pdf"
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pdf.OpenWithCertificate(path, cert, key, strict); !errors.Is(err, pdf.ErrInvalidEncryptedData) {
+		t.Errorf("the title in the clear: %v, want ErrInvalidEncryptedData", err)
 	}
 }

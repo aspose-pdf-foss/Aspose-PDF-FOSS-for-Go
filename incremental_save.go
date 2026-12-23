@@ -73,8 +73,7 @@ func (d *Document) reparseSource() (*originalFile, error) {
 	}
 	raw := newRawDocumentBudget(d.source, xref, trailer, budget)
 	if d.encryptObjNum > 0 {
-		raw.encState = d.preserved
-		raw.encryptObjNum = d.encryptObjNum
+		raw.decryptWith(d.preserved, d.encryptObjNum)
 	}
 	objects, err := parseAllObjectsFrom(raw)
 	if err != nil {
