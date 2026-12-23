@@ -5,6 +5,8 @@ package asposepdf
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
+	"maps"
 	"slices"
 )
 
@@ -22,6 +24,163 @@ func (d *Document) removeImageFileMetadata() {
 			stripImageFile(st)
 		}
 	}
+}
+
+// removeInlineImageMetadata does the same for the JPEG images written in
+// content streams (BI … ID … EI): those of pages, forms (annotation
+// appearances among them), tiling cells and Type3 glyphs (pdf-go-4q9i). A
+// stream with such an image that loses something is written again; a page
+// whose content that is can no longer have its text edited by position.
+func (d *Document) removeInlineImageMetadata() {
+	changed := map[*pdfStream]bool{}
+	for _, st := range d.contentStreamObjects() {
+		data := decodedStreamData(st)
+		if !bytes.Contains(data, []byte("ID")) || !bytes.Contains(data, []byte("DCT")) {
+			continue // no JPEG written in it: most are not read at all
+		}
+		ops, err := parseContentStream(data)
+		if err != nil {
+			continue
+		}
+		found := false
+		for i := range ops {
+			if ops[i].Operator == "BI" && stripInlineImage(&ops[i]) {
+				found = true
+			}
+		}
+		if !found {
+			continue
+		}
+		st.Data = serializeContentOps(ops)
+		st.Decoded = true
+		delete(st.Dict, "/Filter")
+		delete(st.Dict, "/DecodeParms")
+		st.memo.Store(nil)
+		changed[st] = true
+	}
+	for _, p := range d.Pages() {
+		if slices.ContainsFunc(d.pageContentObjects(p), func(st *pdfStream) bool { return changed[st] }) {
+			p.bumpContentGen()
+		}
+	}
+}
+
+// contentStreamObjects lists the content streams of the document once each:
+// the contents of its pages, their annotations' appearances, the forms and
+// tiling cells, and the glyph procedures of Type3 fonts.
+func (d *Document) contentStreamObjects() []*pdfStream {
+	seen := map[*pdfStream]bool{}
+	var out []*pdfStream
+	add := func(st *pdfStream) {
+		if st != nil && !seen[st] {
+			seen[st] = true
+			out = append(out, st)
+		}
+	}
+	for _, p := range d.Pages() {
+		for _, st := range d.pageContentObjects(p) {
+			add(st)
+		}
+		annots, _ := resolveRefToArray(d.objects, p.pageDict()["/Annots"])
+		for _, a := range annots {
+			annot, _ := resolveRefToDict(d.objects, a)
+			ap, _ := resolveRefToDict(d.objects, annot["/AP"])
+			for _, key := range []string{"/N", "/R", "/D"} {
+				switch v := resolveRef(d.objects, ap[key]).(type) {
+				case *pdfStream:
+					add(v)
+				case pdfDict: // one appearance for each state
+					for _, s := range v {
+						st, _ := resolveRef(d.objects, s).(*pdfStream)
+						add(st)
+					}
+				}
+			}
+		}
+	}
+	for _, num := range slices.Sorted(maps.Keys(d.objects)) {
+		switch v := d.objects[num].Value.(type) {
+		case *pdfStream:
+			if dictGetName(v.Dict, "/Subtype") == "/Form" || resolveRef(d.objects, v.Dict["/PatternType"]) == 1 {
+				add(v)
+			}
+		case pdfDict:
+			if dictGetName(v, "/Subtype") != "/Type3" {
+				continue
+			}
+			procs, _ := resolveRefToDict(d.objects, v["/CharProcs"])
+			for _, name := range slices.Sorted(maps.Keys(procs)) {
+				st, _ := resolveRef(d.objects, procs[name]).(*pdfStream)
+				add(st)
+			}
+		}
+	}
+	return out
+}
+
+// pageContentObjects lists the streams of a page's /Contents.
+func (d *Document) pageContentObjects(p *Page) []*pdfStream {
+	v := resolveRef(d.objects, p.pageDict()["/Contents"])
+	list, ok := v.(pdfArray)
+	if !ok {
+		list = pdfArray{v}
+	}
+	var out []*pdfStream
+	for _, e := range list {
+		if st, ok := resolveRef(d.objects, e).(*pdfStream); ok {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// stripInlineImage does what stripImageFile does for an image written in a
+// content stream, and reports whether it took anything out. Its end is found
+// by the EI after its data, so data that has what reads as one inside it, as
+// a file packed again may, is written in hex.
+func stripInlineImage(op *contentOp) bool {
+	dict, ok := at(*op, 0).(pdfDict)
+	data, isData := at(*op, 1).(string)
+	if !ok || !isData {
+		return false
+	}
+	st := &pdfStream{Dict: maps.Clone(dict), Data: []byte(data)}
+	stripImageFile(st)
+	if string(st.Data) == data {
+		return false
+	}
+	out := string(st.Data)
+	if inlineEndInside(st.Data) {
+		out = hex.EncodeToString(st.Data) + ">"
+		chain := filterChain(st.Dict)
+		filters, parms := pdfArray{pdfName("/ASCIIHexDecode")}, pdfArray{pdfNull{}}
+		for i, p := range toParamsList(st.Dict["/DecodeParms"], len(chain)) {
+			filters = append(filters, pdfName(chain[i]))
+			if p == nil {
+				parms = append(parms, pdfNull{})
+			} else {
+				parms = append(parms, p)
+			}
+		}
+		st.Dict["/Filter"] = filters
+		if _, ok := st.Dict["/DecodeParms"]; ok {
+			st.Dict["/DecodeParms"] = parms
+		}
+	}
+	op.Operands = []pdfValue{st.Dict, out}
+	return true
+}
+
+// inlineEndInside reports whether data has what a reader may take for the
+// end of an inline image: EI after white space or '>', before a delimiter.
+func inlineEndInside(data []byte) bool {
+	for i := 0; i+2 < len(data); i++ {
+		if (isWhitespace(data[i]) || data[i] == '>') && data[i+1] == 'E' && data[i+2] == 'I' &&
+			(i+3 == len(data) || isDelimiter(data[i+3])) {
+			return true
+		}
+	}
+	return false
 }
 
 // stripImageFile does that for one stream. An image file may be packed once

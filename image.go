@@ -456,8 +456,12 @@ func extractInlineImageData(img *Image, dict pdfDict, rawData []byte) (*Image, e
 	filter := primaryFilter(dict)
 	data := rawData
 
-	if filter == "/DCTDecode" {
-		img.Data = data
+	if inlineIsJPEG(dict) {
+		file, _, err := unwrapImageFile(&pdfStream{Dict: dict, Data: rawData}, filterChain(dict))
+		if err != nil {
+			return nil, err
+		}
+		img.Data = file
 		img.Format = ImageFormatJPEG
 		return img, nil
 	}
@@ -490,6 +494,19 @@ func extractInlineImageData(img *Image, dict pdfDict, rawData []byte) (*Image, e
 	}
 	img.Format = ImageFormatPNG
 	return img, nil
+}
+
+// inlineIsJPEG reports whether an inline image is a JPEG file: its last
+// filter is DCTDecode, after none or others that pack the file, as ASCII
+// (/AHx, /A85) or Flate does. Only the first filter was looked at, and such
+// an image was read as samples and not drawn (pdf-go-n4wo).
+func inlineIsJPEG(dict pdfDict) bool {
+	chain := filterChain(dict)
+	if len(chain) == 0 {
+		return false
+	}
+	last := chain[len(chain)-1]
+	return last == "/DCTDecode" || last == "/DCT"
 }
 
 // decodeFullyInverted reports whether a /Decode array inverts every component
@@ -1212,10 +1229,9 @@ func inlineImageInfo(dictVal, dataVal pdfValue, ctm [6]float64) (ImageInfo, bool
 	}
 
 	cs := resolveColorSpaceInline(dict)
-	filter := primaryFilter(dict)
 
 	format := ImageFormatPNG
-	if filter == "/DCTDecode" {
+	if inlineIsJPEG(dict) {
 		format = ImageFormatJPEG
 	}
 
