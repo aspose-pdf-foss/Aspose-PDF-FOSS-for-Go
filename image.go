@@ -765,12 +765,16 @@ func iccBasedComponents(objects map[int]*pdfObject, d pdfDict) int {
 // decodeSoftMaskData decodes an /SMask image XObject into 8-bit alpha samples
 // at the mask's own resolution. Beyond plain Flate-coded 8-bpc masks it
 // handles JBIG2-coded bilevel masks (common in MRC scans, where the text mask
-// arrives as a high-res JBIG2 /SMask), sub-8-bpc sample expansion with
-// byte-aligned rows, and /Decode [1 0] inversion.
+// arrives as a high-res JBIG2 /SMask), JPEG and JPEG 2000 masks
+// (softMaskFromFile), sub-8-bpc sample expansion with byte-aligned rows, and
+// /Decode [1 0] inversion.
 func decodeSoftMaskData(objects map[int]*pdfObject, smaskVal pdfValue) (alpha []byte, w, h int, ok bool) {
 	stream, isStream := resolveRef(objects, smaskVal).(*pdfStream)
 	if !isStream {
 		return nil, 0, 0, false
+	}
+	if alpha, w, h, isFile := softMaskFromFile(stream); isFile {
+		return alpha, w, h, alpha != nil
 	}
 	w = int(operandFloat(resolveRef(objects, stream.Dict["/Width"])))
 	h = int(operandFloat(resolveRef(objects, stream.Dict["/Height"])))
@@ -806,11 +810,62 @@ func decodeSoftMaskData(objects map[int]*pdfObject, smaskVal pdfValue) (alpha []
 	if alpha == nil {
 		return nil, 0, 0, false
 	}
-	// /Decode [1 0] inverts the alpha ramp.
-	if dec, okk := stream.Dict["/Decode"].(pdfArray); okk && len(dec) >= 2 && operandFloat(dec[0]) > operandFloat(dec[1]) {
+	return invertForDecode(stream.Dict, alpha), w, h, true
+}
+
+// invertForDecode inverts the alpha ramp, in place, for /Decode [1 0].
+func invertForDecode(d pdfDict, alpha []byte) []byte {
+	if dec, ok := d["/Decode"].(pdfArray); ok && len(dec) >= 2 && operandFloat(dec[0]) > operandFloat(dec[1]) {
 		for i := range alpha {
 			alpha[i] = 255 - alpha[i]
 		}
+	}
+	return alpha
+}
+
+// softMaskFromFile decodes a soft mask whose last filter is /DCTDecode or
+// /JPXDecode, as the images are decoded (pdf-go-uwfp: such a mask was
+// refused, and the image drawn opaque): the filters before it undone, the
+// size the file's own, the first component of each pixel taken (a mask is
+// DeviceGray), /Decode [1 0] applied to a JPEG (ISO 32000-1 §8.9.5: it is
+// ignored for /JPXDecode). isFile is false for any other mask; alpha is nil
+// when the file cannot be decoded.
+func softMaskFromFile(stream *pdfStream) (alpha []byte, w, h int, isFile bool) {
+	chain := filterChain(stream.Dict)
+	if len(chain) == 0 {
+		return nil, 0, 0, false
+	}
+	var jpx bool
+	switch chain[len(chain)-1] {
+	case "/DCTDecode", "/DCT":
+	case "/JPXDecode", "/JPX":
+		jpx = true
+	default:
+		return nil, 0, 0, false
+	}
+	if stream.Decoded {
+		return nil, 0, 0, true // the file's bytes are gone
+	}
+	file, _, err := unwrapImageFile(stream, chain)
+	if err != nil {
+		return nil, 0, 0, true
+	}
+	var pixels []byte
+	comps := 3
+	if jpx {
+		pixels, comps, w, h, err = jpxDecodeStream(stream, file)
+	} else {
+		pixels, w, h, err = decodeJPEGToPixels(file)
+	}
+	if err != nil || comps < 1 || w <= 0 || h <= 0 || imageTooLarge(w, h) || len(pixels) < w*h*comps {
+		return nil, 0, 0, true
+	}
+	alpha = make([]byte, w*h)
+	for i := range alpha {
+		alpha[i] = pixels[i*comps]
+	}
+	if !jpx {
+		invertForDecode(stream.Dict, alpha)
 	}
 	return alpha, w, h, true
 }

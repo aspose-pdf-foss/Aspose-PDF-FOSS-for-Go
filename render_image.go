@@ -77,6 +77,14 @@ func (rd *renderer) drawImageXObject(name string, stream *pdfStream) {
 		return
 	}
 	if m := rd.decodedImage(name, stream); m != nil {
+		// An image with a soft mask of its own is drawn through it alone, as
+		// MuPDF and poppler draw it: the graphics state's is not applied as
+		// well (pdf-go-00dq; Illustrator writes a shadow with both).
+		if rd.gs.softMask != nil && softMaskOf(rd.page.doc.objects, stream.Dict["/SMask"]) != nil {
+			saved := rd.gs.softMask
+			rd.gs.softMask = nil
+			defer func() { rd.gs.softMask = saved }()
+		}
 		rd.blitImage(m)
 	}
 }
