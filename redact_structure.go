@@ -74,6 +74,9 @@ type redactMarks struct {
 	// nothing in it is none.
 	picture bool
 	roles   pdfDict
+	// undo, while a checkpoint is open, collects what takes out again what
+	// the record gained since.
+	undo *[]func()
 }
 
 // notPictures are the standard structure types (ISO 32000-1 §14.8.4) other
@@ -117,6 +120,54 @@ func (d *Document) recordRemovals() func(sweep bool, drop func()) {
 
 // stopRecording ends the record recordRemovals started, with nothing done.
 func (d *Document) stopRecording() { d.redacting, d.unlisted = nil, nil }
+
+// checkpoint starts noting what the record gains from here that tells the
+// structure tree what went: the marked content, forms and pages changed, and
+// the copies drawn for forms. The function it returns stops noting, and with
+// undo true first takes that out again. A call that keeps what it did on the
+// pages before one it fails on undoes what that page recorded before it
+// failed: the page shows its text still, and the tree keeps what it has for
+// it (pdf-go-gay7). The rest that page recorded tells nothing: the copies it
+// made are drawn by no page, and what it no longer listed it still draws.
+func (m *redactMarks) checkpoint() (end func(undo bool)) {
+	if m == nil {
+		return func(bool) {}
+	}
+	var notes []func()
+	m.undo = &notes
+	return func(undo bool) {
+		if undo {
+			for i := len(notes) - 1; i >= 0; i-- {
+				notes[i]()
+			}
+		}
+		m.undo = nil
+	}
+}
+
+// recordPage runs one page's part of a call that records removals. When it
+// fails before it replaced the page's content, what it recorded is taken
+// back: the page shows what it did, and the structure tree keeps the text it
+// has for that (pdf-go-gay7). A page whose content was replaced has lost
+// what it showed, whatever failed after.
+func (d *Document) recordPage(p *Page, run func() error) error {
+	end := d.redacting.checkpoint()
+	gen := p.pageObj().contentGen
+	err := run()
+	end(err != nil && p.pageObj().contentGen == gen)
+	return err
+}
+
+// mark sets set[k], noting how to unset it while a checkpoint is open.
+func (m *redactMarks) mark(set map[int]bool, k int) {
+	if set[k] {
+		return
+	}
+	set[k] = true
+	if m.undo != nil {
+		*m.undo = append(*m.undo, func() { delete(set, k) })
+	}
+}
 
 // replaces records text that a call replaces on a page.
 func (m *redactMarks) replaces(page int, texts ...string) {
@@ -195,7 +246,7 @@ func (m *redactMarks) pageChange(p *Page, before, after []byte, resBefore, resou
 // touch records that redaction changed something on a page.
 func (m *redactMarks) touch(page int) {
 	if m != nil {
-		m.touched[page] = true
+		m.mark(m.touched, page)
 	}
 }
 
@@ -208,7 +259,7 @@ func (b *formRedactBudget) marksOf() *redactMarks {
 	return b.marks
 }
 
-func addIDs(to map[int]map[int]bool, at int, ids map[int]bool) {
+func (m *redactMarks) addIDs(to map[int]map[int]bool, at int, ids map[int]bool) {
 	if len(ids) == 0 {
 		return
 	}
@@ -216,7 +267,7 @@ func addIDs(to map[int]map[int]bool, at int, ids map[int]bool) {
 		to[at] = map[int]bool{}
 	}
 	for id := range ids {
-		to[at][id] = true
+		m.mark(to[at], id)
 	}
 }
 
@@ -226,11 +277,11 @@ func (m *redactMarks) page(objects map[int]*pdfObject, page *pdfObject, ids, pai
 	if m == nil {
 		return
 	}
-	addIDs(m.pages, page.Num, ids)
-	addIDs(m.paints, page.Num, paints)
+	m.addIDs(m.pages, page.Num, ids)
+	m.addIDs(m.paints, page.Num, paints)
 	dict, _ := page.Value.(pdfDict)
 	if key, ok := resolveRef(objects, dict["/StructParents"]).(int); ok {
-		addIDs(m.byKey, key, ids)
+		m.addIDs(m.byKey, key, ids)
 	}
 }
 
@@ -238,7 +289,7 @@ func (m *redactMarks) page(objects map[int]*pdfObject, page *pdfObject, ids, pai
 // now.
 func (m *redactMarks) noLongerDraws(nums map[int]bool) {
 	if m != nil {
-		addIDs(m.undrawn, m.cur, nums)
+		m.addIDs(m.undrawn, m.cur, nums)
 	}
 }
 
@@ -247,14 +298,14 @@ func (m *redactMarks) noLongerDraws(nums map[int]bool) {
 // 0 for one that is no object.
 func (m *redactMarks) object(objects map[int]*pdfObject, num int, dict pdfDict, ids map[int]bool) {
 	if num != 0 {
-		m.objects[num] = true
-		addIDs(m.streams, num, ids)
+		m.mark(m.objects, num)
+		m.addIDs(m.streams, num, ids)
 	}
 	if key, ok := resolveRef(objects, dict["/StructParent"]).(int); ok {
-		m.keys[key] = true
+		m.mark(m.keys, key)
 	}
 	if key, ok := resolveRef(objects, dict["/StructParents"]).(int); ok {
-		addIDs(m.byKey, key, ids)
+		m.addIDs(m.byKey, key, ids)
 	}
 }
 
@@ -270,13 +321,18 @@ func (m *redactMarks) clone(objects map[int]*pdfObject, id, form int, st *pdfStr
 		}
 		return
 	}
-	m.changed[id] = true
+	m.mark(m.changed, id)
 	m.object(objects, form, st.Dict, ids)
 	if m.moved[m.cur] == nil {
 		m.moved[m.cur] = map[int]int{}
 	}
-	if _, has := m.moved[m.cur][form]; !has && form != 0 {
-		m.moved[m.cur][form] = id
+	if moved := m.moved[m.cur]; form != 0 {
+		if _, has := moved[form]; !has {
+			moved[form] = id
+			if m.undo != nil {
+				*m.undo = append(*m.undo, func() { delete(moved, form) })
+			}
+		}
 	}
 }
 

@@ -4,7 +4,9 @@ package asposepdf
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -288,5 +290,170 @@ func TestRemoveAllTextLeavesNoCopiesWhenAPageFails(t *testing.T) {
 	mustT(t, err)
 	if strings.Contains(text, "page 1") {
 		t.Errorf("page 1 still has its text: %q", text)
+	}
+}
+
+// failingPageDoc is three pages of a tagged document. Pages 1 and 2 each
+// draw a form whose marked text, "Gone" and "Kept", an element of the
+// structure tree has as /ActualText and /Alt; both forms are keyed alike in
+// the parent tree. Page 2 then draws what the call fails on: forms nested
+// deeper than RemoveAllText follows them (deep), or text in a font whose
+// widths are unknown (font). Page 3 lists the form of page 2 and does not
+// draw it. With redact, pages 1 and 2 are covered by a redaction, and page 2
+// has a note under it, which an element describes as "Note"; the element
+// has marked content of page 3 too, so it stays in the tree without the
+// note.
+func failingPageDoc(t *testing.T, deep, redact bool) (d *Document, elems, forms map[string]int) {
+	t.Helper()
+	d = NewDocument(200, 200)
+	mustT(t, d.AddBlankPage(200, 200))
+	mustT(t, d.AddBlankPage(200, 200))
+	font := pdfDict{"/Type": pdfName("/Font"), "/Subtype": pdfName("/Type1"), "/BaseFont": pdfName("/Helvetica")}
+	unknown := pdfDict{"/Type": pdfName("/Font"), "/Subtype": pdfName("/Type1"), "/BaseFont": pdfName("/UnknownCustomFontXYZ")}
+	root := d.addObject(pdfDict{"/Type": pdfName("/StructTreeRoot")})
+	elem := func(word string, page int, k pdfValue) int {
+		return d.addObject(pdfDict{"/Type": pdfName("/StructElem"), "/S": pdfName("/P"), "/P": pdfRef{Num: root},
+			"/Pg": pdfRef{Num: d.pages[page].Num}, "/ActualText": word, "/Alt": word, "/K": k})
+	}
+	var kids, keyed pdfArray
+	elems, forms = map[string]int{}, map[string]int{}
+	for i, word := range []string{"Gone", "Kept"} {
+		form := d.addObject(nil)
+		e := elem(word, i, pdfDict{"/Type": pdfName("/MCR"), "/Stm": pdfRef{Num: form}, "/MCID": i})
+		st := plainForm(pdfDict{"/Font": pdfDict{"/F": font}}, fmt.Sprintf("/P <</MCID %d>> BDC BT /F 10 Tf 0 2 Td (%s) Tj ET EMC", i, word))
+		st.Dict["/StructParents"] = 0
+		d.objects[form] = &pdfObject{Num: form, Value: st}
+		kids = append(kids, pdfRef{Num: e})
+		keyed = append(keyed, pdfRef{Num: e})
+		elems[word], forms[word] = e, form
+		page := d.pages[i].Value.(pdfDict)
+		xobjects := pdfDict{"/A": pdfRef{Num: form}}
+		draws := "/A Do"
+		if i == 1 {
+			fails := asObject(d, plainForm(pdfDict{"/Font": pdfDict{"/F": unknown}}, "BT /F 10 Tf 0 2 Td (Kept) Tj ET"))
+			if deep {
+				fails = asObject(d, plainForm(pdfDict{}, "0 0 1 1 re f"))
+				for range maxTextRemoveDepth + 2 {
+					fails = asObject(d, plainForm(pdfDict{"/XObject": pdfDict{"/N": fails}}, "/N Do"))
+				}
+			}
+			xobjects["/Fails"] = fails
+			draws += " /Fails Do"
+		}
+		page["/Resources"] = pdfDict{"/XObject": xobjects}
+		page["/Contents"] = asObject(d, &pdfStream{Dict: pdfDict{}, Data: []byte(draws), Decoded: true})
+	}
+	nums := pdfArray{0, keyed}
+	if redact {
+		for i := range 2 {
+			p := pageOf(t, d, i+1)
+			mustT(t, p.Annotations().Add(NewRedactAnnotation(p, Rectangle{LLX: 0, LLY: 0, URX: 200, URY: 200})))
+		}
+		p := pageOf(t, d, 2)
+		note := NewTextAnnotation(p, Point{X: 50, Y: 50})
+		mustT(t, p.Annotations().Add(note))
+		note.dict["/StructParent"] = 1
+		e := elem("Note", 1, pdfArray{pdfDict{"/Type": pdfName("/OBJR"), "/Obj": pdfRef{Num: note.objID}},
+			pdfDict{"/Type": pdfName("/MCR"), "/Pg": pdfRef{Num: d.pages[2].Num}, "/MCID": 0}})
+		kids = append(kids, pdfRef{Num: e})
+		nums = append(nums, 1, pdfRef{Num: e}, 2, pdfArray{pdfRef{Num: e}})
+		elems["Note"] = e
+	}
+	third := d.pages[2].Value.(pdfDict)
+	third["/Resources"] = pdfDict{"/XObject": pdfDict{"/A": pdfRef{Num: forms["Kept"]}}}
+	third["/Contents"] = asObject(d, &pdfStream{Dict: pdfDict{}, Data: []byte("/P <</MCID 0>> BDC 0 0 1 1 re f EMC"), Decoded: true})
+	third["/StructParents"] = 2
+	d.objects[root].Value.(pdfDict)["/K"] = kids
+	d.objects[root].Value.(pdfDict)["/ParentTree"] = asObject(d, pdfDict{"/Nums": nums})
+	if d.catalog == nil {
+		d.catalog = pdfDict{}
+	}
+	d.catalog["/StructTreeRoot"] = pdfRef{Num: root}
+	return d, elems, forms
+}
+
+// A page a call that keeps the pages before it fails on keeps what the
+// structure tree has for its text: the page still shows it. What the call
+// recorded for that page before it failed, a form it copied without its
+// text, is not applied, nor does the element come to refer to the copy, which
+// no page draws; what it recorded for the pages before it is (pdf-go-gay7).
+// Both forms are keyed alike, so the page that fails adds to what the one
+// before it recorded. A note ApplyRedactions deleted on that page is gone
+// whatever failed after, and so is what the tree has for it.
+func TestCallsKeepTheStructureOfAPageThatFails(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		deep, redact bool
+		call         func(d *Document) error
+		gone         []string
+	}{
+		{"RemoveAllText", true, false, func(d *Document) error { return d.RemoveAllText() }, []string{"Gone"}},
+		{"ApplyRedactions", false, true, func(d *Document) error { return d.ApplyRedactions() }, []string{"Gone", "Note"}},
+		{"ReplaceText", false, false, func(d *Document) error {
+			_, err := d.ReplaceText("Gone|Kept", "new", ReplaceOptions{Regex: true})
+			return err
+		}, []string{"Gone"}},
+		{"Page.ReplaceText", false, false, func(d *Document) error {
+			_, err := pageOf(t, d, 2).ReplaceText("Kept", "new")
+			return err
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, elems, forms := failingPageDoc(t, c.deep, c.redact)
+			if err := c.call(d); err == nil || c.name != "Page.ReplaceText" && !strings.Contains(err.Error(), "page 2") {
+				t.Fatalf("error %v, want one of page 2", err)
+			}
+			for word, e := range elems {
+				want := !slices.Contains(c.gone, word)
+				obj := d.objects[e]
+				if obj == nil {
+					t.Fatalf("the element of %q left the tree", word)
+				}
+				dict := obj.Value.(pdfDict)
+				for _, key := range []string{"/ActualText", "/Alt"} {
+					if _, has := dict[key]; has != want {
+						t.Errorf("the element of %q has %s: %v, want %v", word, key, has, want)
+					}
+				}
+			}
+			kept := d.objects[elems["Kept"]].Value.(pdfDict)["/K"].(pdfDict)
+			if kept["/Stm"] != (pdfRef{Num: forms["Kept"]}) {
+				t.Errorf("the element of the page that failed refers to %v, want the form it draws, %d", kept["/Stm"], forms["Kept"])
+			}
+			text, err := pageOf(t, d, 2).ExtractText()
+			mustT(t, err)
+			if !strings.Contains(text, "Kept") {
+				t.Errorf("page 2 lost its text: %q", text)
+			}
+			xobjects, _ := resolveRefToDict(d.objects, pageOf(t, d, 3).pageResources()["/XObject"])
+			if xobjects["/A"] != (pdfRef{Num: forms["Kept"]}) {
+				t.Errorf("page 3, which the call did not reach, lists %v, want the form %d", xobjects["/A"], forms["Kept"])
+			}
+		})
+	}
+}
+
+// recordPage takes back what a page recorded only when the page's content
+// is as it was: a page whose content was replaced before something else
+// failed has lost what it showed, and the record of that stays.
+func TestRecordPageKeepsTheRecordOfAReplacedPage(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		d, _, _ := failingPageDoc(t, true, false)
+		p := pageOf(t, d, 2)
+		d.recordRemovals()
+		err := d.recordPage(p, func() error {
+			d.redacting.touch(p.pageObj().Num)
+			if replaced {
+				mustT(t, replacePageContents(p, []byte("")))
+			}
+			return errors.New("failed")
+		})
+		if err == nil {
+			t.Fatal("the error of the page is lost")
+		}
+		if got := d.redacting.touched[p.pageObj().Num]; got != replaced {
+			t.Errorf("content replaced %v: the record has the page: %v", replaced, got)
+		}
+		d.stopRecording()
 	}
 }

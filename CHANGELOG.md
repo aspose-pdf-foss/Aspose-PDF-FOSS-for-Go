@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A page that `RemoveAllText`, `ApplyRedactions` or `ReplaceText` fails on keeps what the structure tree has for its text** (since 0.20.0). Such a call keeps what it did on the pages before, and took from the tree also what it had recorded for the failing page before it failed: a form drawn there that it had copied without its text. The page still shows that text, and its elements lost `/ActualText` and `/Alt`, and could be left referring to the copy, which the call then dropped. What a page records is now taken back when it fails before its content is replaced. The annotations `ApplyRedactions` deleted on it are gone all the same, and so is what the tree has for them.
+
 - **Removing the tables of `TableList` in a loop removes each of them** (since 0.17.0). `TableList` returned the absorber's own list, which `Remove` and `Replace` shifted: a loop over it passed over every second table and removed the last one twice, without an error, and the tables passed over kept their text (5 tables on a page, 2 left). `TableList` now returns a copy, as `TextFragmentAbsorber.TextFragments` does, and `Remove` and `Replace` refuse a table the absorber no longer lists: removed or replaced already, found by an earlier `Visit` or by another absorber. Removing a table again took what `Replace` had drawn in its place.
 
 ## [0.20.3] — 2026-12-22

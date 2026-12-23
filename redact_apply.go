@@ -403,7 +403,9 @@ func applyRedactionsToPage(p *Page, images *imageRedactor) error {
 	// would be redacted into.
 	removeCoveredAnnotations(p, regions)
 
-	if err := redactPageContent(p, regions, true, images); err != nil {
+	// The annotations deleted above are gone whatever fails here; what the
+	// content rewriters recorded before they failed is not (recordPage).
+	if err := p.doc.recordPage(p, func() error { return redactPageContent(p, regions, true, images) }); err != nil {
 		return err
 	}
 
