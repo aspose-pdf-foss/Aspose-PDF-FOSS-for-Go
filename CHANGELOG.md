@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **JPEG 2000 images of fewer than 8 bits a sample are drawn** (since 0.3.0). Such an image came out a flat grey whatever it showed. Its samples are now taken as the share of the colour range they stand for, as for any image of fewer bits: the white of a 4-bit image is 255, not 240 as in MuPDF. 5 images of our test corpus, text set in 4 bits, show again.
+
 - **JPEG 2000 images coded with predictable termination decode** (since 0.3.0). The option says how the coder ends its passes, not what a decoder reads, and such an image was refused: 7 images of our test corpus were left out of their pages. They now agree with OpenJPEG exactly.
 
 - **A JPEG 2000 image whose components are coded with different settings decodes** (since 0.3.0). The marker that gives a component its own levels, code-blocks, wavelet or precincts (COC) was skipped, and the component was read with the settings of the others: a wrong picture, or none. Where a tile has coding or quantization settings of its own, they now also stand before what the main header says for a single component, as the standard has it.

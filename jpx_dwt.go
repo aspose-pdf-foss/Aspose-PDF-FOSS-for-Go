@@ -224,48 +224,52 @@ func jpxTileSamples(ctx *jpxContext, tile *jpxTile) [][]byte {
 		transformed[c] = jpxTransformTile(ctx, tile, c).items
 		planes[c] = make([]byte, len(transformed[c]))
 	}
-	clamp := func(v float64, shift int) byte {
-		iv := int32(v)
-		if shift >= 0 {
-			iv >>= uint(shift)
-		}
-		if iv < 0 {
-			return 0
-		}
-		if iv > 255 {
-			return 255
+	// A sample of p bits, its level shifted, in [0, 2^p - 1]: the share of
+	// the colour range it stands for, as for any image of fewer bits, made a
+	// byte (pdf-go-q313: under 8 bits the level was shifted by 128 and the
+	// sample taken as it was, a flat grey). More bits are cut to 8.
+	clamp := func(v float64, p int) byte {
+		iv := int64(v)
+		top := int64(1)<<uint(p) - 1
+		iv = min(max(iv, 0), top)
+		switch {
+		case p > 8:
+			return byte(iv >> uint(p-8))
+		case p < 8:
+			return byte((iv*255 + top/2) / top)
 		}
 		return byte(iv)
 	}
+	offset := func(p int) float64 { return float64(int64(1)<<uint(p-1)) + 0.5 }
 	plain := 0 // the first component the colour transform does not cover
 	if tile.codingStyleDefault.multipleComponentTransform != 0 && len(planes) >= 3 &&
 		len(planes[0]) == len(planes[1]) && len(planes[0]) == len(planes[2]) {
 		plain = 3
 		y0i, y1i, y2i := transformed[0], transformed[1], transformed[2]
-		shift := ctx.components[0].precision - 8
-		offset := float64(int(128)<<uint(maxI(shift, 0))) + 0.5
+		p := ctx.components[0].precision
+		dc := offset(p)
 		reversible := tile.components[0].coding.reversibleTransformation
 		for j := range y0i {
-			y0 := float64(y0i[j]) + offset
+			y0 := float64(y0i[j]) + dc
 			y1 := float64(y1i[j])
 			y2 := float64(y2i[j])
 			if !reversible {
-				planes[0][j] = clamp(y0+1.402*y2, shift)
-				planes[1][j] = clamp(y0-0.34413*y1-0.71414*y2, shift)
-				planes[2][j] = clamp(y0+1.772*y1, shift)
+				planes[0][j] = clamp(y0+1.402*y2, p)
+				planes[1][j] = clamp(y0-0.34413*y1-0.71414*y2, p)
+				planes[2][j] = clamp(y0+1.772*y1, p)
 			} else {
 				g := y0 - math.Floor((y2+y1)/4)
-				planes[0][j] = clamp(g+y2, shift)
-				planes[1][j] = clamp(g, shift)
-				planes[2][j] = clamp(g+y1, shift)
+				planes[0][j] = clamp(g+y2, p)
+				planes[1][j] = clamp(g, p)
+				planes[2][j] = clamp(g+y1, p)
 			}
 		}
 	}
 	for c := plain; c < len(planes); c++ {
-		shift := ctx.components[c].precision - 8
-		offset := float64(int(128)<<uint(maxI(shift, 0))) + 0.5
+		p := ctx.components[c].precision
+		dc := offset(p)
 		for j, v := range transformed[c] {
-			planes[c][j] = clamp(float64(v)+offset, shift)
+			planes[c][j] = clamp(float64(v)+dc, p)
 		}
 	}
 	return planes

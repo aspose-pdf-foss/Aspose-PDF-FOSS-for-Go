@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math"
 	"testing"
 	"time"
 )
@@ -202,6 +203,39 @@ const (
 		"qw23Dhy7/9k="
 )
 
+// Samples of fewer than 8 bits: jpxSample cut to that many, 13x5, 3 levels.
+// OpenJPEG 2.5.4 wrote them as 8 bits, each sample raised by 2^7 - 2^(p-1),
+// and the precision in SIZ was then set to p, which leaves the data as it
+// is; OpenJPEG reads each back to the samples. The RGB one has the reversible
+// colour transform.
+const (
+	jpxOneBit = "" +
+		"/0//UQApAAAAAAANAAAABQAAAAAAAAAAAAAADQAAAAUAAAAAAAAAAAABAAEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/ZAAlAAFDcmVhdGVk" +
+		"IGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAAZAAH/k4CAoAigBEAB2AiQ/9k="
+	jpxTwoBits = "" +
+		"/0//UQApAAAAAAANAAAABQAAAAAAAAAAAAAADQAAAAUAAAAAAAAAAAABAQEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/ZAAlAAFDcmVhdGVk" +
+		"IGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAA0AAH/k8AiCz/AEUARQD4QgAt/An8L6MARwBHAPhGAAwCaBrmlDB+KcVqP/9k="
+	jpxFourBits = "" +
+		"/0//UQApAAAAAAANAAAABQAAAAAAAAAAAAAADQAAAAUAAAAAAAAAAAABAwEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/ZAAlAAFDcmVhdGVk" +
+		"IGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAABNAAH/k8D4RBPhSm3A+QHAfCJAfIDAEfQeCk71vwciP8D5BcD5BUB8gUAjqlYlc/a8" +
+		"vjdmXwsaXzDhf38KD38FlqJ7Z//Z"
+	jpxFiveBits = "" +
+		"/0//UQApAAAAAAANAAAABQAAAAAAAAAAAAAADQAAAAUAAAAAAAAAAAABBAEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/ZAAlAAFDcmVhdGVk" +
+		"IGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAABRAAH/k8D4RQd4q7cvwPkCQHwhwPnBgATX+/sBdk8HoC3B84yB8gqD6ggK+3W/Zif8" +
+		"uyb0lZkKmayAzQfgGVEHHMooWc/1oN//2Q=="
+	jpxFourBitsRGB = "" +
+		"/0//UQAvAAAAAAANAAAABQAAAAAAAAAAAAAADQAAAAUAAAAAAAAAAAADAwEBAwEBAwEB/1IADAAAAAEBAgQEAAH/XAAKQEBISFBISFD/ZAAlAAFD" +
+		"cmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAADXAAH/k8D4RQWhSLa7wfIGBUUW35U/wPhEBNN2VsB8IkB8IUA+EIAQ5+lv" +
+		"DscGkcD5AkD5AcB8gMAFUYQvBBleAvw3wHwiwHwhwD4QgAwbQlm/A5J/C7nAfCVA+QRAfIJACp67xulguS4ujxKfIaYAuCodB5CkVzGj0zi/wfOO" +
+		"g+cVA+cSHqVXKsBcaSj0M0Jn3KYjaYrkCBozrcJMGvIyj+BhFEEHwfONgfILgfOHI6qfOv8ESQmk/N4YjwtMKQ1TgaUWpWB/DXOsWmEUuv/Z"
+)
+
+// jpxSample as 8 bits in a SIZ set to 12 afterwards: the samples are
+// 1,920 more, which OpenJPEG reads back.
+const jpxTwelveBits = "" +
+	"/0//UQApAAAAAAANAAAABQAAAAAAAAAAAAAADQAAAAUAAAAAAAAAAAABCwEB/1IADAAAAAEAAgQEAAH/XAAKQEBISFBISFD/ZAAlAAFDcmVhdGVk" +
+	"IGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAAcAAH/k9+ASAesOWcfqQp1Z4CA/9k="
+
 // jpxSample is component c of the pixel x, y of every codestream above.
 func jpxSample(x, y, c int) byte {
 	return byte(x*[]int{11, 3, 7, 23}[c] + y*[]int{5, 17, 9, 2}[c] + x*y*(c+1))
@@ -334,6 +368,49 @@ func TestJPXCodeblockStyle(t *testing.T) {
 				t.Fatalf("%v", err)
 			}
 		})
+	}
+}
+
+// A sample of p bits stands for v/(2^p-1) of the colour range, as in any
+// image of fewer than 8 bits. Its level was shifted by 128 and the sample
+// left as it was: a flat grey.
+func TestJPXFewerBits(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		code        string
+		bits, ncomp int
+	}{
+		{"one bit", jpxOneBit, 1, 1},
+		{"two bits", jpxTwoBits, 2, 1},
+		{"four bits", jpxFourBits, 4, 1},
+		{"five bits, which 255 is no multiple of", jpxFiveBits, 5, 1},
+		{"four bits of RGB, the colour transform", jpxFourBitsRGB, 4, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			px, ncomp, w, h, err := jpxDecode(jpxStream(t, c.code))
+			if err != nil || w != 13 || h != 5 || ncomp != c.ncomp {
+				t.Fatalf("%dx%d, %d components, %v", w, h, ncomp, err)
+			}
+			top := 1<<c.bits - 1
+			for i, got := range px {
+				x, y, k := i/ncomp%w, i/ncomp/w, i%ncomp
+				v := int(jpxSample(x, y, k)) & top
+				if want := byte(math.Round(float64(v) * 255 / float64(top))); got != want {
+					t.Fatalf("component %d at %d,%d is %d, want %d (%d of %d)", k, x, y, got, want, v, top)
+				}
+			}
+		})
+	}
+
+	// More bits are cut to 8.
+	px, _, w, _, err := jpxDecode(jpxStream(t, jpxTwelveBits))
+	if err != nil || len(px) != 13*5 {
+		t.Fatalf("%d samples, %v", len(px), err)
+	}
+	for i, got := range px {
+		if want := byte((int(jpxSample(i%w, i/w, 0)) + 1920) / 16); got != want {
+			t.Fatalf("%d,%d is %d, want %d", i%w, i/w, got, want)
+		}
 	}
 }
 
