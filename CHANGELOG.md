@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An image whose soft mask is a JPEG or JPEG 2000 file is drawn and extracted with its transparency** (in every version). Such a mask was refused and the image drawn opaque: a picture cut out of its background showed as a rectangle, and extraction gave the image without its alpha. The mask is now decoded as the images are; its size is the file's, and `/Decode` applies to a JPEG, not to JPEG 2000, as the standard has it. Of the 140 documents of our test corpus with such masks, 67 render differently, and nearer to MuPDF on 60.
+
+- **An image with a soft mask of its own is drawn through that mask alone** (since 0.3.0). Drawn under a graphics state with a soft mask, it was drawn through both, as MuPDF and poppler do not: Illustrator writes a shadow with both, and the renderer drew it at half its strength.
+
 - **The renderer draws a text or choice field as its appearance says** (since 0.3.0). It filled the field's rectangle first, with `/MK /BG` or white, and so hid the page under it: the boxes of a comb field, a line to write on, text the field is placed over. Viewers draw an appearance a field has as it is, and paint its background only into an appearance they make themselves; on the forms of our test corpus where the fill made a difference, MuPDF and poppler agree with the page drawn without it. `RenderImage` now draws a form as it looks after `Flatten`: on 935 such pages, 6 still differ a little, where an annotation that stays covers a field.
 
 - **An encryption dictionary a file no longer uses, and the hint streams of a linearized file, are read as they are** (in every version). A producer that encrypts a file again may leave the old encryption dictionary in it, and the hint streams of a linearized file are written in the clear; both were decrypted as other objects, into noise. Neither holds content, so nothing read changes.
