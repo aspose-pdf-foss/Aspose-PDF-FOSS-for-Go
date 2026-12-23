@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The renderer draws a text or choice field as its appearance says** (since 0.3.0). It filled the field's rectangle first, with `/MK /BG` or white, and so hid the page under it: the boxes of a comb field, a line to write on, text the field is placed over. Viewers draw an appearance a field has as it is, and paint its background only into an appearance they make themselves; on the forms of our test corpus where the fill made a difference, MuPDF and poppler agree with the page drawn without it. `RenderImage` now draws a form as it looks after `Flatten`: on 935 such pages, 6 still differ a little, where an annotation that stays covers a field.
+
 - **An encryption dictionary a file no longer uses, and the hint streams of a linearized file, are read as they are** (in every version). A producer that encrypts a file again may leave the old encryption dictionary in it, and the hint streams of a linearized file are written in the clear; both were decrypted as other objects, into noise. Neither holds content, so nothing read changes.
 
 - **`Sanitize` with `RemoveMetadata` takes what the file says of itself out of a JPEG written in a content stream too** (since 0.20.0). Such an image (`BI … ID … EI`, an inline image) kept its Exif, XMP, IPTC, comments and thumbnails: only image objects were cleaned. The content streams of pages, forms, tiling patterns, Type3 glyphs and annotation appearances are now read, and one holding such an image is written again without them, the pixels as they were. Where the cleaned file has bytes a reader would take for the end of the image, the image is written in hex.
