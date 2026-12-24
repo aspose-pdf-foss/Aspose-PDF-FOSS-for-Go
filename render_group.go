@@ -68,6 +68,12 @@ func (rd *renderer) drawFormGroup(stream *pdfStream) {
 	if rd.formWork.exhausted() {
 		return // the page's form budget is spent: no buffer for nothing
 	}
+	if rd.ocHidden > 0 {
+		// In a hidden layer nothing of the group shows. The renderer it is
+		// drawn by off-screen does not know the layer is hidden, so the
+		// group was drawn (pdf-go-ulo3).
+		return
+	}
 	if rd.depth >= 8 || rd.w <= 0 || rd.h <= 0 {
 		// Too deep for an off-screen pass: fall back to inline execution.
 		rd.drawFormXObject(stream)
