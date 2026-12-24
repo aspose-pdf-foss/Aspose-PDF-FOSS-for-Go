@@ -243,8 +243,22 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		if img.ColorSpace == ColorSpaceICCBased {
 			iccProf = iccImageProfile(objects, stream.Dict)
 		}
-		if img.ColorSpace == ColorSpaceDeviceCMYK || soft != nil || hasMask || iccProf != nil {
+		// A Separation, DeviceN or Lab JPEG is its components as stored,
+		// converted here (pdf-go-mvs0): passed through, a Separation was
+		// shown as the grey of its tint, white where the ink is full.
+		special := convertedSpace(objects, stream.Dict["/ColorSpace"])
+		if img.ColorSpace == ColorSpaceDeviceCMYK || soft != nil || hasMask || iccProf != nil || special != nil {
 			pixels, w, h, err := decodeJPEGToPixels(jpegData)
+			if special != nil {
+				var samples []byte
+				var n int
+				if samples, n, w, h, err = jpegSamples(jpegData); err == nil {
+					if n != special.n {
+						return nil, fmt.Errorf("JPEG of %d components in a colour space of %d", n, special.n)
+					}
+					pixels = special.convert(samples, w*h, special.withDecode(objects, stream.Dict["/Decode"]))
+				}
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -288,6 +302,10 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		if h > 0 {
 			img.Height = h
 		}
+		if special := convertedSpace(objects, stream.Dict["/ColorSpace"]); special != nil && comps == special.n {
+			pixels = special.convert(pixels, img.Width*img.Height, special.withDecode(objects, stream.Dict["/Decode"]))
+			comps = 3
+		}
 		var alphaMask []byte
 		if soft := softMaskOf(objects, stream.Dict["/SMask"]); soft != nil {
 			pixels, alphaMask, img.Width, img.Height = soft.fitSoft(pixels, comps, img.Width, img.Height)
@@ -316,6 +334,10 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 	}
 
 	var rawPixels []byte
+	// special is a Separation, DeviceN or Lab space, whose samples are
+	// converted to RGB below. A JBIG2 image's black is a sample of 0 there,
+	// as MuPDF and poppler take it: in a Separation, no ink.
+	special := convertedSpace(objects, stream.Dict["/ColorSpace"])
 	switch {
 	case filter == "/JBIG2Decode" || filter == "/JBIG2":
 		// JBIG2 gives 1-bit samples, 0 for black as jbig2Decode packs them,
@@ -349,6 +371,9 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 	if bpc == 0 {
 		bpc = 8
 	}
+	if special != nil {
+		components = special.n
+	}
 
 	// Masking via /Mask (ISO 32000-1 §8.9.6). Two forms:
 	//   • an array of [min1 max1 …] sample ranges → colour-key masking
@@ -368,8 +393,20 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 	// component — e.g. CCITT /BlackIs1 scans pairing the two flags) flips
 	// every sample; bitwise NOT handles any packed bpc. Indexed is skipped
 	// (there /Decode remaps palette indices); partial ramps are out of scope.
-	if img.ColorSpace != ColorSpaceIndexed && decodeFullyInverted(stream.Dict["/Decode"], components) {
+	if img.ColorSpace != ColorSpaceIndexed && special == nil && decodeFullyInverted(stream.Dict["/Decode"], components) {
 		rawPixels = invertSamples(rawPixels)
+	}
+
+	// A Separation, DeviceN or Lab image goes through its tint transform
+	// and alternate, /Decode and all, to RGB (pdf-go-mvs0): it was read as
+	// RGB samples, a Separation of one component as three.
+	if special != nil {
+		samples := samplesTo8(rawPixels, img.Width, img.Height, bpc, special.n)
+		if samples == nil {
+			return nil, fmt.Errorf("image of %d bits per component", bpc)
+		}
+		rawPixels = special.convert(samples, img.Width*img.Height, special.withDecode(objects, stream.Dict["/Decode"]))
+		components, bpc = 3, 8
 	}
 
 	if img.ColorSpace == ColorSpaceIndexed {
@@ -689,7 +726,10 @@ func colorSpaceFromName(name string) ImageColorSpace {
 	switch name {
 	case "/DeviceRGB":
 		return ColorSpaceDeviceRGB
-	case "/DeviceGray":
+	case "/DeviceGray", "/CalGray":
+		// CalGray has one component (pdf-go-mvs0: read as RGB, its 1-bit
+		// scans were noise). It is drawn as DeviceGray, its Gamma aside
+		// (pdf-go-x2ew).
 		return ColorSpaceDeviceGray
 	case "/DeviceCMYK":
 		return ColorSpaceDeviceCMYK
@@ -1072,21 +1112,27 @@ func resolveIndexedPalette(objects map[int]*pdfObject, d pdfDict) ([]byte, int) 
 		return nil, 3
 	}
 
-	// Base color space (arr[1]).
+	// Base color space (arr[1]). A Separation, DeviceN or Lab base has its
+	// table converted to RGB (pdf-go-mvs0: read as RGB entries), and a
+	// CalGray one, as an array, has one component.
 	baseComponents := 3
+	special := convertedSpace(objects, arr[1])
 	switch v := resolveRef(objects, arr[1]).(type) {
 	case pdfName:
 		baseComponents = componentsByCS(colorSpaceFromName(string(v)))
 	case pdfArray:
-		if len(v) > 0 {
-			if n, ok := v[0].(pdfName); ok && string(n) == "/ICCBased" && len(v) > 1 {
-				if s, ok := resolveRef(objects, v[1]).(*pdfStream); ok {
-					baseComponents = dictGetInt(s.Dict, "/N")
-					if baseComponents == 0 {
-						baseComponents = 3
-					}
+		switch {
+		case special != nil:
+			baseComponents = special.n
+		case len(v) > 1 && operandName(v[0]) == "/ICCBased":
+			if s, ok := resolveRef(objects, v[1]).(*pdfStream); ok {
+				baseComponents = dictGetInt(s.Dict, "/N")
+				if baseComponents == 0 {
+					baseComponents = 3
 				}
 			}
+		case len(v) > 0:
+			baseComponents = componentsByCS(colorSpaceFromName(operandName(v[0])))
 		}
 	}
 
@@ -1104,6 +1150,9 @@ func resolveIndexedPalette(objects map[int]*pdfObject, d pdfDict) ([]byte, int) 
 				palette = decoded
 			}
 		}
+	}
+	if special != nil {
+		return special.convert(palette, len(palette)/special.n, special.decode), 3
 	}
 
 	return palette, baseComponents
