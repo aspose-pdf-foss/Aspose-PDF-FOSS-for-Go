@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An encrypted file without a file identifier opens** (in every version). The RC4 and AES-128 handlers derive the key from the first part of the trailer's `/ID`, which the standard requires with encryption, and a file without one was refused. It is now read with an empty identifier, as other readers read it, and a revision appended to it keeps that identifier, so the file stays readable. Six such files of our test corpus now open, and decrypt as MuPDF decrypts them.
+
 - **An encrypted file whose trailer holds the encryption dictionary itself opens** (in every version). The standard lets the trailer give the dictionary in place rather than as a reference to an object, and such a file was refused. It now opens, with a password or, when only an owner password protects it, without one, and saves whole or incrementally: an appended revision repeats the dictionary, so the file stays encrypted. Three such files of our test corpus now open, with the text MuPDF finds.
 
 - **A JPEG 2000 image that marks the end of each packet header decodes whole** (since 0.3.0). Such an image (EPH markers) was broken in places where a packet with nothing to send came before others: the marker after its header was left, and the next packet was read from it. Parts of a large photo in our test corpus came out as blocks of wrong colour; it now agrees with OpenJPEG within one level, and the other images of our test corpus with these markers are unchanged.

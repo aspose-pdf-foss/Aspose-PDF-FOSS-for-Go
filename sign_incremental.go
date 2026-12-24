@@ -426,6 +426,12 @@ func (d *Document) uniqueSignatureFieldName() string {
 // reusing the original file identity when present and deriving one otherwise
 // from the original source bytes.
 func (d *Document) incrementalID() ([]byte, []byte) {
+	// A file encrypted without /ID has its key derived from an empty
+	// identifier; another one in the newest trailer would make readers derive
+	// another key (pdf-go-rb6d).
+	if len(d.docID) == 0 && d.preserved != nil && d.sourceEncrypted() {
+		return d.preserved.fileID, d.preserved.fileID
+	}
 	return d.documentFileID(d.source)
 }
 

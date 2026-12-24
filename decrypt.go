@@ -146,17 +146,18 @@ func buildDecryptStateRC4(encDict pdfDict, trailer pdfDict, password string, r, 
 	}
 	permissions := permissionBits(pVal)
 
-	idVal, ok := trailer["/ID"]
-	if !ok {
-		return nil, fmt.Errorf("trailer missing /ID (required for encryption)")
-	}
-	idArr, ok := idVal.(pdfArray)
-	if !ok || len(idArr) == 0 {
-		return nil, fmt.Errorf("trailer /ID is not a non-empty array")
-	}
-	fileID, err := pdfStringBytes(idArr[0])
-	if err != nil {
-		return nil, fmt.Errorf("/ID[0]: %w", err)
+	// The standard requires /ID with /Encrypt, but a file without one is
+	// read with an empty identifier, as MuPDF and pdf.js read it: it was
+	// refused (pdf-go-rb6d). A save goes on with it (incrementalID).
+	fileID := []byte{}
+	if idVal, ok := trailer["/ID"]; ok {
+		idArr, ok := idVal.(pdfArray)
+		if !ok || len(idArr) == 0 {
+			return nil, fmt.Errorf("trailer /ID is not a non-empty array")
+		}
+		if fileID, err = pdfStringBytes(idArr[0]); err != nil {
+			return nil, fmt.Errorf("/ID[0]: %w", err)
+		}
 	}
 
 	// Try user password first; fall back to owner password.
