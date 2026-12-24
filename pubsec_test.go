@@ -286,7 +286,11 @@ func TestPubSecOpensStrictly(t *testing.T) {
 	if m == nil {
 		t.Fatal("no encrypted title in the file")
 	}
-	copy(data[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2])+")")
+	// One byte short of the hex string's length, and a space: a string of
+	// whole AES blocks cannot be told from ciphertext (decrypted, about one in
+	// 256 ends in valid padding), so the test failed now and then
+	// (pdf-go-pja7).
+	copy(data[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2]-1)+") ")
 	if _, err := pdf.OpenStreamWithCertificate(bytes.NewReader(data), cert, key); err != nil {
 		t.Errorf("the title in the clear, without the option: %v", err)
 	}
