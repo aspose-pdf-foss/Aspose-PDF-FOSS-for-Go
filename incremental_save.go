@@ -61,6 +61,21 @@ type originalFile struct {
 	infoDict pdfDict
 }
 
+// sourceEncrypted tells whether the file the document was opened from is
+// encrypted: its encryption dictionary is an object or in the trailer.
+func (d *Document) sourceEncrypted() bool {
+	return d.encryptObjNum > 0 || d.encryptDict != nil
+}
+
+// trailerEncrypt is the /Encrypt an appended trailer repeats: what the file's
+// own trailer has, a reference or the dictionary itself.
+func (d *Document) trailerEncrypt() pdfValue {
+	if d.encryptObjNum > 0 {
+		return pdfDirectRef{Num: d.encryptObjNum}
+	}
+	return d.encryptDict
+}
+
 func (d *Document) reparseSource() (*originalFile, error) {
 	start, err := findStartXRef(d.source)
 	if err != nil {
@@ -72,7 +87,7 @@ func (d *Document) reparseSource() (*originalFile, error) {
 		return nil, err
 	}
 	raw := newRawDocumentBudget(d.source, xref, trailer, budget)
-	if d.encryptObjNum > 0 {
+	if d.sourceEncrypted() {
 		raw.decryptWith(d.preserved, d.encryptObjNum)
 	}
 	objects, err := parseAllObjectsFrom(raw)
@@ -142,9 +157,9 @@ func buildIncrementalPDF(d *Document) ([]byte, error) {
 		return nil, fmt.Errorf("incremental save: the file's cross-reference table had to be rebuilt; save it whole with WriteTo")
 	case d.sign != nil:
 		return nil, fmt.Errorf("incremental save: a signature is configured; Save and WriteTo already sign incrementally")
-	case d.encryptObjNum > 0 && d.preserved == nil:
+	case d.sourceEncrypted() && d.preserved == nil:
 		return nil, fmt.Errorf("incremental save: the encryption was removed or changed; save the document whole with WriteTo")
-	case d.encryptObjNum == 0 && d.encrypt != nil:
+	case !d.sourceEncrypted() && d.encrypt != nil:
 		return nil, fmt.Errorf("incremental save: encryption was added; save the document whole with WriteTo")
 	case d.catalogNum == 0:
 		return nil, fmt.Errorf("incremental save: the file's catalog number is unknown")
@@ -275,7 +290,7 @@ func buildIncrementalPDF(d *Document) ([]byte, error) {
 	d.infoNum = infoNum
 	defer func() { d.infoNum = saved }()
 	var encState *encryptState
-	if d.encryptObjNum > 0 {
+	if d.sourceEncrypted() {
 		encState = d.preserved
 	}
 	// Every object is passed in modified, already numbered for the file, so

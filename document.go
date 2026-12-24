@@ -159,7 +159,11 @@ type Document struct {
 	docID         pdfArray // original trailer /ID (carried into the incremental trailer)
 	origSize      int      // original trailer /Size (new object numbers start here)
 	encryptObjNum int      // original /Encrypt object number (0 if unencrypted)
-	infoNum       int      // original trailer /Info object number (0 if none), repeated in appended trailers
+	// encryptDict is the trailer's /Encrypt when the dictionary is written
+	// there in place, which Table 15 allows; encryptObjNum is then 0
+	// (pdf-go-62wr). sourceEncrypted tells either.
+	encryptDict pdfDict
+	infoNum     int // original trailer /Info object number (0 if none), repeated in appended trailers
 	// sourceObjects is the number of indirect objects of the file opened
 	// from: the entries of its cross-reference that are in use, its object
 	// streams and cross-reference stream among them. Zero for a built
@@ -491,24 +495,32 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 	// that the resulting Document re-encrypts on Save by default.
 	var pendingEncrypt *encryptConfig
 	var pendingPreserved *encryptState
+	var encryptDict pdfDict
 
 	if encVal, ok := trailer["/Encrypt"]; ok {
 		if cred == nil {
 			return nil, ErrEncrypted
 		}
-		encRef, ok := encVal.(pdfRef)
-		if !ok {
-			return nil, fmt.Errorf("/Encrypt is not an indirect ref")
-		}
-		// The /Encrypt object itself is never encrypted, so we can fetch
-		// it via getObject before configuring decryption on raw.
-		encObj, err := raw.getObject(encRef.Num)
-		if err != nil {
-			return nil, fmt.Errorf("read /Encrypt: %w", err)
-		}
-		encDict, ok := encObj.Value.(pdfDict)
-		if !ok {
-			return nil, fmt.Errorf("/Encrypt is not a dict")
+		// The dictionary is an object, or in place in the trailer, which is
+		// never encrypted (pdf-go-62wr: it was refused). The object is not
+		// encrypted either, so it is read before decryption is set up.
+		var encRef pdfRef
+		encDict, inPlace := encVal.(pdfDict)
+		if !inPlace {
+			ref, ok := encVal.(pdfRef)
+			if !ok {
+				return nil, fmt.Errorf("/Encrypt is neither a dictionary nor a reference to one")
+			}
+			encObj, err := raw.getObject(ref.Num)
+			if err != nil {
+				return nil, fmt.Errorf("read /Encrypt: %w", err)
+			}
+			if encDict, ok = encObj.Value.(pdfDict); !ok {
+				return nil, fmt.Errorf("/Encrypt is not a dict")
+			}
+			encRef = ref
+		} else {
+			encryptDict = encDict
 		}
 		state, err := buildDecryptState(encDict, trailer, cred)
 		if err != nil {
@@ -635,6 +647,7 @@ func buildFromXRef(data []byte, xref *xrefTable, trailer pdfDict, cred *openCred
 		}
 	}
 	doc.encryptObjNum = raw.encryptObjNum
+	doc.encryptDict = encryptDict
 	return doc, nil
 }
 
