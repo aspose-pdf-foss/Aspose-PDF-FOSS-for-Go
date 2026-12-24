@@ -213,13 +213,13 @@ func TestOpenStrictly(t *testing.T) {
 			if alg != EncryptionAlgAES128 && alg != EncryptionAlgAES256 {
 				continue
 			}
-			// The note in the clear, as long as its ciphertext in hex.
+			// The note in the clear.
 			m := reNote.FindSubmatchIndex(file)
 			if m == nil {
 				t.Fatalf("%s: no encrypted note in the file", what)
 			}
 			clear := bytes.Clone(file)
-			copy(clear[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2])+")")
+			inTheClear(clear, m)
 			if _, err := OpenStreamWithPassword(bytes.NewReader(clear), user); err != nil {
 				t.Errorf("%s: the note in the clear, without the option: %v", what, err)
 			}
@@ -304,6 +304,15 @@ func TestEncryptedFileWithAHintStream(t *testing.T) {
 	}
 }
 
+// inTheClear writes a literal string in place of the hex string m holds
+// (the submatch of its digits), as long as the hex string with a space after
+// it, so no offset moves: a string of whole AES blocks cannot be told from
+// ciphertext (decrypted, about one in 256 ends in valid padding), and one as
+// long as the hex digits is, so the tests failed now and then (pdf-go-pja7).
+func inTheClear(file []byte, m []int) {
+	copy(file[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2]-1)+") ")
+}
+
 // The functions that read a file by its path take the option as well; of
 // several options the last counts.
 func TestOpenStrictlyFromAPath(t *testing.T) {
@@ -312,7 +321,7 @@ func TestOpenStrictlyFromAPath(t *testing.T) {
 	d.SetEncryption(EncryptionOptions{UserPassword: "u", OwnerPassword: "o", Algorithm: EncryptionAlgAES256})
 	file := saved(t, d)
 	m := reNote.FindSubmatchIndex(file)
-	copy(file[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2])+")")
+	inTheClear(file, m)
 	path := t.TempDir() + "/clear.pdf"
 	mustT(t, os.WriteFile(path, file, 0o600))
 	strict := OpenOptions{StrictDecryption: true}
@@ -325,7 +334,7 @@ func TestOpenStrictlyFromAPath(t *testing.T) {
 	d.SetEncryption(EncryptionOptions{OwnerPassword: "o", Algorithm: EncryptionAlgAES256})
 	file = saved(t, d)
 	m = reNote.FindSubmatchIndex(file)
-	copy(file[m[2]-1:m[3]+1], "("+strings.Repeat("x", m[3]-m[2])+")")
+	inTheClear(file, m)
 	mustT(t, os.WriteFile(path, file, 0o600))
 	if _, err := Open(path, OpenOptions{}, strict); !errors.Is(err, ErrInvalidEncryptedData) {
 		t.Errorf("Open, the last of two options strict: %v", err)

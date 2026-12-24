@@ -97,6 +97,8 @@ func TestJBIG2ImageColoursAndMasks(t *testing.T) {
 		{"a stencil /Mask", gray + "/Mask 6 0 R", black, white, true},
 		{"a colour key /Mask over its black", gray + "/Mask[0 0]", green, white, false},
 		{"a palette and a stencil /Mask", indexed + "/Mask 6 0 R", red, blue, true},
+		// Its black is a sample of 0: no ink (pdf-go-mvs0).
+		{"Separation", "/BitsPerComponent 1/ColorSpace[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]", white, red, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			doc := jbig2OnGreen(t, c.dict)

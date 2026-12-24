@@ -1098,7 +1098,8 @@ stays free of network code.
   loses those and `/T`; what still holds of them is yours to set again.
 - `Document.ExtractImages()`/`Page.ExtractImages()` decode every image on all pages (or one page)
   as JPEG (DCTDecode passthrough) or PNG, across DeviceRGB/DeviceGray/DeviceCMYK/Indexed/ICCBased
-  color spaces with soft masks applied as PNG alpha; `Document.ImageInfos()`/`Page.ImageInfos()`
+  color spaces, and Separation/DeviceN/Lab/CalGray ones converted to RGB or grey, with soft masks
+  applied as PNG alpha; `Document.ImageInfos()`/`Page.ImageInfos()`
   list the same images' position, size, and color space *without* decoding pixel data, for fast,
   selective extraction (call `.Extract()` on just the ones you need). `AddImage`/
   `AddImageFromStream` (a file path or an `io.Reader`, respectively; an Image XObject either way)

@@ -100,20 +100,26 @@ func csTintConverter(objects map[int]*pdfObject, csVal pdfValue) tintFunc {
 			return uint8(r*255 + 0.5), uint8(g*255 + 0.5), uint8(b*255 + 0.5)
 		}
 	}
-	if len(arr) < 4 {
-		return nil
-	}
 	switch operandName(arr[0]) {
-	case "/Separation", "/DeviceN":
+	case "/Separation", "/DeviceN", "/Lab":
 	default:
 		return nil
 	}
-	fn := parseFunction(objects, arr[3]) // tint transform (index 3)
-	if fn == nil {
+	// The tints go through the tint transform into the alternate, read as
+	// the space it is: a Lab alternate was read as RGB values, so a grey
+	// spot colour was drawn red (pdf-go-mvs0).
+	cs, ok := spaceOf(objects, csVal, 0)
+	if !ok {
 		return nil
 	}
 	return func(tints []float64) (uint8, uint8, uint8) {
-		return compsToRGB(fn.eval(tints))
+		if len(tints) != cs.n {
+			tints = append(make([]float64, 0, cs.n), tints[:min(len(tints), cs.n)]...)
+			for len(tints) < cs.n {
+				tints = append(tints, 0)
+			}
+		}
+		return cs.toRGB(tints)
 	}
 }
 
