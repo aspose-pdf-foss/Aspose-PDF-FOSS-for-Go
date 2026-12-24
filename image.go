@@ -247,20 +247,35 @@ func extractXObjectImageData(img *Image, objects map[int]*pdfObject, stream *pdf
 		// converted here (pdf-go-mvs0): passed through, a Separation was
 		// shown as the grey of its tint, white where the ink is full.
 		special := convertedSpace(objects, stream.Dict["/ColorSpace"])
+		// So is one whose /Decode is not the identity (pdf-go-oyn7), its
+		// profile then applied by the space, when it has the JPEG's
+		// components; otherwise its /Decode is left, as before.
+		decoded := false
+		if special == nil {
+			special = decodedSpace(objects, stream.Dict)
+			decoded = special != nil
+		}
 		if img.ColorSpace == ColorSpaceDeviceCMYK || soft != nil || hasMask || iccProf != nil || special != nil {
-			pixels, w, h, err := decodeJPEGToPixels(jpegData)
+			var pixels []byte
+			var w, h int
 			if special != nil {
-				var samples []byte
-				var n int
-				if samples, n, w, h, err = jpegSamples(jpegData); err == nil {
-					if n != special.n {
-						return nil, fmt.Errorf("JPEG of %d components in a colour space of %d", n, special.n)
-					}
-					pixels = special.convert(samples, w*h, special.withDecode(objects, stream.Dict["/Decode"]))
+				samples, n, sw, sh, err := jpegSamples(jpegData)
+				if err != nil {
+					return nil, err
+				}
+				switch {
+				case n == special.n:
+					pixels, w, h = special.convert(samples, sw*sh, special.withDecode(objects, stream.Dict["/Decode"])), sw, sh
+					iccProf = nil
+				case !decoded:
+					return nil, fmt.Errorf("JPEG of %d components in a colour space of %d", n, special.n)
 				}
 			}
-			if err != nil {
-				return nil, err
+			if pixels == nil {
+				var err error
+				if pixels, w, h, err = decodeJPEGToPixels(jpegData); err != nil {
+					return nil, err
+				}
 			}
 			img.Width, img.Height = w, h // the dictionary may state another size
 			if iccProf != nil && iccProf.nComp == 3 {

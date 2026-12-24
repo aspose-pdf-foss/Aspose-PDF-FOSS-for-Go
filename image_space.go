@@ -181,6 +181,25 @@ func convertedSpace(objects map[int]*pdfObject, csVal pdfValue) *colourSpace {
 	return &cs
 }
 
+// decodedSpace gives the colour space of an image in a device, Cal or
+// ICCBased space whose /Decode maps its samples onto other than [0 1]: a JPEG in such a space was passed on, or decoded,
+// as its samples stand (pdf-go-oyn7), and a CMYK one stored Adobe's way
+// with /Decode [1 0 1 0 1 0 1 0] was drawn as a negative. Nil for an image
+// without such a /Decode, or in a space spaceOf does not know.
+func decodedSpace(objects map[int]*pdfObject, dict pdfDict) *colourSpace {
+	cs, ok := spaceOf(objects, dict["/ColorSpace"], 0)
+	if !ok {
+		return nil
+	}
+	d := cs.withDecode(objects, dict["/Decode"])
+	for i, v := range d {
+		if v != cs.decode[i] {
+			return &cs
+		}
+	}
+	return nil
+}
+
 // withDecode returns the space's decode array, or the image's /Decode when
 // it has one entry pair per component.
 func (cs *colourSpace) withDecode(objects map[int]*pdfObject, v pdfValue) []float64 {
