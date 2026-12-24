@@ -298,8 +298,8 @@ func (d *Document) appendRevision(baseNextID int, modified map[int]pdfValue, enc
 			"/Prev":  int(prevXref),
 			"/ID":    pdfArray{pdfHexString(id0), pdfHexString(id1)},
 		}
-		if encState != nil && d.encryptObjNum > 0 {
-			dict["/Encrypt"] = pdfDirectRef{Num: d.encryptObjNum}
+		if encState != nil && d.sourceEncrypted() {
+			dict["/Encrypt"] = d.trailerEncrypt()
 		}
 		if d.infoNum > 0 {
 			dict["/Info"] = pdfDirectRef{Num: d.infoNum}
@@ -326,8 +326,11 @@ func (d *Document) appendRevision(baseNextID int, modified map[int]pdfValue, enc
 	fmt.Fprintf(&buf, " /Prev %d", prevXref)
 	// Repeat /Encrypt so the newest trailer still marks the file encrypted; the
 	// original /Encrypt object is untouched in the preserved source bytes.
-	if encState != nil && d.encryptObjNum > 0 {
-		fmt.Fprintf(&buf, " /Encrypt %d 0 R", d.encryptObjNum)
+	if encState != nil && d.sourceEncrypted() {
+		buf.WriteString(" /Encrypt ")
+		if err := writeValueKeepGen(&buf, d.trailerEncrypt(), identity, nil); err != nil {
+			return nil, err
+		}
 	}
 	buf.WriteString(" /ID [")
 	writeHexBytes(&buf, id0)

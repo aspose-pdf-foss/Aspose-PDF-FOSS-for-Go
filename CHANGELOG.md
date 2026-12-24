@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An encrypted file whose trailer holds the encryption dictionary itself opens** (in every version). The standard lets the trailer give the dictionary in place rather than as a reference to an object, and such a file was refused. It now opens, with a password or, when only an owner password protects it, without one, and saves whole or incrementally: an appended revision repeats the dictionary, so the file stays encrypted. Three such files of our test corpus now open, with the text MuPDF finds.
+
 - **A JPEG 2000 image that marks the end of each packet header decodes whole** (since 0.3.0). Such an image (EPH markers) was broken in places where a packet with nothing to send came before others: the marker after its header was left, and the next packet was read from it. Parts of a large photo in our test corpus came out as blocks of wrong colour; it now agrees with OpenJPEG within one level, and the other images of our test corpus with these markers are unchanged.
 
 - **A JBIG2 image is drawn in the colours of its palette and through its `/Mask`** (since 0.3.0). Such an image was always drawn black and white, and a mask given in `/Mask` was not applied: a line of text whose shape the mask gives was drawn as a solid black bar, and one page of our test corpus came out all black. It now goes the way of any image: `/Decode`, an `/Indexed` palette, `/Mask` as a stencil or a colour key, and `/SMask`. Extraction gives the same image.
