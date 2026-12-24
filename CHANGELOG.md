@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A JPEG 2000 image that marks the end of each packet header decodes whole** (since 0.3.0). Such an image (EPH markers) was broken in places where a packet with nothing to send came before others: the marker after its header was left, and the next packet was read from it. Parts of a large photo in our test corpus came out as blocks of wrong colour; it now agrees with OpenJPEG within one level, and the other images of our test corpus with these markers are unchanged.
+
 - **A JBIG2 image is drawn in the colours of its palette and through its `/Mask`** (since 0.3.0). Such an image was always drawn black and white, and a mask given in `/Mask` was not applied: a line of text whose shape the mask gives was drawn as a solid black bar, and one page of our test corpus came out all black. It now goes the way of any image: `/Decode`, an `/Indexed` palette, `/Mask` as a stencil or a colour key, and `/SMask`. Extraction gives the same image.
 
 - **JPEG 2000 images of fewer than 8 bits a sample are drawn** (since 0.3.0). Such an image came out a flat grey whatever it showed. Its samples are now taken as the share of the colour range they stand for, as for any image of fewer bits: the white of a 4-bit image is 255, not 240 as in MuPDF. 5 images of our test corpus, text set in 4 bits, show again.

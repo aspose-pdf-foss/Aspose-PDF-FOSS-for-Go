@@ -301,6 +301,69 @@ func TestJPXDecodesEveryTile(t *testing.T) {
 	}
 }
 
+// 64x16 in one tile, one level, precincts of 8x8 and then 16x16, code-blocks
+// of 4x4, written by OpenJPEG 2.5.4 and given packet markers afterwards. The
+// left half is 128, so the first precinct of each resolution has nothing to
+// send: its packet is the single zero bit, as Kakadu writes it. Each stream
+// decodes in OpenJPEG to jpxMarked.
+const (
+	// SOP before every packet and EPH after every packet header.
+	jpxSOPEPH = "" +
+		"/0//UQApAAAAAABAAAAAEAAAAAAAAAAAAAAAQAAAABAAAAAAAAAAAAABBwEB/1IADgcAAAEAAQAAAAEzRP9cAAdAQEhIUP9kACUAAUNyZWF0ZWQg" +
+		"YnkgT3BlbkpQRUcgdmVyc2lvbiAyLjUuNP+QAAoAAAAAAocAAf+T/5EABAAAAP+S/5EABAAB0H5Aj8gU/5IimgRBH80+gz//kQAEAALr7RH+Alfa" +
+		"JX2iQP+SABWe81+nyJwWdWUQAmd77z8Ut7yRzwxxj5Y6I8HpnhzpWboNmzI23SEtfCSCyMLBLcBhth8ReEz0y1qPNDOPQGK3E8V9Uz//kQAEAAPv" +
+		"4CV9ohfaI32iQP+SEhjQS3v+AmuCcb6CUAjVmIPfDY5ggHiSjpfC1Q1pRPHKgRLhVbubkNTmEohjjADXZCVPEXwRx6HHq0S6dAtt3hqacA5//5EA" +
+		"BAAEAP+S/5EABAAF0P1Ar9QNQfnBvzhKH7QN+0GA/5IimgRBFx/NPoOMXyPI5yBD1lcjxUcgPzqo/3//kQAEAAbj9oV+0J/aHftDM/gGfwDf4CH8" +
+		"BDH8An+AR/AJ/gEA/5IHP744veeu56MPFzMkxnRJMcp7Ffdwvy1zwskQdrLKobsJ7xcnRfWIl3p1yW8WqQ8RpHQROjWpkj8UlWHtkHrgavt79FEw" +
+		"Ffdip5IChEBYYeumDkNVryAkOuMscFnJcy4GgplZtB8WpEKXiL0oOs8AEB1U4CItPwx6dfVcU9gW0hsPjvW4smGT/5EABAAH4/aE/tC/2h/7Q/P4" +
+		"Bn8A/3AT/gI5fgEfzB78Am/AKP+SChtIm/zfT/x/FdoVUQFedn5XrX8ABNRIy67MVXdQRG8tf78V2hUPDOpYGKtScnhohYcHOBrz4aM1ZbpDjV8M" +
+		"H99K069aEZpSIwHH/38AD9ufPThK4hEsOlEaq5heYiR2GjZ3rjzHDCkrmW/kksbBoAsbuz0Riui4QyMXk3iL5J8Rg5gC69He4X8AKQvzZc5/+jCH" +
+		"/9k="
+	// EPH alone.
+	jpxEPH = "" +
+		"/0//UQApAAAAAABAAAAAEAAAAAAAAAAAAAAAQAAAABAAAAAAAAAAAAABBwEB/1IADgUAAAEAAQAAAAEzRP9cAAdAQEhIUP9kACUAAUNyZWF0ZWQg" +
+		"YnkgT3BlbkpQRUcgdmVyc2lvbiAyLjUuNP+QAAoAAAAAAlcAAf+TAP+S0H5Aj8gU/5IimgRBH80+gz/r7RH+AlfaJX2iQP+SABWe81+nyJwWdWUQ" +
+		"Amd77z8Ut7yRzwxxj5Y6I8HpnhzpWboNmzI23SEtfCSCyMLBLcBhth8ReEz0y1qPNDOPQGK3E8V9Uz/v4CV9ohfaI32iQP+SEhjQS3v+AmuCcb6C" +
+		"UAjVmIPfDY5ggHiSjpfC1Q1pRPHKgRLhVbubkNTmEohjjADXZCVPEXwRx6HHq0S6dAtt3hqacA5/AP+S0P1Ar9QNQfnBvzhKH7QN+0GA/5IimgRB" +
+		"Fx/NPoOMXyPI5yBD1lcjxUcgPzqo/3/j9oV+0J/aHftDM/gGfwDf4CH8BDH8An+AR/AJ/gEA/5IHP744veeu56MPFzMkxnRJMcp7Ffdwvy1zwskQ" +
+		"drLKobsJ7xcnRfWIl3p1yW8WqQ8RpHQROjWpkj8UlWHtkHrgavt79FEwFfdip5IChEBYYeumDkNVryAkOuMscFnJcy4GgplZtB8WpEKXiL0oOs8A" +
+		"EB1U4CItPwx6dfVcU9gW0hsPjvW4smGT4/aE/tC/2h/7Q/P4Bn8A/3AT/gI5fgEfzB78Am/AKP+SChtIm/zfT/x/FdoVUQFedn5XrX8ABNRIy67M" +
+		"VXdQRG8tf78V2hUPDOpYGKtScnhohYcHOBrz4aM1ZbpDjV8MH99K069aEZpSIwHH/38AD9ufPThK4hEsOlEaq5heYiR2GjZ3rjzHDCkrmW/kksbB" +
+		"oAsbuz0Riui4QyMXk3iL5J8Rg5gC69He4X8AKQvzZc5/+jCH/9k="
+)
+
+func jpxMarked(x, y int) byte {
+	if x < 32 {
+		return 128
+	}
+	return jpxSample(x, y, 0)
+}
+
+// The EPH after an empty packet's header was left in place: it hid the next
+// packet's SOP and was read as that packet's header, so a precinct after an
+// empty one decoded to garbage.
+func TestJPXMarkersAfterEmptyPackets(t *testing.T) {
+	for _, c := range []struct{ name, code string }{
+		{"SOP and EPH", jpxSOPEPH},
+		{"EPH", jpxEPH},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			px, ncomp, w, h, err := jpxDecode(jpxStream(t, c.code))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w != 64 || h != 16 || ncomp != 1 || len(px) != w*h {
+				t.Fatalf("%dx%d, %d components, %d samples", w, h, ncomp, len(px))
+			}
+			for i, got := range px {
+				if want := jpxMarked(i%w, i/w); got != want {
+					t.Fatalf("at %d,%d: %d, want %d", i%w, i/w, got, want)
+				}
+			}
+		})
+	}
+}
+
 // A COC was skipped, and a component coded otherwise than the COD says was
 // read as the COD says: the image failed to decode. A tile's own COD and QCD
 // stand before the main header's COC and QCC (A.6), not behind them.

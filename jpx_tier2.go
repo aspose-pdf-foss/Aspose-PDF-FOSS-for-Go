@@ -582,6 +582,13 @@ func jpxParseTilePackets(ctx *jpxContext, data []byte, offset, dataLength int) i
 			break
 		}
 		if readBits(1) == 0 {
+			// An empty packet's header is followed by EPH too (A.8.2): left
+			// there, it hid the next packet's SOP and was read as its header
+			// (pdf-go-7g0x). The header is a byte below 0x80, so nothing is
+			// stuffed after it.
+			if eph {
+				skipMarkerIfEqual(0x92)
+			}
 			continue
 		}
 		layerNumber := packet.layerNumber
